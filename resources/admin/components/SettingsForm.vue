@@ -25,7 +25,17 @@ export default {
   },
   emits: ['save-profile', 'save-services', 'reset', 'reopen-wizard'],
   data() {
-    return { typeQuery: '', nsQuery: '', showReset: false, scrollMore: false };
+    return {
+      typeQuery: '',
+      nsQuery: '',
+      showReset: false,
+      scrollMore: false,
+      // Keep the developer section open if a value is already configured, so an
+      // existing setup is never hidden; collapsed by default on a fresh install.
+      showAdvanced: !!(this.settings && (this.settings.oauth_auth_server || '').trim()),
+      oauthChecking: false,
+      oauthCheck: null,
+    };
   },
   mounted() {
     window.addEventListener('resize', this.updateScrollHint);
@@ -51,6 +61,12 @@ export default {
     },
     blockedCount() {
       return Array.isArray(this.settings.blocked_trainers) ? this.settings.blocked_trainers.length : 0;
+    },
+    oauthCheckClass() {
+      if (!this.oauthCheck) return '';
+      if (this.oauthCheck.ok === true) return 'is-ok';
+      if (this.oauthCheck.ok === false) return 'is-bad';
+      return 'is-info';
     },
     identity() {
       // Guard against a missing identity object on first paint.
@@ -107,7 +123,7 @@ export default {
         { key: 'enable_schema', label: 'Rich data for search', hint: 'Adds structured data search engines and assistants understand (JSON-LD). Leave off if your SEO plugin already does this.' },
         { key: 'enable_activity', label: 'Visit log', hint: 'Records which AI assistants fetch your AI files, and counts visitors AI sends you. Local-only, no IP addresses.' },
         { key: 'enable_sitemap', label: 'Sitemap (backup)', hint: 'Adds a sitemap only when WordPress core and your SEO plugin don’t already provide one — never duplicates.' },
-        { key: 'enable_signing', label: 'Sign discovery docs', hint: 'Cryptographically sign your discovery files (Ed25519) and publish a key directory so agents can verify they came from you. Experimental (Web Bot Auth).' },
+        { key: 'enable_signing', label: 'Verified responses', hint: 'Cryptographically signs your AI files so assistants can confirm they really came from your site and weren’t tampered with on the way. On by default and needs no setup. (Ed25519 / Web Bot Auth)' },
       ];
     },
     // A heads-up under the posts-per-type input: the server's COUNT-only estimate
@@ -230,6 +246,60 @@ export default {
   methods: {
     isUrl(value) {
       return /^https?:\/\//i.test(value);
+    },
+    // The same-origin RFC 9728 doc the plugin publishes from this setting. We
+    // check OUR OWN site (not the third-party auth server) on purpose: it's
+    // readable cross-origin-free, and it answers the real question — "is my auth
+    // flow now discoverable?" — rather than poking someone else's server.
+    oauthWellKnownUrl() {
+      const base = this.endpoints.robots || this.endpoints.llms || '';
+      try {
+        return `${new URL(base).origin}/.well-known/oauth-protected-resource`;
+      } catch (e) {
+        return '';
+      }
+    },
+    async checkOauth() {
+      if (this.oauthChecking) return;
+      const entered = (this.settings.oauth_auth_server || '').trim();
+      this.oauthCheck = null;
+      if (!entered) {
+        this.oauthCheck = { ok: null, msg: 'Nothing to check — leave this blank unless your site has a login-protected API.' };
+        return;
+      }
+      if (!this.isUrl(entered)) {
+        this.oauthCheck = { ok: false, msg: 'Enter a full address, e.g. https://auth.example.com' };
+        return;
+      }
+      const url = this.oauthWellKnownUrl();
+      if (!url) {
+        this.oauthCheck = { ok: false, msg: 'Could not work out your site address to run the check.' };
+        return;
+      }
+      const norm = (v) => String(v).replace(/\/+$/, '');
+      this.oauthChecking = true;
+      try {
+        // Anonymous, uncached — exactly what an agent sees on the public URL.
+        const res = await fetch(url, { method: 'GET', credentials: 'omit', cache: 'no-store' });
+        if (res.status !== 200) {
+          this.oauthCheck = { ok: false, msg: `Not published yet (HTTP ${res.status}). Save your settings, then check again.` };
+          return;
+        }
+        let doc = null;
+        try { doc = await res.json(); } catch (e) { doc = null; }
+        const servers = doc && Array.isArray(doc.authorization_servers) ? doc.authorization_servers : [];
+        if (servers.some((s) => norm(s) === norm(entered))) {
+          this.oauthCheck = { ok: true, msg: 'Published ✓ — agents can now discover your login server at /.well-known/oauth-protected-resource.' };
+        } else if (servers.length) {
+          this.oauthCheck = { ok: false, msg: `Published, but it still lists ${servers[0]} — save your latest change, then check again.` };
+        } else {
+          this.oauthCheck = { ok: false, msg: 'Published, but no login server is listed yet. Save your settings, then check again.' };
+        }
+      } catch (e) {
+        this.oauthCheck = { ok: false, msg: 'Could not reach the metadata on your own site (offline or blocked).' };
+      } finally {
+        this.oauthChecking = false;
+      }
     },
     openReset() {
       if (this.resetting) return;
@@ -473,19 +543,20 @@ export default {
 
     <!-- Security.txt --------------------------------------------------- -->
     <section id="ar-sec-security" class="ar-card">
-      <h2 class="ar-card__title">Security.txt</h2>
+      <h2 class="ar-card__title">Security contact</h2>
       <p class="ar-card__lead">
-        A machine- and human-readable security contact at
-        <code>/.well-known/security.txt</code> (RFC 9116). Generated only when enabled —
-        and it stands aside automatically if a real file or another plugin already provides one.
+        If someone spots a security problem on your site, this tells them where to report it —
+        published at the standard place (<code>/.well-known/security.txt</code>) that researchers and
+        agents look. <strong>What to do:</strong> turn it on and add one contact (usually your email).
+        It steps aside automatically if your site already provides one.
       </p>
 
       <label class="ar-toggle">
         <input v-model="settings.enable_security_txt" type="checkbox" />
         <span class="ar-toggle__track" aria-hidden="true"></span>
         <span class="ar-toggle__text">
-          <strong>Generate security.txt</strong>
-          <small>Publish a vulnerability-disclosure contact for security researchers and agents.</small>
+          <strong>Publish a security contact</strong>
+          <small>So researchers know how to reach you to report a problem responsibly, instead of disclosing it publicly.</small>
         </span>
       </label>
 
@@ -897,17 +968,43 @@ export default {
       </p>
     </section>
 
-    <!-- Authenticated API (RFC 9728, optional) ------------------------- -->
-    <section class="ar-card">
-      <h2 class="ar-card__title">Authenticated API <span class="ar-field__tag">optional</span></h2>
-      <p class="ar-card__lead">
-        If your site exposes an API protected by OAuth, name its authorization server and Agentimus
-        publishes RFC 9728 metadata at <code>/.well-known/oauth-protected-resource</code> so agents can
-        find the auth flow. Leave empty for a content site.
-      </p>
-      <div class="ar-field">
-        <label for="ar-oauth-as">OAuth authorization server URL</label>
-        <input id="ar-oauth-as" v-model="settings.oauth_auth_server" type="url" class="ar-input" placeholder="https://auth.example.com" />
+    <!-- Advanced / Developer (collapsed; Authenticated API lives here) -- -->
+    <section class="ar-card ar-card--muted ar-adv">
+      <button
+        type="button"
+        class="ar-adv__toggle ar-reset"
+        :aria-expanded="showAdvanced ? 'true' : 'false'"
+        aria-controls="ar-adv-body"
+        @click="showAdvanced = !showAdvanced"
+      >
+        <span class="ar-reset__text">
+          <strong>Advanced <span class="ar-field__tag">developer</span></strong>
+          <small>Authenticated-API discovery for sites with a login-protected API. Most sites don’t need this.</small>
+        </span>
+        <svg class="ar-adv__chev" :class="{ 'is-open': showAdvanced }" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
+      </button>
+
+      <div v-if="showAdvanced" id="ar-adv-body" class="ar-adv__body">
+        <h3 class="ar-adv__title">Authenticated API <span class="ar-field__tag">optional</span></h3>
+        <p class="ar-card__lead">
+          Only for a site whose API apps or AI agents <strong>log into</strong> — a headless build or app backend that uses OAuth.
+          <strong>Most sites should leave this blank.</strong> And if your API already publishes its own login metadata,
+          Agentimus finds it automatically, so there’s nothing to enter here.
+        </p>
+        <div class="ar-field">
+          <label for="ar-oauth-as">Login (authorization) server address</label>
+          <div class="ar-oauth">
+            <input id="ar-oauth-as" v-model="settings.oauth_auth_server" type="url" class="ar-input" placeholder="https://auth.example.com" />
+            <button type="button" class="ar-btn ar-btn--ghost ar-oauth__check" :disabled="oauthChecking" @click="checkOauth">
+              {{ oauthChecking ? 'Checking…' : 'Check' }}
+            </button>
+          </div>
+          <p class="ar-field__hint">
+            This is where apps sign in — your API platform shows it; you don’t make it up. Agentimus then publishes it at
+            <code>/.well-known/oauth-protected-resource</code> so agents can find the login. <strong>Check</strong> confirms it’s live on your site.
+          </p>
+          <p v-if="oauthCheck" class="ar-oauth__msg" :class="oauthCheckClass" role="status" aria-live="polite">{{ oauthCheck.msg }}</p>
+        </div>
       </div>
     </section>
 
@@ -921,26 +1018,27 @@ export default {
       </ul>
     </section>
 
-    <!-- Setup guide --------------------------------------------------- -->
-    <section class="ar-card ar-card--muted">
+    <!-- Manage setup: a guided (non-destructive) review and a destructive
+         reset, grouped in ONE block so they read as related lifecycle actions
+         (and share one background). The red button carries the danger cue. -->
+    <section class="ar-card ar-card--muted ar-manage">
       <div class="ar-reset">
         <div class="ar-reset__text">
           <strong>Setup guide</strong>
-          <small>Re-run the short guided setup to review who you are and what AI assistants can read.</small>
+          <small>Re-open the guided setup with your current answers filled in — review or fine-tune who you are and what AI assistants can read. <em>Nothing is reset.</em></small>
         </div>
-        <button type="button" class="ar-btn ar-btn--ghost" @click="$emit('reopen-wizard')">Run setup again</button>
+        <button type="button" class="ar-btn ar-btn--ghost" @click="$emit('reopen-wizard')">Review setup</button>
       </div>
-    </section>
 
-    <!-- Reset ---------------------------------------------------------- -->
-    <section class="ar-card ar-card--reset">
+      <hr class="ar-manage__sep" />
+
       <div class="ar-reset">
         <div class="ar-reset__text">
           <strong>Reset to defaults</strong>
-          <small>Restore every setting — identity, crawler policy and feature toggles — to the recommended factory defaults.</small>
+          <small>Wipe every setting back to the recommended factory defaults. This also <em>clears your identity profile</em> (name, about, links) and can’t be undone.</small>
         </div>
         <button type="button" class="ar-btn ar-btn--danger" :disabled="resetting" @click="openReset">
-          {{ resetting ? 'Resetting…' : 'Reset' }}
+          {{ resetting ? 'Resetting…' : 'Reset all' }}
         </button>
       </div>
     </section>

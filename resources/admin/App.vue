@@ -7,10 +7,11 @@ import DiscoveryHub from './components/DiscoveryHub.vue';
 import ActivityPanel from './components/ActivityPanel.vue';
 import ReviewMenu from './components/ReviewMenu.vue';
 import OnboardingWizard from './components/OnboardingWizard.vue';
+import AboutPanel from './components/AboutPanel.vue';
 
 export default {
   name: 'AgentimusApp',
-  components: { SettingsForm, ReadinessPanel, DiscoveryHub, ActivityPanel, ReviewMenu, OnboardingWizard },
+  components: { SettingsForm, ReadinessPanel, DiscoveryHub, ActivityPanel, ReviewMenu, OnboardingWizard, AboutPanel },
   props: {
     boot: { type: Object, required: true },
   },
@@ -19,7 +20,7 @@ export default {
     return {
       api: createApi(this.boot),
       // Restore the tab from the URL hash so a refresh keeps the same page.
-      tab: ['dashboard', 'settings', 'readiness', 'discovery'].includes(fromHash) ? fromHash : 'dashboard',
+      tab: ['dashboard', 'settings', 'readiness', 'discovery', 'about'].includes(fromHash) ? fromHash : 'dashboard',
       settings: JSON.parse(JSON.stringify(this.boot.settings || {})),
       defaults: this.boot.defaults || {},
       readiness: this.boot.readiness || [],
@@ -39,10 +40,12 @@ export default {
       endpoints: this.boot.endpoints || {},
       llmsFullEstimate: this.boot.llmsFullEstimate || {},
       version: this.boot.version || '',
+      protocol: this.boot.protocol || {},
       saving: false,
       resetting: false,
       onboarded: !!this.boot.onboarded,
       showWizard: false,
+      wizardCelebrate: false,
       onboarding: false,
       profileSaving: false,
       profileSaved: false,
@@ -159,6 +162,7 @@ export default {
         { id: 'settings', label: 'Settings' },
         { id: 'readiness', label: 'Readiness' },
         { id: 'discovery', label: 'Discovery' },
+        { id: 'about', label: 'About' },
       ];
     },
     dashSummary() {
@@ -190,6 +194,10 @@ export default {
             title: 'Discovery',
             description: 'The single document agents read to understand this site — every registered plugin aggregated into one place.',
           },
+          about: {
+            title: 'About',
+            description: 'Everything Agentimus does, what each feature publishes, and exactly what it touches — a plain-English, honest account.',
+          },
         }[this.tab] || { title: '', description: '' }
       );
     },
@@ -201,6 +209,14 @@ export default {
         { label: 'mcp.json', url: e.mcp },
         { label: 'mcp/server-card.json', url: e.mcpServerCard },
       ].filter((d) => d.url);
+    },
+    // Compact validation status for the rail: green when nothing is wrong,
+    // otherwise toned by the worst notice level (error → bad, else warn).
+    validation() {
+      const notices = (this.discovery && this.discovery.notices) || [];
+      if (!notices.length) return { ok: true, tone: 'good', count: 0 };
+      const tone = notices.some((n) => n.level === 'error') ? 'bad' : 'warn';
+      return { ok: false, tone, count: notices.length };
     },
     noticeTitle() {
       return { success: 'Success', error: 'Error', warning: 'Warning' }[this.notice?.type] || 'Notice';
@@ -352,6 +368,7 @@ export default {
     // done. Wizard state lives in the child; we only receive the final payload.
     async finishWizard(payload) {
       if (this.onboarding) return;
+      const firstRun = !this.onboarded; // decided before we flip the flag below
       this.onboarding = true;
       clearTimeout(this._autoTimer); // the settings swap below must not queue a save
       try {
@@ -369,31 +386,40 @@ export default {
         this.savedSnapshot = JSON.stringify(res.settings || {});
         this.readiness = res.readiness || this.readiness;
         await this.api.completeOnboarding();
-        this.onboarded = true;
-        this.showWizard = false;
-        this.flash('success', 'Your site is set up for AI assistants.');
+        if (firstRun) {
+          // First-time setup earns a moment: keep the modal open and let the
+          // wizard switch to its celebration view. Reviews just save quietly.
+          this.onboarded = true;
+          this.wizardCelebrate = true;
+        } else {
+          this.onboarded = true;
+          this.showWizard = false;
+          this.flash('success', 'Changes saved.');
+        }
       } catch (e) {
         this.flash('error', e.message);
       } finally {
         this.onboarding = false;
       }
     },
-    async skipWizard() {
-      if (this.onboarding) return;
-      this.onboarding = true;
-      try {
-        await this.api.completeOnboarding();
-        this.onboarded = true;
-        this.showWizard = false;
-      } catch (e) {
-        this.flash('error', e.message);
-      } finally {
-        this.onboarding = false;
-      }
+    // Dismiss the celebration (the wizard's "done" view) and close the modal.
+    closeWizard() {
+      this.showWizard = false;
+      this.wizardCelebrate = false;
+    },
+    skipWizard() {
+      // Skipping must feel instant: close now and persist the "onboarded" flag
+      // in the background. There's no entered data to lose if the write is slow,
+      // and awaiting the round-trip made the click look dead (it just dimmed).
+      // If the write fails the modal simply reappears next load — self-correcting.
+      this.showWizard = false;
+      this.onboarded = true;
+      this.api.completeOnboarding().catch((e) => this.flash('error', e.message));
     },
     // "Run setup again" from Settings — reopen over the current settings (the
     // child re-seeds itself from them on open). Does not clear the onboarded flag.
     reopenWizard() {
+      this.wizardCelebrate = false; // a review never shows the first-run celebration
       this.showWizard = true;
     },
     // Debounced autosave for toggles / selections / chips.
@@ -616,8 +642,11 @@ export default {
       :entity-types="entityTypes"
       :post-types="postTypes"
       :saving="onboarding"
+      :returning="onboarded"
+      :celebrate="wizardCelebrate"
       @finish="finishWizard"
       @skip="skipWizard"
+      @done="closeWizard"
     />
 
     <div class="ar__pagehead">
@@ -674,6 +703,12 @@ export default {
           :api="api"
           @refresh="refreshActivity"
           @clear="clearActivity"
+          @navigate="goTo"
+        />
+        <AboutPanel
+          v-show="tab === 'about'"
+          :version="version"
+          :protocol="protocol"
           @navigate="goTo"
         />
       </div>
@@ -757,6 +792,31 @@ export default {
           </ul>
         </div>
 
+        <div class="ar-rail-card ar-rail-card--validation" :class="`is-${validation.tone}`">
+          <p class="ar-rail-card__label">Registration status</p>
+          <button
+            v-if="validation.ok"
+            type="button"
+            class="ar-rail-valid"
+            title="See what’s registered"
+            @click="goTo({ tab: 'discovery', anchor: 'ar-wd-providers' })"
+          >
+            <span class="ar-rail-valid__check" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7" /></svg>
+            </span>
+            <span class="ar-rail-valid__text">All registrations are valid</span>
+            <span class="ar-rail-valid__go" aria-hidden="true">→</span>
+          </button>
+          <button
+            v-else
+            type="button"
+            class="ar-rail-link ar-rail-valid__alert"
+            @click="goTo({ tab: 'discovery', anchor: 'ar-wd-validation' })"
+          >
+            {{ validation.count }} {{ validation.count === 1 ? 'issue' : 'issues' }} to fix — Review →
+          </button>
+        </div>
+
         <div
           v-if="tab === 'settings' && autoStatus !== 'idle'"
           class="ar-rail-save"
@@ -769,6 +829,8 @@ export default {
             {{ autoStatus === 'saving' ? 'Saving…' : autoStatus === 'error' ? 'Save failed' : 'Saved' }}
           </span>
         </div>
+
+        <p class="ar-rail-foot" aria-label="Made with love by Sheikh Heera">Made with <span class="ar-rail-foot__heart" aria-hidden="true">♥</span> by <a class="ar-rail-foot__link" href="https://heera.it" target="_blank" rel="noopener">Sheikh Heera</a></p>
       </aside>
     </main>
   </div>
