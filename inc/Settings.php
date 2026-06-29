@@ -83,6 +83,15 @@ final class Settings {
 			'block_spoofed'    => true,  // When blocking is on, also deny spoofed/legacy-device UAs (the "Likely spoof/scanner" class). No effect while block_agents is false.
 			'blocked_agents'   => array(), // Owner's custom user-agent substrings to deny (case-insensitive). Empty = none.
 			'allowed_agents'   => array(), // Owner's trust-list (via the activity panel's "Allow"): never blocked, never flagged for review. Empty = none.
+			// Exposure controls — reduce what an ANONYMOUS visitor (crawler / bot /
+			// scanner) can read about the site. All opt-in / OFF by default: each one
+			// changes a stock WordPress behaviour, so it ships only when the owner asks,
+			// and is scoped to logged-out requests (admins/the editor are unaffected).
+			'hide_user_enumeration'   => false, // Block anonymous author/user enumeration: wp/v2/users, ?author=N, the core users-sitemap, and the oEmbed author fields.
+			'disable_author_archives' => false, // Turn /author/* archive pages into 404s for anonymous visitors (also catches ?author=N) — removes another surface that carries the username slug.
+			'hide_wp_version'         => false, // Remove the WordPress version fingerprint: the <meta generator> tag, the feed generator, and the core ?ver= on core assets.
+			'tidy_head_links'         => false, // Strip rarely-used auto-generated discovery links (shortlink, oEmbed discovery, RSD/WLW) from the page head + Link header — trims the scrapeable footprint. Keeps the REST api.w.org link (intentional discovery).
+			'disable_xmlrpc'          => false, // Disable legacy XML-RPC (xmlrpc.php) — the pingback / system.multicall brute-force-amplification + DDoS surface. Modern clients use the REST API.
 		);
 
 		/**
@@ -153,6 +162,44 @@ final class Settings {
 		 * @param string[] $known User-agent tokens.
 		 */
 		$known = (array) apply_filters( 'agentimus_known_scanners', $known );
+		return array_values( array_unique( array_filter( array_map( 'trim', $known ) ) ) );
+	}
+
+	/**
+	 * Suggested user-agents for the always-allow trust-list: well-known AI agents
+	 * that read or answer on a user's behalf (assistants and answer engines).
+	 * Powers the "add a trusted AI agent" chips under the allow-list — purely
+	 * suggestions; nothing is trusted until the owner adds it. The built-in search
+	 * engines (Googlebot, Bingbot, …) are NOT here: they are always allowed
+	 * structurally by Guard::engine_signatures(), so listing them would be noise.
+	 *
+	 * Deliberately EXCLUDES training crawlers (GPTBot, ClaudeBot, CCBot,
+	 * Google-Extended, Bytespider, Amazonbot, meta-externalagent) — those belong to
+	 * the training opt-out (blocked_trainers / the ai-train signal), not the trust
+	 * list, and allow-listing a crawler you may be reserving against would
+	 * contradict that choice.
+	 *
+	 * @return string[]
+	 */
+	public static function known_allowed() {
+		$known = array(
+			'ChatGPT-User',         // OpenAI — fetches a page when a ChatGPT user asks about it.
+			'OAI-SearchBot',        // OpenAI — powers ChatGPT search citations.
+			'Claude-User',          // Anthropic — Claude fetching on a user's behalf.
+			'Claude-SearchBot',     // Anthropic — Claude search.
+			'PerplexityBot',        // Perplexity — answer-engine index.
+			'Perplexity-User',      // Perplexity — on-demand user fetch.
+			'DuckAssistBot',        // DuckDuckGo — AI-assist answers.
+			'MistralAI-User',       // Mistral — Le Chat on-demand fetch.
+			'Meta-ExternalFetcher', // Meta — on-demand fetch (not the meta-externalagent trainer).
+		);
+
+		/**
+		 * Filter the suggested always-allow catalogue shown in the admin trust-list UI.
+		 *
+		 * @param string[] $known User-agent tokens.
+		 */
+		$known = (array) apply_filters( 'agentimus_known_allowed', $known );
 		return array_values( array_unique( array_filter( array_map( 'trim', $known ) ) ) );
 	}
 
@@ -370,7 +417,7 @@ final class Settings {
 		$defaults = $this->defaults();
 		$clean    = array();
 
-		foreach ( array( 'enable_llms_txt', 'enable_llms_full', 'enable_markdown', 'enable_robots', 'enable_schema', 'enable_activity', 'enable_sitemap', 'enable_security_txt', 'enable_signing' ) as $flag ) {
+		foreach ( array( 'enable_llms_txt', 'enable_llms_full', 'enable_markdown', 'enable_robots', 'enable_schema', 'enable_activity', 'enable_sitemap', 'enable_security_txt', 'enable_signing', 'hide_user_enumeration', 'disable_author_archives', 'hide_wp_version', 'tidy_head_links', 'disable_xmlrpc' ) as $flag ) {
 			$clean[ $flag ] = ! empty( $input[ $flag ] );
 		}
 

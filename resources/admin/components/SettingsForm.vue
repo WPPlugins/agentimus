@@ -10,6 +10,8 @@ export default {
     postTypes: { type: Array, default: () => [] },
     knownTrainers: { type: Array, default: () => [] },
     knownScanners: { type: Array, default: () => [] },
+    knownAllowed: { type: Array, default: () => [] },
+    defaultAllowed: { type: Array, default: () => [] },
     webmcpTools: { type: Array, default: () => [] },
     endpoints: { type: Object, default: () => ({}) },
     restNamespacesDetected: { type: Array, default: () => [] },
@@ -57,6 +59,7 @@ export default {
         { key: 'identity', label: 'Identity', hint: 'Who owns this site' },
         { key: 'discovery', label: 'Discovery', hint: 'Files & data AI can read' },
         { key: 'access', label: 'AI access', hint: 'What bots may do — and who to block' },
+        { key: 'exposure', label: 'Exposure', hint: 'Limit what your site reveals to bots & scanners' },
         { key: 'advanced', label: 'Advanced', hint: 'Trust, developer & maintenance' },
       ];
     },
@@ -147,6 +150,37 @@ export default {
         { key: 'enable_signing', label: 'Verified responses', hint: 'Digitally signs your AI files so assistants can confirm they really came from your site and weren’t tampered with on the way. On by default; no setup needed.' },
       ];
     },
+    exposureControls() {
+      // Defensive toggles — all OFF by default. Plain label; the real
+      // mechanism/file stays in the hint so it's discoverable but never required.
+      return [
+        {
+          key: 'hide_user_enumeration',
+          label: 'Hide your users & authors',
+          hint: 'Stops anonymous visitors from listing your usernames — closes the author list at /wp-json/wp/v2/users, the ?author=1 trick, the users sitemap and the oEmbed author. Your admin and the editor are unaffected.',
+        },
+        {
+          key: 'disable_author_archives',
+          label: 'Disable author archive pages',
+          hint: 'Turns your author pages (yoursite.com/author/…) into “not found” for visitors. Useful when authors aren’t a feature of your site — it removes one more place a username can show up.',
+        },
+        {
+          key: 'hide_wp_version',
+          label: 'Hide your WordPress version',
+          hint: 'Removes the WordPress version number from your pages and feed (the “generator” tag) and from core file links, so it’s not handed to vulnerability scanners.',
+        },
+        {
+          key: 'tidy_head_links',
+          label: 'Tidy page-head links',
+          hint: 'Removes a few rarely-used auto-generated links from your pages’ source code (the short-link and oEmbed embed links), trimming the technical footprint bots scrape. No effect on how your pages look or rank.',
+        },
+        {
+          key: 'disable_xmlrpc',
+          label: 'Disable XML-RPC',
+          hint: 'Turns off the legacy xmlrpc.php endpoint — a common target for password-guessing and pingback-spam attacks. Safe for most sites; leave on only if an older app or Jetpack feature needs it.',
+        },
+      ];
+    },
     // A heads-up under the posts-per-type input: the server's COUNT-only estimate
     // of the full-text file size for the saved config (refreshes on reload).
     fullSizeNote() {
@@ -232,6 +266,13 @@ export default {
     scannerSuggestions() {
       const current = this.settings.blocked_agents || [];
       return this.knownScanners.filter((s) => !current.includes(s));
+    },
+    allowSuggestions() {
+      const current = this.settings.allowed_agents || [];
+      // Hide a suggestion once its token is already trusted — case-insensitively,
+      // since the allow-list matches as a lowercase substring server-side.
+      const have = current.map((a) => String(a).toLowerCase());
+      return this.knownAllowed.filter((a) => !have.includes(String(a).toLowerCase()));
     },
     riskyBlockedAgents() {
       // Flag entries broad enough to catch legitimate traffic, so the admin gets a
@@ -420,6 +461,10 @@ export default {
     addScanner(name) {
       if (!Array.isArray(this.settings.blocked_agents)) this.settings.blocked_agents = [];
       if (!this.settings.blocked_agents.includes(name)) this.settings.blocked_agents.push(name);
+    },
+    addAllow(name) {
+      if (!Array.isArray(this.settings.allowed_agents)) this.settings.allowed_agents = [];
+      if (!this.settings.allowed_agents.includes(name)) this.settings.allowed_agents.push(name);
     },
     isTypeOn(slug) {
       return Array.isArray(this.settings.post_types) && this.settings.post_types.includes(slug);
@@ -1020,14 +1065,60 @@ export default {
           </p>
         </div>
 
-        <div v-if="(settings.allowed_agents || []).length" class="ar-field ar-field--allow">
+        <div class="ar-field ar-field--allow">
           <label>Always allowed <span class="ar-field__tag">trusted</span></label>
           <TagInput v-model="settings.allowed_agents" placeholder="Add a user-agent to trust" />
-          <small class="ar-field__hint">
-            Clients you marked <strong>Allow</strong> in the review list — never blocked and never flagged
-            again (the same treatment as Googlebot). Remove one to start flagging it again.
+          <small v-if="(settings.allowed_agents || []).length" class="ar-field__hint">
+            Clients you marked <strong>Allow</strong> in the review list land here — never blocked and never
+            flagged again (the same treatment as Googlebot). Remove one to start flagging it again.
           </small>
+          <small v-else class="ar-field__hint">
+            Add a user-agent here to always trust it — never blocked and never flagged, the same treatment
+            as Googlebot. Clients you mark <strong>Allow</strong> in the review list also land here.
+          </small>
+
+          <div v-if="allowSuggestions.length" class="ar-suggest">
+            <span class="ar-suggest__label">Add a trusted AI agent</span>
+            <button
+              v-for="a in allowSuggestions"
+              :key="a"
+              type="button"
+              class="ar-suggest__chip"
+              @click="addAllow(a)"
+            >+ {{ a }}</button>
+          </div>
+
+          <div v-if="defaultAllowed.length" class="ar-builtin">
+            <span class="ar-builtin__label">Built in · always allowed</span>
+            <span v-for="d in defaultAllowed" :key="d" class="ar-builtin__chip">{{ d }}</span>
+            <small class="ar-builtin__note">
+              Recognised by signature and trusted automatically — you don't need to add them.
+            </small>
+          </div>
         </div>
+      </section>
+    </div>
+
+    <!-- ============================================================ -->
+    <!-- EXPOSURE — limit what anonymous bots & scanners can read     -->
+    <!-- ============================================================ -->
+    <div v-show="group === 'exposure'" class="ar-group" data-group="exposure">
+      <section id="ar-sec-exposure" class="ar-card">
+        <h2 class="ar-card__title">Exposure</h2>
+        <p class="ar-card__lead">
+          The opposite of Discovery: stop your site quietly over-sharing with crawlers, bots and
+          scanners. Every control here is off by default and affects only anonymous visitors — you
+          and your editors are never restricted.
+        </p>
+
+        <label v-for="c in exposureControls" :id="'ar-exp-' + c.key" :key="c.key" class="ar-toggle">
+          <input v-model="settings[c.key]" type="checkbox" />
+          <span class="ar-toggle__track" aria-hidden="true"></span>
+          <span class="ar-toggle__text">
+            <strong>{{ c.label }}</strong>
+            <small>{{ c.hint }}</small>
+          </span>
+        </label>
       </section>
     </div>
 
