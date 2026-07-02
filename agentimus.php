@@ -3,7 +3,7 @@
  * Plugin Name:       Agentimus
  * Plugin URI:        https://github.com/heera/agentimus
  * Description:       An AI-discovery layer for your site: a /.well-known discovery document, machine-readable pages (llms.txt, markdown, JSON-LD), AI-crawl controls, and a first-party agent-activity log. Lightweight, no SEO bloat.
- * Version:           1.10.1
+ * Version:           1.12.4
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * Author:            Sheikh Heera
@@ -19,7 +19,7 @@ namespace Agentimus;
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'AGENTIMUS_VERSION', '1.10.1' );
+define( 'AGENTIMUS_VERSION', '1.12.4' );
 define( 'AGENTIMUS_FILE', __FILE__ );
 define( 'AGENTIMUS_DIR', plugin_dir_path( __FILE__ ) );
 define( 'AGENTIMUS_URL', plugin_dir_url( __FILE__ ) );
@@ -65,3 +65,22 @@ add_action(
 
 register_activation_hook( __FILE__, array( __NAMESPACE__ . '\\Plugin', 'activate' ) );
 register_deactivation_hook( __FILE__, array( __NAMESPACE__ . '\\Plugin', 'deactivate' ) );
+
+// Multisite: when a new site is created while Agentimus is network-active, give it
+// the same per-site setup (tables, defaults, prune cron, rewrite rules) at once,
+// rather than waiting for that site's first boot to self-heal.
+add_action(
+	'wp_initialize_site',
+	static function ( $new_site ) {
+		if ( ! function_exists( 'is_plugin_active_for_network' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/plugin.php';
+		}
+		if ( ! is_plugin_active_for_network( plugin_basename( __FILE__ ) ) ) {
+			return;
+		}
+		switch_to_blog( (int) $new_site->blog_id );
+		Plugin::install_site();
+		restore_current_blog();
+	},
+	100
+);

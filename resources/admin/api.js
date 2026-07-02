@@ -42,5 +42,17 @@ export function createApi(boot) {
       request('/activity/block', { method: 'POST', body: JSON.stringify(payload) }),
     allowAgent: (payload) =>
       request('/activity/allow', { method: 'POST', body: JSON.stringify(payload) }),
+
+    // AI Visibility monitoring.
+    getVisibilityConfig: () => request('/visibility/config'),
+    saveVisibilityConfig: (config) =>
+      request('/visibility/config', { method: 'POST', body: JSON.stringify(config) }),
+    getVisibilityDashboard: () => request('/visibility/dashboard'),
+    runVisibility: () => request('/visibility/run', { method: 'POST' }),
+    testVisibilityKey: (payload) =>
+      request('/visibility/test', { method: 'POST', body: JSON.stringify(payload) }),
+    revealVisibilityKey: (payload) =>
+      request('/visibility/reveal-key', { method: 'POST', body: JSON.stringify(payload) }),
+    clearVisibilityData: () => request('/visibility/clear', { method: 'POST' }),
   };
 }
