@@ -147,7 +147,9 @@ export default {
         { key: 'enable_robots', label: 'Crawler rules', hint: 'States your preferences to crawlers and blocks known AI-training bots by name. (file: robots.txt)' },
         { key: 'enable_schema', label: 'Rich data for search', hint: 'Adds structured data search engines and assistants understand (JSON-LD). Leave off if your SEO plugin already does this.' },
         { key: 'enable_activity', label: 'Visit log', hint: 'Records which AI assistants fetch your AI files, and counts visitors AI sends you. Local-only, no IP addresses.' },
+        { key: 'enable_page_checks', label: 'AI readability tips', hint: 'Adds an “AI Readability” panel in the post editor with per-page tips (headings, summary, thin content, image alt). Editor-only — nothing is shown to visitors.' },
         { key: 'enable_sitemap', label: 'Sitemap (backup)', hint: 'Adds a sitemap only when WordPress core and your SEO plugin don’t already provide one — never duplicates.' },
+        { key: 'enable_changes', label: 'Change feed', hint: 'A JSON feed of recently added or updated pages so assistants can re-check just what changed, instead of re-reading your whole site. (file: agentimus-changes.json)' },
         { key: 'enable_signing', label: 'Verified responses', hint: 'Digitally signs your AI files so assistants can confirm they really came from your site and weren’t tampered with on the way. On by default; no setup needed.' },
       ];
     },
@@ -593,6 +595,49 @@ export default {
           />
         </div>
         <small v-if="fullSizeNote" class="ar-field__hint" :class="{ 'ar-warn': fullSizeNote.warn }">{{ fullSizeNote.text }}</small>
+      </section>
+
+      <!-- Topics for AI — master toggle + how topics are chosen -------- -->
+      <section id="ar-sec-topics" class="ar-card">
+        <h2 class="ar-card__title">Topics for AI</h2>
+        <p class="ar-card__lead">
+          Adds a short list of topics to your content’s AI data — the structured data (JSON-LD
+          <code>keywords</code>) and the plain-text (<code>.md</code>) version — so assistants
+          understand and cite it correctly. You set the topics in the editor; nothing shows on
+          the visible page. Stands aside for your SEO plugin’s structured data, like the rest of Agentimus.
+        </p>
+
+        <label id="ar-feat-enable_topics" class="ar-toggle">
+          <input v-model="settings.enable_topics" type="checkbox" />
+          <span class="ar-toggle__track" aria-hidden="true"></span>
+          <span class="ar-toggle__text">
+            <strong>Add topics to your content’s AI data</strong>
+            <small>Shows a “Topics for AI” box in the editor.</small>
+          </span>
+        </label>
+
+        <div v-show="settings.enable_topics" class="ar-webmcp-tools">
+          <label id="ar-feat-topics_derive_default" class="ar-toggle">
+            <input v-model="settings.topics_derive_default" type="checkbox" />
+            <span class="ar-toggle__track" aria-hidden="true"></span>
+            <span class="ar-toggle__text">
+              <strong>Use tags &amp; categories by default</strong>
+              <small>New content fills its topics from its own tags and categories automatically. Anything you type overrides this.</small>
+            </span>
+          </label>
+
+          <div class="ar-field ar-field--inline">
+            <label for="ar-topics-max">Most topics per item</label>
+            <input
+              id="ar-topics-max"
+              v-model.number="settings.topics_max"
+              type="number"
+              min="1"
+              max="50"
+              class="ar-input ar-input--sm"
+            />
+          </div>
+        </div>
       </section>
 
       <!-- Browser tools (WebMCP) — master toggle + per-tool expose/hide - -->

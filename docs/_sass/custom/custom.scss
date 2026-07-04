@@ -1,0 +1,265 @@
+// ============================================================================
+// Agentimus documentation — custom layer on top of Just-the-Docs.
+// Imported last by the theme, so these rules win. Three goals:
+//   1. A wider, roomier layout (more room for the sidebar and the content).
+//   2. A readable, on-brand active/hover state in the sidebar (no dark washout).
+//   3. Professional dark code blocks with teal-accented syntax highlighting.
+// Brand accent: teal #146b64 (the mark used in the plugin admin).
+// ============================================================================
+
+$ag-accent:      #4a7d79;
+$ag-accent-dark: #3d6763;
+$ag-rule:        #e6ebe9;
+
+$ag-sidebar:     18rem;   // roomier than the theme's 15.5rem
+$ag-measure:     64rem;   // content column cap — wide but still readable
+
+// ---------------------------------------------------------------------------
+// 1. Layout — wider content, roomier fixed sidebar (Laravel-ish).
+// ---------------------------------------------------------------------------
+@media (min-width: 50rem) {
+  .side-bar { width: $ag-sidebar; }
+  .site-header,
+  .site-nav,
+  .site-footer { width: $ag-sidebar; }
+  .main { margin-left: $ag-sidebar; }
+}
+
+// On large screens the theme widens the sidebar to a centring calc and caps the
+// content at 50rem. Replace that: keep the sidebar a fixed width and let the
+// content fill the space (capped for readability, centred in what's left).
+@media (min-width: 66.5rem) {
+  .side-bar { width: $ag-sidebar; min-width: $ag-sidebar; }
+  .site-header,
+  .site-nav,
+  .site-footer { width: $ag-sidebar; }
+  .side-bar + .main { margin-left: $ag-sidebar; }
+  .main { max-width: none; }
+  .main-content-wrap {
+    max-width: $ag-measure;
+    margin-left: auto;
+    margin-right: auto;
+    padding-left: 2.75rem;
+    padding-right: 2.75rem;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Sidebar navigation — one line per item, readable brand states.
+// ---------------------------------------------------------------------------
+.site-nav {
+  padding-top: 1rem;
+
+  // Link box: an inset, rounded pill with gaps around it. Specificity (0,4,0)
+  // to beat the theme's own .nav-list .nav-list-item .nav-list-link rules.
+  .nav-list .nav-list-item .nav-list-link {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    border-radius: 8px;
+    margin: 0.1rem 0.55rem;
+  }
+
+  .nav-list .nav-list .nav-list-item .nav-list-link { font-size: 0.82rem; }
+
+  // Section chevron: pull it inside the inset pill.
+  .nav-list-expander { right: 0.55rem; }
+
+  // Hover: solid brand fill, white text. (0,5,0) beats the theme's (0,4,0)
+  // gradient-with-dark-text rule that made hovered items unreadable.
+  .nav-list .nav-list-item .nav-list-link:hover {
+    background-image: none;
+    background-color: $ag-accent;
+    color: #fff;
+  }
+
+  // Active page: a darker fill, white bold text — clearly the current page.
+  .nav-list .nav-list-item .nav-list-link.active,
+  .nav-list .nav-list-item .nav-list-link.active:hover {
+    background-image: none;
+    background-color: $ag-accent-dark;
+    color: #fff;
+    font-weight: 600;
+  }
+
+  // Keep the chevron readable when its row is highlighted (hover or active).
+  .nav-list-item > .nav-list-link:hover ~ .nav-list-expander,
+  .nav-list-item > .nav-list-link.active ~ .nav-list-expander {
+    color: #fff;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Brand — the Agentimus "A" mark before the site title.
+// ---------------------------------------------------------------------------
+.site-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+// The title is not a nav item — no hover fill/gradient on it.
+.site-title:hover {
+  background-image: none;
+  background-color: transparent;
+}
+.site-title::before {
+  content: "";
+  flex: none;
+  width: 1.3em;
+  height: 1.3em;
+  background-image: url("/agentimus/assets/images/agentimus-mark.svg");
+  background-size: contain;
+  background-repeat: no-repeat;
+  background-position: center;
+}
+
+// Aux nav (top-right) links use the `.site-button` class — its default hover is
+// the theme's dark gradient with dark text. Make it a clean, readable hover.
+.aux-nav .site-button:hover {
+  background-image: none;
+  background-color: transparent;
+  color: $ag-accent;
+  text-decoration: underline;
+}
+
+// ---------------------------------------------------------------------------
+// 3. Content typography — quiet, professional.
+// ---------------------------------------------------------------------------
+.main-content {
+  a:not(.btn) { text-decoration: none; }
+  a:not(.btn):hover { text-decoration: underline; text-underline-offset: 2px; }
+
+  h1, h2, h3, h4, h5 { font-weight: 600; }
+  h2 {
+    padding-bottom: 0.3em;
+    border-bottom: 1px solid $ag-rule;
+  }
+  h1 + p, h2 + p { margin-top: 0.5rem; }
+
+  // Tables: clean, full-width-friendly.
+  table { display: table; width: 100%; }
+  thead th { border-bottom: 2px solid $ag-rule; }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Code — soft, low-contrast highlighting that's easy on the eyes.
+// ---------------------------------------------------------------------------
+
+// Inline `code` — a small tinted pill.
+.main-content code.highlighter-rouge {
+  background-color: #eef4f2;
+  color: $ag-accent-dark;
+  border: 1px solid #dbe7e4;
+  border-radius: 5px;
+  padding: 0.12em 0.4em;
+  font-size: 0.86em;
+}
+
+// Fenced blocks — a soft light panel (no harsh near-black), muted syntax.
+.main-content div.highlighter-rouge,
+.main-content pre.highlight,
+.main-content .highlight {
+  background-color: #f5f8f7;
+}
+.main-content div.highlighter-rouge {
+  border: 1px solid #e2eae8;
+  border-radius: 8px;
+  box-shadow: none;
+}
+.main-content .highlight pre,
+.main-content pre.highlight,
+.main-content .highlight pre.highlight code {
+  background-color: transparent;
+}
+
+// Muted, desaturated palette — a teal accent on keywords, everything else quiet.
+// Scoped to code blocks (Rouge token classes).
+.main-content .highlight {
+  color: #37474a;
+
+  .c, .c1, .cm, .cd, .cp, .cs   { color: #8a9a95; font-style: italic; } // comments
+  .k, .kc, .kd, .kn, .kp, .kr, .kt { color: #3d6763; font-weight: 600; } // keywords (accent)
+  .o, .ow, .p, .pi              { color: #6c7a76; }                      // operators/punct
+  .s, .s1, .s2, .sb, .sc, .sd, .se, .sh, .si, .sx, .sr, .dl { color: #5f7a4c; } // strings
+  .m, .mi, .mf, .mh, .mo, .il   { color: #a06a3c; }                      // numbers
+  .nt                           { color: #3d6763; }                      // HTML tag
+  .na                           { color: #a06a3c; }                      // attribute
+  .nf, .nx                      { color: #3f6087; }                      // function
+  .nc, .nn, .no, .nl            { color: #34637a; }                      // class/namespace/const
+  .nb, .bp                      { color: #4a7d79; }                      // builtins
+  .nv, .vi, .vg, .vc            { color: #97605b; }                      // variables
+  .gd                           { color: #a4443f; }                      // diff removed
+  .gi                           { color: #4e7a44; }                      // diff added
+  .err                          { color: #b1524d; background: transparent; }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Home hero.
+// ---------------------------------------------------------------------------
+.ag-hero {
+  padding: 0.25rem 0 2rem;
+  margin-bottom: 2.25rem;
+  border-bottom: 1px solid $ag-rule;
+
+  .ag-hero__eyebrow {
+    margin: 0 0 0.85rem;
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: $ag-accent;
+  }
+  .ag-hero__title {
+    margin: 0 0 0.7rem;
+    font-size: 2.7rem;
+    line-height: 1.08;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    color: #1c2b29;
+  }
+  .ag-hero__lead {
+    margin: 0 0 1.6rem;
+    max-width: 42rem;
+    font-size: 1.15rem;
+    line-height: 1.6;
+    color: #4b5c58;
+  }
+  .ag-hero__cta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+  }
+}
+
+// Buttons — prefixed with .main-content to beat the theme's `.main-content a`.
+.main-content .ag-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.6rem 1.2rem;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  font-size: 0.92rem;
+  font-weight: 600;
+  text-decoration: none !important;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.main-content .ag-btn--primary {
+  background-color: $ag-accent;
+  color: #fff;
+  box-shadow: 0 1px 2px rgba(61, 103, 99, 0.25);
+}
+.main-content .ag-btn--primary:hover {
+  background-color: $ag-accent-dark;
+  color: #fff;
+}
+.main-content .ag-btn--ghost {
+  background-color: #fff;
+  color: $ag-accent-dark;
+  border-color: #d6e2df;
+}
+.main-content .ag-btn--ghost:hover {
+  background-color: #f3f8f7;
+  border-color: $ag-accent;
+  color: $ag-accent-dark;
+}

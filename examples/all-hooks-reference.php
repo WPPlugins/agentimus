@@ -269,13 +269,103 @@ add_filter(
 add_filter( 'agentimus_markdown_source', fn( $html, $post ) => $html, 10, 2 );
 
 /**
- * Topic/category slugs to omit from the llms.txt Topics list.
+ * Topic/category slugs to omit from the llms.txt Topics list AND from a post's
+ * auto-derived "Topics for AI". The default already excludes 'uncategorized'.
  */
 add_filter(
 	'agentimus_topic_exclude',
 	function ( $slugs ) {
 		$slugs[] = 'changelog';
 		return $slugs;
+	}
+);
+
+/**
+ * Which taxonomies feed a post's auto-derived "Topics for AI". Core reads only the
+ * WordPress built-ins (category, post_tag); declare your own so its terms are
+ * offered as topics wherever your content type is agent-visible. The terms flow
+ * through the SAME path as the core ones — the editor's derive toggle, the exclude
+ * list above, de-duplication and the per-item cap — so vendors give their data
+ * WITHOUT any vendor-specific code living in Agentimus.
+ *
+ * Example: a WooCommerce store surfacing product categories, tags and a brand
+ * attribute as topics on its products.
+ *
+ * @param string[] $taxonomies Taxonomy slugs.
+ * @param \WP_Post  $post       The post being described.
+ */
+add_filter(
+	'agentimus_derive_taxonomies',
+	function ( $taxonomies, $post ) {
+		if ( 'product' === $post->post_type ) {
+			$taxonomies[] = 'product_cat';
+			$taxonomies[] = 'product_tag';
+			$taxonomies[] = 'pa_brand'; // a global product attribute
+		}
+		return $taxonomies;
+	},
+	10,
+	2
+);
+
+/**
+ * Last word on a post's "Topics for AI": add or refine the final list directly.
+ * Use this when your topics are NOT taxonomy terms (e.g. computed from post meta).
+ * Whatever you return is re-normalised — trimmed, de-duplicated case-insensitively
+ * and capped — so a filter can never overflow or corrupt a machine surface.
+ *
+ * @param string[] $topics Resolved topics (manual + derived).
+ * @param \WP_Post  $post   The post.
+ */
+add_filter(
+	'agentimus_post_topics',
+	function ( $topics, $post ) {
+		return $topics;
+	},
+	10,
+	2
+);
+
+/**
+ * Authoritative reference URLs for a topic — emitted as schema.org `sameAs` on
+ * its `about` DefinedTerm so an assistant resolves the exact entity (e.g. the
+ * planet Mercury, not the element). Agentimus never looks these up itself — no
+ * front-end calls and no risky auto-matching — so you supply them, e.g. from a
+ * small topic → Wikidata map.
+ *
+ * @param string[] $urls  Reference URLs (default none).
+ * @param string   $topic The topic text.
+ * @param \WP_Post  $post  The post.
+ */
+add_filter(
+	'agentimus_topic_links',
+	function ( $urls, $topic ) {
+		$map = array(
+			'WordPress' => 'https://www.wikidata.org/wiki/Q13166',
+			'PHP'       => 'https://www.wikidata.org/wiki/Q59',
+		);
+		if ( isset( $map[ $topic ] ) ) {
+			$urls[] = $map[ $topic ];
+		}
+		return $urls;
+	},
+	10,
+	2
+);
+
+/**
+ * The suggestions offered (as you type) in the editor's "Topics for AI" box.
+ * Defaults to topics already used on the site, its tags & categories, and your
+ * declared Expertise — add your own controlled vocabulary here.
+ *
+ * @param string[] $pool Suggested topic strings.
+ */
+add_filter(
+	'agentimus_topic_suggestions',
+	function ( $pool ) {
+		$pool[] = 'llms.txt';
+		$pool[] = 'AI visibility';
+		return $pool;
 	}
 );
 
@@ -290,8 +380,27 @@ add_filter( 'agentimus_llms_full_item_max_bytes', fn( $bytes ) => $bytes );
 add_filter( 'agentimus_llms_full_avg_item_bytes', fn( $bytes ) => 4096 );
 
 /**
+ * Size of the change feed window (/agentimus-changes.json) — how many
+ * newest-modified items it can hold. Clamped to [1, 2000]. Agents pass
+ * `?since=<ISO-8601 or Unix time>` to receive only items changed after that.
+ * The feed reports additions/edits (`action:"created"|"updated"`) plus
+ * removals (`action:"deleted"`), so a caching agent can also evict gone URLs.
+ *
+ * @param int $max Default 200.
+ */
+add_filter( 'agentimus_changes_max', fn( $max ) => 200 );
+
+/**
+ * How long a deletion stays in the change feed before it's pruned (days).
+ * Clamped to [1, 3650].
+ *
+ * @param int $days Default 90.
+ */
+add_filter( 'agentimus_tombstone_retain_days', fn( $days ) => 90 );
+
+/**
  * Cede a surface to your own producer so Agentimus stops emitting it.
- * Surfaces: llms_txt | llms_full | markdown | link_headers | robots.
+ * Surfaces: llms_txt | llms_full | changes | markdown | link_headers | robots.
  *
  * @param bool   $yield   Whether to yield.
  * @param string $surface The surface key.
@@ -434,6 +543,43 @@ add_filter(
 	},
 	10,
 	2
+);
+
+/**
+ * Add, retune or drop the per-page "AI Readability" checks shown in the editor —
+ * the per-post sibling of agentimus_readiness_checks (which is site-wide). You get
+ * the computed rows PLUS the parsed page $stats, so you can re-grade against your
+ * own thresholds without re-parsing the HTML.
+ *
+ * $stats keys: words, headings (int levels[]), paragraphs (int word-counts[]),
+ *              links, link_words, images, images_no_alt, has_excerpt (bool).
+ * Row shape:   { id, label, status: pass|warn|fail, detail }.
+ *
+ * @param array[]  $checks Computed rows.
+ * @param array    $stats  Parsed page stats.
+ * @param \WP_Post $post   The post.
+ */
+add_filter(
+	'agentimus_page_checks',
+	function ( $checks, $stats, $post ) {
+		// 1. Retune a threshold — require 150 words instead of the default 100.
+		$checks   = array_values( array_filter( $checks, fn( $c ) => 'words' !== $c['id'] ) );
+		$checks[] = $stats['words'] >= 150
+			? array( 'id' => 'words', 'label' => 'Enough substance', 'status' => 'pass', 'detail' => $stats['words'] . ' words.' )
+			: array( 'id' => 'words', 'label' => 'Thin content', 'status' => 'warn', 'detail' => 'Aim for 150+ words.' );
+
+		// 2. Add your own check (e.g. require a featured image on image-heavy posts).
+		if ( $stats['images'] > 0 && ! has_post_thumbnail( $post ) ) {
+			$checks[] = array( 'id' => 'featured', 'label' => 'No featured image', 'status' => 'warn', 'detail' => 'Set one so cards and previews have an image.' );
+		}
+
+		// 3. Drop a check you don't want surfaced.
+		$checks = array_values( array_filter( $checks, fn( $c ) => 'link_density' !== $c['id'] ) );
+
+		return $checks;
+	},
+	10,
+	3
 );
 
 /**

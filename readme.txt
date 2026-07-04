@@ -4,7 +4,7 @@ Tags: ai-agents, ai-crawlers, agent-readiness, llms-txt, ai-seo
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 7.4
-Stable tag: 1.12.4
+Stable tag: 1.13.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -17,6 +17,8 @@ Agentimus helps AI assistants like ChatGPT, Claude and Perplexity find your site
 Want more control? You also get a first-party log of every AI crawler that fetches your content, one-click blocking for the bots you don't want, and a one-screen readiness report that scores how AI-ready your site is — and tells you the next thing to improve.
 
 By default it makes no outbound requests, collects no analytics, and logs no IP addresses — everything runs on your own site. The optional **AI Visibility** feature is the one exception: turn it on and add your own AI provider API key, and it queries that provider to check whether AIs cite you (see *External services*).
+
+**📖 Full documentation** — a plain-English user manual and a developer reference, with step-by-step guides for every feature: https://heera.github.io/agentimus/
 
 **Control — who may use your content**
 
@@ -38,7 +40,9 @@ By default it makes no outbound requests, collects no analytics, and logs no IP 
 * **Markdown delivery** — request any page as clean markdown by appending `.md` to its URL (or, where your server allows it, with an `Accept: text/markdown` header).
 * **/llms.txt** & **/llms-full.txt** — an [llmstxt.org](https://llmstxt.org) index of your pages, topics and recent posts, plus a full-text edition an agent can ingest in a single request.
 * **JSON-LD** — WebSite + Person/Organization, plus BlogPosting and BreadcrumbList on posts. Automatically **defers to Yoast, Rank Math, SEOPress, AIOSEO and The SEO Framework** so you never ship duplicate schema.
+* **Topics for AI** — say what each post is about in plain words, right in the editor; those topics become the JSON-LD `keywords` and a line in the page's `.md`, so assistants understand each page's subject. Type your own, or let Agentimus fill them in from the post's own tags and categories. Nothing shows on the visible page.
 * **XML sitemap** — an opt-in fallback sitemap (index + paginated sub-sitemaps), generated only when neither WordPress core nor an SEO plugin already provides one, and advertised in robots.txt and llms.txt.
+* **Change feed** — a JSON feed at `/agentimus-changes.json` lists your recently added, updated and removed pages, with a `?since=` filter, so an assistant re-checks only what changed instead of re-reading your whole site. On by default and advertised in your discovery document.
 
 **Identity & contact**
 
@@ -48,6 +52,8 @@ By default it makes no outbound requests, collects no analytics, and logs no IP 
 **Readiness report**
 
 * A one-screen score of how machine-readable your site is, with a plain-English checklist of what's enabled and what's still missing.
+* **Agent preview** — open it from the Readiness tab to see the exact JSON-LD *and* Markdown an AI agent receives for the whole site or any page or post, then copy it. It shows what would ship even when the feature is off or an SEO plugin owns your schema, and a matching read-only preview also sits right in the post editor — so you never have to view page source to check what agents read.
+* **AI Readability tips** — as you write, an "AI Readability" panel in the post editor flags what makes a page hard for an assistant to read and cite: thin content, missing headings, no opening summary, a nav-heavy page, or images without alt text. It sits in the same "Agentimus" box as the per-page Agent preview, so you check what an agent receives *and* how readable it is in one place. Editor-only — nothing shows to visitors.
 
 **Machine discovery (forward-looking)**
 
@@ -76,6 +82,10 @@ Most tools cover one slice — an llms.txt file, an AI-bot blocker, or structure
 3. A setup wizard opens automatically on your first visit to the admin and walks you through your identity and content choices in about a minute. After that everything runs on its own — open **Agentimus** any time to review the readiness report or adjust settings.
 
 == Frequently Asked Questions ==
+
+= Where is the documentation? =
+
+The full documentation — a plain-English user manual and a developer reference — is at https://heera.github.io/agentimus/. It has step-by-step guides for every feature, plus the hooks, filters and endpoints for developers.
 
 = Do I need to be technical to use this? =
 
@@ -182,6 +192,9 @@ Yes. The discovery document implements the **WP_Discovery Protocol**, an openly-
 7. About — a plain-English account of every feature and what it publishes, a privacy & data section (no outbound calls, no IP/PII, signing key stays on your server), the open WP_Discovery Protocol it implements, and an FAQ.
 8. Exposure controls — opt-in, off-by-default switches that limit what anonymous crawlers can read about your site: username enumeration, author archives, the WordPress version, auto-generated head links, and XML-RPC.
 9. AI Visibility — an opt-in, bring-your-own-key scoreboard showing whether ChatGPT, Perplexity, Gemini and Claude mention and link each brand, product or person you track: seen-in-answers and linked-your-site rates, rank against each item's own rivals, and question-by-question results with the sources each engine cited. Off by default; you bring your own API key and nothing runs until you enable it.
+10. In the post editor — the "Topics for AI" panel: say in plain words what a page is about (chips), or let Agentimus fill them in from the post's tags and categories (the *auto* chips); those topics flow into the page's JSON-LD keywords and its .md edition. Nothing shows to visitors.
+11. In the post editor — the "Agentimus" box, AI Readability tab: a per-page pass/warn check of what makes the page hard for an assistant to read and cite — enough substance, an opening summary, section headings, heading order, prose vs links, and image alt text.
+12. In the post editor — the "Agentimus" box, JSON-LD tab: the exact structured data the page emits in its `<head>`, with a copy button and Google Rich Results / Schema.org validator links.
 
 == External services ==
 
@@ -203,6 +216,18 @@ The example URLs in `examples/integrate-your-plugin.php` (on `example.com`) are 
 There is no minified-only code. The admin interface is built from Vue 3 source in `resources/` with Vite; the source and `vite.config.js` ship in this package and also live in the public repository at https://github.com/heera/agentimus . Run `npm install && npm run build` to regenerate `assets/admin/` from source.
 
 == Changelog ==
+
+= 1.13.0 =
+* New — **Change feed.** A single JSON feed at `/agentimus-changes.json` lists your recently added, updated and removed pages, with a `?since=` filter — so an AI assistant can re-check just what changed instead of re-reading your whole site. It's advertised in your discovery document and on by default; each item links to its Markdown twin and its canonical REST resource.
+* New — **AI Readability tips.** The post editor now shows an "AI Readability" panel — tucked into one tidy "Agentimus" box alongside the JSON-LD preview — that flags what makes a page hard for an AI to read as you write it: thin content, missing headings, no opening summary, a nav-heavy page, or images without alt text, each with a plain pass or "to improve". Editor-only; nothing is shown to visitors.
+* New — **Plugin attribution.** When another plugin adds its own content type (for example FluentCart or WooCommerce products), Agentimus now names the source next to it — so a generic "Products" group reads as "Products · FluentCart" and is never ambiguous.
+* New — **Agent preview.** See exactly what an AI agent receives for any page — its JSON-LD structured data *and* its Markdown twin — without leaving the admin or viewing page source. Open it from the Readiness tab, pick the whole site or any page or post (grouped by type), and read or copy the output; a matching read-only preview also appears right in the post editor. It shows what *would* ship even when a feature is off or an SEO plugin owns your schema. Password-protected posts never expose their content, and an unpublished draft is clearly marked as a preview of what it will emit once you publish it.
+* New — **Topics for AI.** Each post gets a "Topics for AI" box in the editor where you say, in plain words, what it's about (for example: *llms.txt, AI visibility, structured data*). Those topics are added to the page's machine-readable data — the JSON-LD `keywords` and the page's `.md` version — so AI assistants understand and cite it correctly. Leave it blank to have Agentimus use the post's own tags and categories automatically, or type your own to take control. Your topics show as tidy chips — the ones pulled from the post's tags and categories are labelled *auto* and update live as you add or remove tags and categories, so what will be emitted is always in front of you. Turn the whole feature on or off, and choose how topics are picked, under Agentimus → Settings → Topics for AI. Nothing shows on the visible page; this is only for the AI/agent layer, and it steps aside for your SEO plugin's structured data just like the rest of Agentimus.
+* New — the Topics for AI box **suggests topics as you type** — drawn from ones you've already used, your tags and categories, and your expertise — so your wording stays consistent instead of drifting ("WP" vs "WordPress"). The **Readiness report** now tracks how well your content is covered by topics.
+* New — **sharper structured data.** Each topic is also published as a proper entity (schema.org `about`), and can be linked to its Wikidata or Wikipedia entry so assistants identify the exact thing you mean — the difference between "Mercury" the planet and the element. Agentimus never looks these up itself (a wrong match is worse than none); you supply a small topic → URL map with a one-line filter — see the drop-in `examples/topic-links-wikidata.php`.
+* Improved — **no junk topics.** A tag or category that's just a number (like "67") is never turned into an AI topic or offered as a suggestion, so your machine-readable data stays clean with nothing for you to tidy up. Topics you type yourself are always kept.
+* Fixed — the activity log now names a crawler by the name it **declares in its own User-Agent** (for example a `TheWebReport/1.0` bot you've allowed) — the same name shown in the review queue — instead of the vague "Unidentified". The remaining catch-all bucket, for a client that sends no readable name at all, is now labelled "Unrecognized".
+* Fixed — the admin tabs now work with the browser's Back and Forward buttons, and the Agent preview opens fresh every time (it no longer keeps your last selection).
 
 = 1.12.4 =
 * Fixed — live web-search checks no longer time out on slower questions: grounded engines (Claude, Perplexity, ChatGPT, Gemini) get a longer request window, and Claude runs fewer searches per check so answers come back sooner.
@@ -325,6 +350,9 @@ There is no minified-only code. The admin interface is built from Vue 3 source i
 * Admin Discovery Hub for inspecting what agents can see, with per-item publish/suppress control.
 
 == Upgrade Notice ==
+
+= 1.13.0 =
+Adds a change feed (`/agentimus-changes.json`) so agents fetch only what changed, per-page "AI Readability" tips in the editor, an in-admin Agent preview, Topics for AI, and plugin attribution for third-party content types. On-by-default additions are read-only and safe — no breaking changes.
 
 = 1.12.4 =
 Fixes live web-search checks timing out on slower questions, and shows check errors inline. No breaking changes.

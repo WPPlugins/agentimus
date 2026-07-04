@@ -143,8 +143,10 @@ export default {
         enable_llms_txt: s.enable_llms_txt, enable_llms_full: s.enable_llms_full,
         enable_markdown: s.enable_markdown, enable_robots: s.enable_robots,
         enable_schema: s.enable_schema, enable_activity: s.enable_activity,
-        enable_sitemap: s.enable_sitemap, enable_security_txt: s.enable_security_txt,
+        enable_page_checks: s.enable_page_checks,
+        enable_sitemap: s.enable_sitemap, enable_changes: s.enable_changes, enable_security_txt: s.enable_security_txt,
         enable_signing: s.enable_signing, enable_webmcp: s.enable_webmcp, webmcp_hidden_tools: s.webmcp_hidden_tools,
+        enable_topics: s.enable_topics, topics_derive_default: s.topics_derive_default, topics_max: s.topics_max,
         llms_full_posts: s.llms_full_posts, post_types: s.post_types,
         rest_namespaces: s.rest_namespaces, oauth_auth_server: s.oauth_auth_server, content_signal: s.content_signal,
         blocked_trainers: s.blocked_trainers, suppressed_resources: s.suppressed_resources,
@@ -250,9 +252,12 @@ export default {
   },
   watch: {
     tab(val) {
-      // Reflect the active tab in the URL hash (no history spam, no reload).
+      // Reflect the active tab in the URL hash, PUSHING a history entry so the
+      // browser Back/Forward buttons step through the tabs. The guard skips the
+      // push when the hash already matches — i.e. when the change itself came from
+      // Back/Forward (hashchange → syncTabFromHash) — so there's no loop or dupe.
       if (window.location.hash.replace(/^#/, '') !== val) {
-        window.history.replaceState(null, '', `#${val}`);
+        window.history.pushState(null, '', `#${val}`);
       }
     },
     instantState() {
@@ -905,8 +910,10 @@ export default {
           :checks="readiness"
           :refreshing="refreshingReadiness"
           :live-config="liveConfig"
+          :api="api"
           @refresh="refreshReadiness"
           @navigate="goTo"
+          @flash="flash"
         />
         <DiscoveryHub
           v-show="tab === 'discovery'"

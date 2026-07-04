@@ -64,11 +64,56 @@ final class Schema {
 			return;
 		}
 
+		// Per-post structured data only on a singular view of a covered type; the
+		// site-level identity nodes stand on every front-end request. Services ride
+		// the front page (which may itself be a singular page — both sets then apply,
+		// exactly as before).
+		$post = is_singular( Content::post_types() ) ? get_post() : null;
+		$doc  = $this->build_document( $post, is_front_page() );
+		if ( null === $doc ) {
+			return;
+		}
+
+		// Do NOT use JSON_UNESCAPED_SLASHES here — this JSON sits inside an HTML
+		// <script> tag, and escaped slashes ("<\/script>") are exactly what stop a
+		// graph value containing "</script>" from breaking out of the tag. (The
+		// .well-known/*.json files, served as application/json, can unescape them.)
+		echo "\n<script type=\"application/ld+json\">" .
+			wp_json_encode( $doc, JSON_UNESCAPED_UNICODE ) . // phpcs:ignore WordPress.Security.EscapeOutput -- slash-escaped JSON in a script context.
+			"</script>\n";
+	}
+
+	/**
+	 * Assemble the JSON-LD document — the `{ @context, @graph }` wrapper — for one
+	 * target. Pure construction with no emission guards: the front-end path
+	 * ({@see output()}) applies the enable/defer checks before calling this, while
+	 * the admin preview ({@see Rest}) wants the graph regardless, so it can show the
+	 * owner exactly what WOULD ship. The per-post privacy guard (published, not
+	 * password-protected) is intrinsic to the data, so it lives here — except that
+	 * $preview relaxes the publish-status half of it, so the admin preview can show a
+	 * not-yet-published post's would-be node ("here's what ships when you publish").
+	 * The password guard is NEVER relaxed: that body stays gated even once published,
+	 * so a full node would misrepresent what actually ships.
+	 *
+	 * @param \WP_Post|null $post             Post to describe, or null for the
+	 *                                        site-level (front-page) graph.
+	 * @param bool|null     $include_services Whether to add Service nodes; defaults to
+	 *                                        true for the site graph, false for a post.
+	 * @param bool          $preview          Admin preview: also emit the per-post node
+	 *                                        for an unpublished (draft/pending/future/
+	 *                                        private) post. Front-end callers omit this.
+	 * @return array|null The document, or null when the graph is empty.
+	 */
+	public function build_document( $post = null, $include_services = null, $preview = false ) {
+		if ( null === $include_services ) {
+			$include_services = ( null === $post );
+		}
+
 		$graph = array( $this->website_node(), $this->entity_node() );
 
-		// Services are an entity-level offering, so they belong on the front page
-		// alongside the site identity — not repeated on every post.
-		if ( is_front_page() ) {
+		// Services are an entity-level offering, so they belong alongside the site
+		// identity — not repeated on every post.
+		if ( $include_services ) {
 			foreach ( $this->service_nodes() as $service ) {
 				$graph[] = $service;
 			}
@@ -78,8 +123,10 @@ final class Schema {
 		// gates: a password-protected post (whose body Q&A would otherwise leak
 		// into the public FAQPage node) or a non-published status. Mirrors the
 		// guard in Markdown::post(); the site-level identity nodes above stand.
-		$post = is_singular( Content::post_types() ) ? get_post() : null;
-		if ( $post && 'publish' === $post->post_status && '' === (string) $post->post_password ) {
+		// $preview relaxes only the publish-status half — the admin preview shows an
+		// unpublished post's would-be node — but a password-protected post is still
+		// excluded, since its body never ships as schema even once published.
+		if ( $post && '' === (string) $post->post_password && ( 'publish' === $post->post_status || $preview ) ) {
 			$node = $this->article_node( $post );
 			/**
 			 * Filter the per-post schema node. An add-on (e.g. WooCommerce) can
@@ -94,7 +141,7 @@ final class Schema {
 			if ( is_array( $node ) && ! empty( $node ) ) {
 				$graph[] = $node;
 			}
-			$graph[] = $this->breadcrumb_node();
+			$graph[] = $this->breadcrumb_node( $post );
 
 			// A FAQPage when the content clearly is one — agents lift the Q&A.
 			$faq = $this->faq_node( $post );
@@ -115,21 +162,13 @@ final class Schema {
 		// only array nodes — the @graph that reaches json_encode is always well-formed.
 		$graph = array_values( array_filter( is_array( $filtered ) ? $filtered : $graph, 'is_array' ) );
 		if ( empty( $graph ) ) {
-			return;
+			return null;
 		}
 
-		$doc = array(
+		return array(
 			'@context' => 'https://schema.org',
 			'@graph'   => $graph,
 		);
-
-		// Do NOT use JSON_UNESCAPED_SLASHES here — this JSON sits inside an HTML
-		// <script> tag, and escaped slashes ("<\/script>") are exactly what stop a
-		// graph value containing "</script>" from breaking out of the tag. (The
-		// .well-known/*.json files, served as application/json, can unescape them.)
-		echo "\n<script type=\"application/ld+json\">" .
-			wp_json_encode( $doc, JSON_UNESCAPED_UNICODE ) . // phpcs:ignore WordPress.Security.EscapeOutput -- slash-escaped JSON in a script context.
-			"</script>\n";
 	}
 
 	/**
@@ -330,25 +369,102 @@ final class Schema {
 		$type = isset( $map[ $post->post_type ] ) ? $map[ $post->post_type ] : 'Article';
 		$url  = get_permalink( $post );
 
-		return array(
+		$node = array(
 			'@type'            => $type,
 			'@id'              => $url . '#' . strtolower( $type ),
 			'url'              => $url,
-			'headline'         => wp_strip_all_tags( get_the_title( $post ) ),
+			'headline'         => $this->clean( get_the_title( $post ) ),
 			'datePublished'    => get_the_date( DATE_W3C, $post ),
 			'dateModified'     => get_the_modified_date( DATE_W3C, $post ),
 			'author'           => array( '@id' => home_url( '/#identity' ) ),
 			'publisher'        => array( '@id' => home_url( '/#identity' ) ),
 			'mainEntityOfPage' => $url,
 		);
+
+		// Per-page AI topics → schema.org `keywords` (flat terms) plus `about`
+		// DefinedTerm entities. Each `about` node can carry `sameAs` links (Wikidata,
+		// Wikipedia, an official site) that disambiguate the exact entity for an
+		// assistant — supplied via the `agentimus_topic_links` filter, never a
+		// front-end lookup. Emitted only when topics exist; inherits this method's
+		// password/publish guard.
+		$topics = Topics::for_post( $post );
+		if ( ! empty( $topics ) ) {
+			$node['keywords'] = $topics;
+			$about            = $this->about_nodes( $topics, $post );
+			if ( ! empty( $about ) ) {
+				$node['about'] = $about;
+			}
+		}
+
+		return $node;
 	}
 
 	/**
-	 * BreadcrumbList for the current single post (Home → Category → Post).
+	 * Build the `about` DefinedTerm nodes for a post's topics. Each is the topic as
+	 * a named entity; when an owner/add-on supplies authoritative reference URLs for
+	 * it (see {@see topic_links()}), they are attached as `sameAs` so an assistant can
+	 * resolve the exact thing — e.g. "Mercury" the planet vs the element.
 	 *
+	 * @param string[] $topics Resolved topics.
+	 * @param \WP_Post  $post   Post.
+	 * @return array[]
+	 */
+	private function about_nodes( array $topics, $post ) {
+		$nodes = array();
+		foreach ( $topics as $topic ) {
+			$term = array(
+				'@type' => 'DefinedTerm',
+				'name'  => $topic,
+			);
+			$links = $this->topic_links( $topic, $post );
+			if ( ! empty( $links ) ) {
+				$term['sameAs'] = 1 === count( $links ) ? $links[0] : $links;
+			}
+			$nodes[] = $term;
+		}
+		return $nodes;
+	}
+
+	/**
+	 * Authoritative reference URLs for one topic, emitted as `sameAs`. Core supplies
+	 * NONE — no front-end network calls and no risky auto-matching (a wrong Wikidata
+	 * guess is worse than none). An owner or add-on maps topics to Wikidata/Wikipedia
+	 * URLs via the filter; the result is sanitised and de-duplicated.
+	 *
+	 * @param string   $topic Topic text.
+	 * @param \WP_Post  $post  Post.
+	 * @return string[]
+	 */
+	private function topic_links( $topic, $post ) {
+		/**
+		 * Filter authoritative reference URLs (Wikidata, Wikipedia, an official site)
+		 * for a topic — emitted as schema.org `sameAs` on its `about` DefinedTerm.
+		 *
+		 * @param string[] $urls  Reference URLs (default none).
+		 * @param string   $topic The topic text.
+		 * @param \WP_Post  $post  The post.
+		 */
+		$urls = (array) apply_filters( 'agentimus_topic_links', array(), (string) $topic, $post );
+
+		$out = array();
+		foreach ( $urls as $url ) {
+			$url = esc_url_raw( (string) $url );
+			if ( '' !== $url && ! in_array( $url, $out, true ) ) {
+				$out[] = $url;
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * BreadcrumbList for a single post (Home → Category → Post). Takes the post
+	 * explicitly so it can be built outside the loop — the admin preview describes
+	 * an arbitrary post that is not the current query.
+	 *
+	 * @param \WP_Post $post Post.
 	 * @return array
 	 */
-	private function breadcrumb_node() {
+	private function breadcrumb_node( $post ) {
 		$items = array(
 			array(
 				'@type'    => 'ListItem',
@@ -358,22 +474,22 @@ final class Schema {
 			),
 		);
 
-		$cats = get_the_category();
+		$cats = get_the_category( $post->ID );
 		$pos  = 2;
 		if ( ! empty( $cats ) ) {
 			$cat     = $cats[0];
 			$items[] = array(
 				'@type'    => 'ListItem',
 				'position' => $pos++,
-				'name'     => $cat->name,
+				'name'     => $this->clean( $cat->name ),
 				'item'     => get_category_link( $cat ),
 			);
 		}
 		$items[] = array(
 			'@type'    => 'ListItem',
 			'position' => $pos,
-			'name'     => wp_strip_all_tags( get_the_title() ),
-			'item'     => get_permalink(),
+			'name'     => $this->clean( get_the_title( $post ) ),
+			'item'     => get_permalink( $post ),
 		);
 
 		return array(
