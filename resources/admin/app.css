@@ -2091,3 +2091,16 @@ a.ar-about-proto__v:hover { text-decoration: underline; }
   .ar-about-item { flex-direction: column; }
   .ar-about-tag { align-self: flex-start; }
 }
+
+/* Letterpress (debossed) | separator in the admin-footer version line
+   ("Agentimus - x | WordPress - y"). Surface-adaptive on purpose: a translucent white
+   catch beneath the glyph plus a translucent dark lip above make it read as pressed-in
+   on ANY footer surface — the white shows on the light default admin, the dark lip gives
+   depth if a dark-mode scheme/plugin darkens it. No prefers-color-scheme query, because
+   WP keeps the footer light even under an OS dark preference, so keying off it would
+   misfire. Lives on core's #wpfooter (rendered by PHP), loaded alongside this stylesheet
+   on our screen. */
+#wpfooter .agentimus-footer-sep {
+  color: #9a9ea4;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.55), 0 -1px 0 rgba(0, 0, 0, 0.28);
+}
