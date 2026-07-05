@@ -86,6 +86,7 @@ final class Settings {
 			// install never silently blocks anyone.
 			'block_agents'     => false, // Master switch for denying agents at the generated endpoints.
 			'block_spoofed'    => true,  // When blocking is on, also deny spoofed/legacy-device UAs (the "Likely spoof/scanner" class). No effect while block_agents is false.
+			'verify_bots'      => false, // Opt-in: forward-confirm a claimed search engine by reverse DNS before granting it always-allow status, so a spoofed "Googlebot" UA can't inherit a real crawler's trust. OFF by default because it makes outbound DNS lookups (all this plugin ever makes). No effect while block_agents is false.
 			'blocked_agents'   => array(), // Owner's custom user-agent substrings to deny (case-insensitive). Empty = none.
 			'allowed_agents'   => array(), // Owner's trust-list (via the activity panel's "Allow"): never blocked, never flagged for review. Empty = none.
 			// Exposure controls — reduce what an ANONYMOUS visitor (crawler / bot /
@@ -229,18 +230,25 @@ final class Settings {
 	 * @return array
 	 */
 	public function all() {
-		$saved = get_option( self::OPTION, array() );
-		$saved = is_array( $saved ) ? $saved : array();
-		$all   = wp_parse_args( $saved, $this->defaults() );
-		// Merge the identity sub-array too (wp_parse_args is shallow).
-		$all['identity'] = wp_parse_args(
-			isset( $saved['identity'] ) && is_array( $saved['identity'] ) ? $saved['identity'] : array(),
-			$this->defaults()['identity']
-		);
-		$all['security'] = wp_parse_args(
-			isset( $saved['security'] ) && is_array( $saved['security'] ) ? $saved['security'] : array(),
-			$this->defaults()['security']
-		);
+		$saved    = get_option( self::OPTION, array() );
+		$saved    = is_array( $saved ) ? $saved : array();
+		$defaults = $this->defaults();
+		$all      = wp_parse_args( $saved, $defaults );
+
+		// wp_parse_args is shallow, so a stored ASSOCIATIVE nested setting (identity,
+		// security, content_signal) would replace its default wholesale and lose any
+		// sub-key added in a later version — silently dropping, e.g., a content-signal /
+		// AI-training default. Deep-merge each so a stored value keeps its own keys but
+		// still inherits new ones. List defaults (blocked_trainers, post_types…) are left
+		// alone: an empty stored list is a deliberate "none", not "inherit the defaults".
+		foreach ( $defaults as $key => $default_value ) {
+			if ( is_array( $default_value ) && self::is_assoc( $default_value ) ) {
+				$all[ $key ] = wp_parse_args(
+					isset( $saved[ $key ] ) && is_array( $saved[ $key ] ) ? $saved[ $key ] : array(),
+					$default_value
+				);
+			}
+		}
 
 		/**
 		 * Filter the resolved settings on read.
@@ -422,18 +430,22 @@ final class Settings {
 		$defaults = $this->defaults();
 		$clean    = array();
 
-		foreach ( array( 'enable_llms_txt', 'enable_llms_full', 'enable_markdown', 'enable_robots', 'enable_schema', 'enable_activity', 'enable_page_checks', 'enable_sitemap', 'enable_changes', 'enable_security_txt', 'enable_signing', 'hide_user_enumeration', 'disable_author_archives', 'hide_wp_version', 'tidy_head_links', 'disable_xmlrpc' ) as $flag ) {
-			$clean[ $flag ] = ! empty( $input[ $flag ] );
+		// Every top-level BOOLEAN setting is sanitised uniformly and AUTOMATICALLY from
+		// the schema: a checkbox that is present becomes its bool; one omitted from a
+		// partial update keeps its DEFAULT (so a partial save never silently flips a flag
+		// off). Deriving the set from defaults() means a new switch is saveable the moment
+		// it is added there — there is NO second list to keep in sync, so a toggle can
+		// never silently fail to save. SettingsDefaultsTest locks this guarantee in.
+		foreach ( $defaults as $flag => $default ) {
+			if ( is_bool( $default ) ) {
+				$clean[ $flag ] = ! isset( $input[ $flag ] ) ? $default : ! empty( $input[ $flag ] );
+			}
 		}
 
-		// Per-page AI topics. Both toggles default ON, so they use the isset-guard
-		// (like enable_ai_header): a partial programmatic update that omits the key
-		// keeps the default rather than silently turning the feature off. The cap is
-		// clamped to a sane range.
-		$clean['enable_topics']          = ! isset( $input['enable_topics'] ) ? $defaults['enable_topics'] : ! empty( $input['enable_topics'] );
-		$clean['topics_derive_default']  = ! isset( $input['topics_derive_default'] ) ? $defaults['topics_derive_default'] : ! empty( $input['topics_derive_default'] );
-		$topics_max                      = isset( $input['topics_max'] ) ? (int) $input['topics_max'] : $defaults['topics_max'];
-		$clean['topics_max']             = max( 1, min( 50, $topics_max ) );
+		// Per-page AI topics: the two toggles are handled by the boolean loop above; only
+		// the numeric cap needs its own clamp.
+		$topics_max          = isset( $input['topics_max'] ) ? (int) $input['topics_max'] : $defaults['topics_max'];
+		$clean['topics_max'] = max( 1, min( 50, $topics_max ) );
 
 		$posts                    = isset( $input['llms_full_posts'] ) ? (int) $input['llms_full_posts'] : $defaults['llms_full_posts'];
 		$clean['llms_full_posts'] = max( 1, min( 500, $posts ) );
@@ -501,11 +513,11 @@ final class Settings {
 		$type                 = isset( $identity_in['entity_type'] ) ? (string) $identity_in['entity_type'] : 'Person';
 		$clean['identity']    = array(
 			'entity_type' => in_array( $type, $this->entity_types(), true ) ? $type : 'Person',
-			'name'        => isset( $identity_in['name'] ) ? sanitize_text_field( (string) $identity_in['name'] ) : '',
-			'role'        => isset( $identity_in['role'] ) ? sanitize_text_field( (string) $identity_in['role'] ) : '',
-			'about'         => isset( $identity_in['about'] ) ? sanitize_textarea_field( (string) $identity_in['about'] ) : '',
-			'not_description' => isset( $identity_in['not_description'] ) ? sanitize_textarea_field( (string) $identity_in['not_description'] ) : '',
-			'audience'      => isset( $identity_in['audience'] ) ? sanitize_text_field( (string) $identity_in['audience'] ) : '',
+			'name'        => isset( $identity_in['name'] ) ? $this->clip( sanitize_text_field( (string) $identity_in['name'] ), 200 ) : '',
+			'role'        => isset( $identity_in['role'] ) ? $this->clip( sanitize_text_field( (string) $identity_in['role'] ), 200 ) : '',
+			'about'         => isset( $identity_in['about'] ) ? $this->clip( sanitize_textarea_field( (string) $identity_in['about'] ), 2000 ) : '',
+			'not_description' => isset( $identity_in['not_description'] ) ? $this->clip( sanitize_textarea_field( (string) $identity_in['not_description'] ), 2000 ) : '',
+			'audience'      => isset( $identity_in['audience'] ) ? $this->clip( sanitize_text_field( (string) $identity_in['audience'] ), 300 ) : '',
 			'contact_email' => isset( $identity_in['contact_email'] ) ? sanitize_email( (string) $identity_in['contact_email'] ) : '',
 			'expertise'     => $this->sanitize_list( isset( $identity_in['expertise'] ) ? $identity_in['expertise'] : array(), 'sanitize_text_field' ),
 			'same_as'       => $this->sanitize_list( isset( $identity_in['same_as'] ) ? $identity_in['same_as'] : array(), 'esc_url_raw' ),
@@ -528,18 +540,11 @@ final class Settings {
 		$trainers                 = isset( $input['blocked_trainers'] ) ? $input['blocked_trainers'] : $defaults['blocked_trainers'];
 		$clean['blocked_trainers'] = $this->sanitize_list( $trainers, 'sanitize_text_field' );
 
-		// AI-usage signal channels. The two default-ON channels use the isset-guard
-		// (like block_spoofed) so a partial programmatic update that omits the key
-		// keeps the default rather than silently going dark; the default-OFF extras
-		// are a plain ! empty().
-		$clean['enable_ai_header'] = ! isset( $input['enable_ai_header'] ) ? $defaults['enable_ai_header'] : ! empty( $input['enable_ai_header'] );
-		$clean['enable_tdmrep']    = ! isset( $input['enable_tdmrep'] ) ? $defaults['enable_tdmrep'] : ! empty( $input['enable_tdmrep'] );
-		$clean['ai_noai_header']   = ! empty( $input['ai_noai_header'] );
-		$clean['tdm_policy_url']    = isset( $input['tdm_policy_url'] ) ? esc_url_raw( (string) $input['tdm_policy_url'] ) : '';
+		// AI-usage signal channels: the header/tdmrep toggles are handled by the boolean
+		// loop above; only the optional policy URL needs sanitising here.
+		$clean['tdm_policy_url'] = isset( $input['tdm_policy_url'] ) ? esc_url_raw( (string) $input['tdm_policy_url'] ) : '';
 
-		// Experimental WebMCP browser-tool registration — default-OFF, plain ! empty().
-		$clean['enable_webmcp'] = ! empty( $input['enable_webmcp'] );
-
+		// (enable_webmcp is handled by the boolean loop above.)
 		// Owner's per-tool hide list (deny-list of WebMCP tool names). Keep only
 		// tool-name-safe characters; empty = expose every registered tool.
 		$hidden_in = isset( $input['webmcp_hidden_tools'] ) && is_array( $input['webmcp_hidden_tools'] ) ? $input['webmcp_hidden_tools'] : array();
@@ -556,12 +561,9 @@ final class Settings {
 			)
 		);
 
-		// Optional hard-block enforcement. block_spoofed defaults true and is only
-		// flipped off by an explicit false, so a client that omits the key (e.g. a
-		// partial programmatic update) keeps the safe default rather than silently
-		// disabling the spoof heuristic.
-		$clean['block_agents']   = ! empty( $input['block_agents'] );
-		$clean['block_spoofed']  = ! isset( $input['block_spoofed'] ) ? $defaults['block_spoofed'] : ! empty( $input['block_spoofed'] );
+		// Optional hard-block enforcement. The switches (block_agents, block_spoofed,
+		// verify_bots) are handled by the boolean loop above — the isset-guard keeps
+		// block_spoofed's safe default on a partial update. Here we sanitise its lists.
 		$agents                  = isset( $input['blocked_agents'] ) ? $input['blocked_agents'] : array();
 		$clean['blocked_agents'] = $this->sanitize_list( $agents, 'sanitize_text_field' );
 		$allowed                 = isset( $input['allowed_agents'] ) ? $input['allowed_agents'] : array();
@@ -586,14 +588,57 @@ final class Settings {
 	 * @param callable $callback Per-item sanitiser.
 	 * @return string[]
 	 */
-	private function sanitize_list( $value, $callback ) {
+	private function sanitize_list( $value, $callback, $max_items = 200, $max_length = 300 ) {
 		if ( is_string( $value ) ) {
 			$value = preg_split( '/[\r\n,]+/', $value );
 		}
 		$value = array_map( $callback, array_map( 'trim', (array) $value ) );
-		return array_values( array_filter( $value, static function ( $item ) {
-			return '' !== $item;
-		} ) );
+
+		// Bound BOTH the item count and each item's length, so a paste of tens of
+		// thousands of tokens (or one enormous entry) can't bloat the autoloaded option
+		// that is read on every front-end request.
+		$out = array();
+		foreach ( $value as $item ) {
+			$item = (string) $item;
+			if ( '' === $item ) {
+				continue;
+			}
+			if ( strlen( $item ) > $max_length ) {
+				$item = substr( $item, 0, $max_length );
+			}
+			$out[] = $item;
+			if ( count( $out ) >= $max_items ) {
+				break;
+			}
+		}
+		return array_values( $out );
+	}
+
+	/**
+	 * Clip a scalar string to a maximum length — a length bound for the free-text
+	 * identity/service fields, which flow into the autoloaded option and the JSON-LD.
+	 *
+	 * @param string $value Sanitised text.
+	 * @param int    $max   Maximum length in bytes.
+	 * @return string
+	 */
+	private function clip( $value, $max ) {
+		$value = (string) $value;
+		return strlen( $value ) > $max ? substr( $value, 0, $max ) : $value;
+	}
+
+	/**
+	 * Whether an array is associative (a keyed map, e.g. content_signal) rather than a
+	 * plain list (e.g. blocked_trainers) — so all() deep-merges only the maps.
+	 *
+	 * @param array $arr Array to test.
+	 * @return bool
+	 */
+	private static function is_assoc( array $arr ) {
+		if ( array() === $arr ) {
+			return false;
+		}
+		return array_keys( $arr ) !== range( 0, count( $arr ) - 1 );
 	}
 
 	/**
@@ -610,15 +655,18 @@ final class Settings {
 			if ( ! is_array( $row ) ) {
 				continue;
 			}
-			$name = isset( $row['name'] ) ? sanitize_text_field( (string) $row['name'] ) : '';
+			$name = isset( $row['name'] ) ? $this->clip( sanitize_text_field( (string) $row['name'] ), 200 ) : '';
 			if ( '' === $name ) {
 				continue;
 			}
 			$out[] = array(
 				'name'        => $name,
-				'description' => isset( $row['description'] ) ? sanitize_textarea_field( (string) $row['description'] ) : '',
+				'description' => isset( $row['description'] ) ? $this->clip( sanitize_textarea_field( (string) $row['description'] ), 1000 ) : '',
 				'url'         => isset( $row['url'] ) ? esc_url_raw( (string) $row['url'] ) : '',
 			);
+			if ( count( $out ) >= 50 ) {
+				break; // Bound the services list.
+			}
 		}
 		return $out;
 	}

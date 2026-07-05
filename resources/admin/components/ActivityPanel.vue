@@ -1,8 +1,10 @@
 <script>
 import { confirm } from '../confirm.js';
+import SelectMenu from './SelectMenu.vue';
 
 export default {
   name: 'ActivityPanel',
+  components: { SelectMenu },
   props: {
     data: { type: Object, default: () => ({}) },
     summary: { type: Object, default: null },
@@ -13,7 +15,7 @@ export default {
     live: { type: Boolean, default: false },
     api: { type: Object, default: null },
   },
-  emits: ['refresh', 'clear', 'navigate'],
+  emits: ['refresh', 'clear', 'navigate', 'flash'],
   data() {
     return {
       feedMore: false,
@@ -25,6 +27,10 @@ export default {
       dayExpand: { clients: false, endpoints: false },
       // Styled hover tooltip above the bars.
       tip: { show: false, day: null, x: 0, caret: 0 },
+      // Styled hover tooltip for long inline values (a full User-Agent). position:fixed
+      // so the scrolling request feed / day modal never clips it — replaces the native
+      // title="…" bubble with the same dark look as the chart tooltip.
+      uaTip: { show: false, text: '', x: 0, y: 0, below: false },
       // Which "AI visits by day" rows are expanded to show their source → page rows.
       refOpenDays: [],
     };
@@ -142,6 +148,14 @@ export default {
     hitDaysDesc() {
       return this.hitDays.slice().reverse();
     },
+    // Options for the day picker (custom SelectMenu): newest first, each labelled with
+    // its date and hit count — the same text the old native <option>s carried.
+    dayOptions() {
+      return this.hitDaysDesc.map((d) => ({
+        value: d.date,
+        label: `${this.dateLabel(d.date)} · ${d.hits} ${d.hits === 1 ? 'hit' : 'hits'}`,
+      }));
+    },
   },
   methods: {
     barHeight(hits) {
@@ -243,6 +257,55 @@ export default {
     },
     hideTip() {
       this.tip.show = false;
+    },
+    // Show/hide the styled tooltip for a long value (User-Agent). Positioned in the
+    // fixed viewport off the hovered cell's rect, so it escapes the feed's scroll clip.
+    showUaTip(ev, text) {
+      if (!text) return;
+      const rect = ev.currentTarget.getBoundingClientRect();
+      const below = rect.top < 96; // not enough room above → drop below.
+      this.uaTip = {
+        show: true,
+        text,
+        x: Math.min(Math.max(rect.left, 12), window.innerWidth - 372),
+        y: below ? rect.bottom + 8 : rect.top - 8,
+        below,
+      };
+    },
+    hideUaTip() {
+      this.uaTip.show = false;
+    },
+    // Click a truncated value (the User-Agent) to copy the WHOLE string — the cell only
+    // shows an ellipsis, so this is the way to grab the full text. Clipboard API where
+    // available, with the legacy textarea fallback for plain-HTTP (non-secure) sites.
+    async copyUa(text) {
+      if (!text) return;
+      let ok = false;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+          ok = true;
+        }
+      } catch (e) { /* fall through to the legacy path */ }
+      if (!ok) ok = this.legacyCopy(text);
+      this.$emit('flash', ok ? 'success' : 'error', ok ? 'User-Agent copied.' : 'Could not copy — select the text and copy manually.');
+    },
+    legacyCopy(text) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-1000px';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        return ok;
+      } catch (e) {
+        return false;
+      }
     },
     positionTip(bar) {
       const wrap = this.$refs.sparkWrap;
@@ -586,7 +649,7 @@ export default {
               <li v-for="(r, i) in recentGrouped" :key="i">
                 <span class="ar-act-feed__agent">{{ r.agent }}</span>
                 <code class="ar-act-feed__ep">{{ r.endpoint }}</code>
-                <code v-if="r.ua" class="ar-act-feed__ua" :title="r.ua">{{ r.ua }}</code>
+                <code v-if="r.ua" class="ar-act-feed__ua is-copyable" :aria-label="r.ua" @mouseenter="showUaTip($event, r.ua)" @mouseleave="hideUaTip" @click.stop="copyUa(r.ua)">{{ r.ua }}</code>
                 <span v-else class="ar-act-feed__ua is-empty">no User-Agent</span>
                 <span class="ar-act-feed__count" :title="r.count > 1 ? `${r.count} hits` : null">{{ r.count > 1 ? '×' + r.count : '' }}</span>
                 <span class="ar-act-feed__at">{{ ago(r.at) }}</span>
@@ -633,9 +696,13 @@ export default {
                   <button type="button" class="ar-day-nav__btn" :disabled="!dayHasPrev || dayModal.loading" aria-label="Previous day with activity" @click="stepDay(-1)">
                     <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 4l-4 4 4 4" /></svg>
                   </button>
-                  <select class="ar-day-select" :value="dayModal.date" :disabled="dayModal.loading" aria-label="Jump to a day with activity" @change="loadDay($event.target.value)">
-                    <option v-for="d in hitDaysDesc" :key="d.date" :value="d.date">{{ dateLabel(d.date) }} · {{ d.hits }} {{ d.hits === 1 ? 'hit' : 'hits' }}</option>
-                  </select>
+                  <SelectMenu
+                    class="ar-day-picker"
+                    :model-value="dayModal.date"
+                    :options="dayOptions"
+                    aria-label="Jump to a day with activity"
+                    @update:model-value="loadDay"
+                  />
                   <button type="button" class="ar-day-nav__btn" :disabled="!dayHasNext || dayModal.loading" aria-label="Next day with activity" @click="stepDay(1)">
                     <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4" /></svg>
                   </button>
@@ -696,7 +763,7 @@ export default {
                     <li v-for="(r, i) in dayModal.rows" :key="i">
                       <span class="ar-act-feed__agent">{{ r.agent }}</span>
                       <code class="ar-act-feed__ep">{{ r.endpoint }}</code>
-                      <code v-if="r.ua" class="ar-act-feed__ua" :title="r.ua">{{ r.ua }}</code>
+                      <code v-if="r.ua" class="ar-act-feed__ua is-copyable" :aria-label="r.ua" @mouseenter="showUaTip($event, r.ua)" @mouseleave="hideUaTip" @click.stop="copyUa(r.ua)">{{ r.ua }}</code>
                       <span v-else class="ar-act-feed__ua is-empty">no User-Agent</span>
                       <span class="ar-act-log__at" :title="exactStamp(r.at)">{{ exactTime(r.at) }}</span>
                     </li>
@@ -716,6 +783,24 @@ export default {
             </div>
           </div>
         </div>
+      </transition>
+    </Teleport>
+
+    <!-- Styled hover tooltip for long values (User-Agent). Teleported to <body>: the
+         panels animate (.ar__body > * { animation: ar-rise }), and a transform makes an
+         element a CONTAINING BLOCK for position:fixed — so a fixed tooltip left inside a
+         panel is anchored to the panel, not the viewport, and lands off-screen. At body
+         level it is viewport-anchored and never clipped by the scrolling feed / modal. -->
+    <Teleport to="body">
+      <transition name="ar-tip">
+        <div
+          v-if="uaTip.show"
+          class="ar-act-uatip"
+          :class="{ 'is-below': uaTip.below }"
+          :style="{ left: uaTip.x + 'px', top: uaTip.y + 'px' }"
+          role="tooltip"
+          aria-hidden="true"
+        ><span class="ar-act-uatip__ua">{{ uaTip.text }}</span><span class="ar-act-uatip__hint">Click to copy</span><span class="ar-act-uatip__caret"></span></div>
       </transition>
     </Teleport>
   </div>
