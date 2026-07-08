@@ -6,9 +6,26 @@
    ========================================================================= */
 
 /* Page-level: make our admin screen full-bleed. This file loads only on the
-   Agentimus page, so these wp-admin overrides never touch other screens. */
-#wpcontent { padding-left: 0; }
+   Agentimus page, so these wp-admin overrides never touch other screens.
+   Below 960px wp-admin's `.auto-fold/.folded #wpcontent` adds a 10px LEFT padding —
+   a (0,2,0) selector that out-specifies a bare `#wpcontent`, so it left an uneven gap
+   on the left of our full-bleed app. Match that specificity to zero it; leave
+   margin-left alone so content still clears the folded admin menu when it's shown. */
+#wpcontent,
+.auto-fold #wpcontent,
+.folded #wpcontent { padding-left: 0; }
 .wrap { margin: 0; }
+
+/* WP core gives #wpbody-content a 65px bottom padding. That space lives inside the
+   sticky readiness rail's scroll box, so at the page bottom it is *also* exactly how
+   far the rail's top tucks under the sticky header — footer gap and rail tuck are one
+   dial. 16px keeps the footer off the content while barely clipping the gauge. */
+#wpbody-content { padding-bottom: 16px; }
+
+/* A narrower-breakpoint core rule drops the admin footer's side padding to 20px, which
+   pulls its text left of our content. Hold it at 40px so the footer lines up with the
+   full-bleed app. */
+#wpfooter { padding-left: 40px; padding-right: 40px; color: #898a8b; }
 
 /* Design tokens — defined globally rather than only on #agentimus-app. Custom
    properties are inert (they paint nothing until a property references them),
@@ -36,12 +53,18 @@
   --ar-good: #2f7a4c;
   --ar-warn: #ad7b18;
   --ar-bad: #b93c2b;
+  --ar-info: #2f5f9e; /* blue — for informational actions (distinct from teal/green) */
 
   --ar-radius: 4px;
   /* Shared height for the nav bar and the page-head below it, so the two strips
      are always exactly the same height. Change here, both follow. */
   --ar-bar-h: 72px;
+  /* WP admin-bar height — the sticky header sits flush below it. 32px on desktop; 46px in
+     the responsive-admin band; 0 once the bar stops being fixed (≤600px) and scrolls away. */
+  --ar-adminbar: 32px;
 }
+@media screen and (max-width: 782px) { :root { --ar-adminbar: 46px; } }
+@media screen and (max-width: 600px) { :root { --ar-adminbar: 0px; } }
 
 #agentimus-app {
 
@@ -73,9 +96,17 @@
 }
 
 /* Quiet privacy framing under the dashboard summary tiles. */
-.ar-dash-note { margin: 2px 0 16px; font-size: 12.5px; line-height: 1.5; color: var(--ar-ink-faint); }
+/* No own margins — the parent .ar-act grid's 22px gap spaces it equally above and below
+   (grid gaps DON'T collapse with margins, they add, so any margin here desyncs the two). */
+.ar-dash-note { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--ar-ink-faint); }
 
 /* ---- Header bar (brand · tabs · gauge in one slim row) ------------------ */
+/* The nav bar + page-head travel together and STAY at the top on scroll — wrapped in one
+   sticky block so a nav row that wraps on a narrow screen can never desync from the title
+   strip below it. Flush below the WP admin bar; z-index keeps it over the scrolling content
+   while staying under the modals/toasts (which teleport to <body> at 100000+). */
+.ar__sticky { position: sticky; top: var(--ar-adminbar); z-index: 40; }
+
 .ar__bar {
   display: flex;
   align-items: stretch;
@@ -411,7 +442,12 @@
 .ar__body.is-railed .ar-card--endpoints { display: none; }
 
 /* ---- Right rail --------------------------------------------------------- */
-.ar__rail { position: sticky; top: 46px; display: grid; gap: 14px; align-content: start; }
+/* Rail sticks BELOW the now-sticky header (admin bar + the two 72px strips). It's only
+   sticky above 900px (it goes static below), where the header is always exactly 144px. */
+/* The rail sticks below the sticky header. Cap it to the space that leaves in the
+   viewport and let it scroll internally, so a short screen can never clip the top or
+   bottom of it (the whole rail stays reachable while the header stays pinned). */
+.ar__rail { position: sticky; top: calc(var(--ar-adminbar) + 2 * var(--ar-bar-h)); max-height: calc(100vh - var(--ar-adminbar) - 2 * var(--ar-bar-h) - 24px); overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 14px; align-content: start; }
 .ar-rail-card {
   background: var(--ar-surface);
   border: 1px solid var(--ar-line);
@@ -490,7 +526,7 @@
    the form's duplicate endpoints card stays hidden. */
 @container (max-width: 900px) {
   .ar__body.is-railed { display: block; }
-  .ar__rail { position: static; margin-top: 22px; }
+  .ar__rail { position: static; margin-top: 22px; max-height: none; overflow: visible; }
 }
 
 /* Narrow widths: stack the header into two rows. Row 1 is the brand alone; row 2
@@ -575,6 +611,9 @@
 }
 .ar-card--muted { background: var(--ar-surface-2); }
 .ar-card__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+/* When the title + a row of buttons can't share a line, let the button group drop to
+   its own row (labels stay on one line) rather than squeezing + wrapping mid-button. */
+.ar-card__head--inline { flex-wrap: wrap; }
 .ar-card__title {
   margin: 0 0 3px;
   font-family: var(--ar-serif);
@@ -731,13 +770,18 @@
 /* ---- Toggles ------------------------------------------------------------ */
 .ar-toggle {
   display: flex; align-items: flex-start; gap: 14px;
-  padding: 13px 0; border-top: 1px solid var(--ar-line); cursor: pointer;
+  padding: 13px 0; border-top: 1px solid var(--ar-line);
+  /* Only the switch toggles: the row/label ignores pointer clicks, so clicking the
+     text does nothing. Keyboard focus/activation and the label→input association (the
+     screen-reader name) are unaffected — pointer-events is mouse/touch only. */
+  cursor: default; pointer-events: none;
 }
 .ar-toggle:first-of-type { border-top: 0; padding-top: 2px; }
 .ar-toggle input { position: absolute; opacity: 0; width: 0; height: 0; }
 .ar-toggle__track {
   position: relative; flex: 0 0 auto; width: 40px; height: 22px; margin-top: 1px;
   background: #d8d2c2; border-radius: 999px; transition: background 0.18s;
+  pointer-events: auto; cursor: pointer; /* the one part of the row that flips it. */
 }
 .ar-toggle__track::after {
   content: ""; position: absolute; top: 2px; left: 2px;
@@ -747,9 +791,27 @@
 .ar-toggle input:checked + .ar-toggle__track { background: var(--ar-accent); }
 .ar-toggle input:checked + .ar-toggle__track::after { transform: translateX(18px); }
 .ar-toggle input:focus-visible + .ar-toggle__track { outline: 2px solid var(--ar-accent); outline-offset: 2px; }
+/* Links inside a hint stay clickable; the busy-lock still disables the switch mid-save. */
+.ar-toggle a { pointer-events: auto; }
+.ar-toggle[data-busy] .ar-toggle__track { pointer-events: none; }
 .ar-toggle__text { display: flex; flex-direction: column; gap: 1px; }
 .ar-toggle__text strong { font-size: 14px; font-weight: 600; }
 .ar-toggle__text small { color: var(--ar-ink-soft); font-size: 12px; }
+/* Exposure tab: WordPress debug posture — a subtle green line when fine, a prominent
+   amber/red card when debug logging/display is left on in production. */
+.ar-dbgcard { margin: 2px 0 16px; }
+.ar-dbgcard.is-pass { font-size: 12.5px; color: var(--ar-good); }
+.ar-dbgcard.is-warn,
+.ar-dbgcard.is-fail { padding: 12px 14px; border-radius: 8px; font-size: 13px; line-height: 1.55; color: var(--ar-ink); }
+.ar-dbgcard.is-warn { background: rgba(173, 123, 24, 0.08); border: 1px solid rgba(173, 123, 24, 0.35); }
+.ar-dbgcard.is-fail { background: rgba(180, 40, 40, 0.07); border: 1px solid rgba(180, 40, 40, 0.35); }
+.ar-dbgcard__title { display: block; margin-bottom: 5px; }
+.ar-dbgcard.is-warn .ar-dbgcard__title { color: var(--ar-warn); }
+.ar-dbgcard.is-fail .ar-dbgcard__title { color: var(--ar-bad); }
+.ar-dbgcard__fix { margin: 0; font-size: 12.5px; color: var(--ar-ink-soft); }
+.ar-dbgcard__fix a { white-space: nowrap; font-weight: 600; }
+.ar-dbgcard.is-warn .ar-dbgcard__fix a { color: var(--ar-warn); }
+.ar-dbgcard.is-fail .ar-dbgcard__fix a { color: var(--ar-bad); }
 /* In-hint links to the standard each file/format implements (llms.txt, robots.txt,
    JSON-LD …). Kept subtle — accent + underline — so the hint still reads as a hint;
    no external-arrow glyph, which reads awkwardly on a term mid-sentence. */
@@ -1043,7 +1105,7 @@ select.ar-input {
 .ar-btn {
   appearance: none; cursor: pointer;
   font-family: var(--ar-mono); font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase;
-  padding: 12px 26px; border-radius: var(--ar-radius);
+  padding: 12px 26px; border-radius: var(--ar-radius); white-space: nowrap;
   background: var(--ar-ink); color: var(--ar-paper); border: 1px solid var(--ar-ink);
   transition: transform 0.12s, background 0.15s, box-shadow 0.15s;
 }
@@ -1188,6 +1250,23 @@ select.ar-input {
 .ar-wiz__done-check { width: 66px; height: 66px; border-radius: 50%; background: var(--ar-good); color: #fff; display: flex; align-items: center; justify-content: center; margin: 4px auto 18px; animation: ar-pop 360ms cubic-bezier(0.2, 0.8, 0.2, 1.5) both; }
 .ar-wiz__done-title { font-family: var(--ar-serif); font-size: 23px; font-weight: 600; margin: 0 0 9px; }
 .ar-wiz__done-lead { color: var(--ar-ink-soft); font-size: 14px; line-height: 1.6; max-width: 44ch; margin: 0 auto; }
+/* "Now explore" — jump-off cards to the capabilities added since first-run setup. */
+.ar-wiz__explore-label {
+  margin: 22px 0 8px; font-family: var(--ar-mono); font-size: 10px; letter-spacing: 0.12em;
+  text-transform: uppercase; color: var(--ar-ink-faint); text-align: left;
+}
+.ar-wiz__explore { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.ar-wiz__explore button {
+  appearance: none; cursor: pointer; width: 100%; text-align: left;
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 11px 14px; background: var(--ar-surface); border: 1px solid var(--ar-line);
+  border-radius: var(--ar-radius); font: inherit; color: var(--ar-ink);
+}
+.ar-wiz__explore button:hover { border-color: var(--ar-line-strong); background: var(--ar-surface-2); }
+.ar-wiz__explore button:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; }
+.ar-wiz__explore-name { font-weight: 600; font-size: 13.5px; }
+.ar-wiz__explore-name::after { content: " ↗"; color: var(--ar-ink-faint); font-weight: 400; }
+.ar-wiz__explore-desc { font-size: 12px; color: var(--ar-ink-soft); line-height: 1.4; }
 .ar-wiz__done-btn { width: 100%; }
 .ar-wiz__confetti { position: absolute; left: 0; right: 0; top: -8px; height: 1px; pointer-events: none; }
 .ar-wiz__confetti span { position: absolute; top: 0; width: 8px; height: 14px; border-radius: 1px; opacity: 0; animation-name: ar-confetti; animation-timing-function: ease-in; animation-iteration-count: 1; animation-fill-mode: forwards; }
@@ -1278,27 +1357,89 @@ select.ar-input {
 .ar-check.is-fail .ar-check__rule { background: var(--ar-bad); }
 
 /* Two buttons in the report head (Verify live + Re-run). */
-.ar-card__actions { display: flex; align-items: center; gap: 8px; }
+.ar-card__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+/* Readiness: the report-refresh sits beside the title as a ↻ icon, kept apart from the
+   "open a view/test" buttons so it's never mistaken for a live check. Reuses ar-spin. */
+.ar-card__titlewrap { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ar-card__titlewrap .ar-card__title { margin-bottom: 0; }
+.ar-readiness__refresh {
+  flex: 0 0 auto;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; padding: 0;
+  border: 0; border-radius: 8px;
+  background: transparent; color: var(--ar-ink-soft);
+  cursor: pointer;
+}
+.ar-readiness__refresh:hover:not(:disabled) { background: var(--ar-surface-2); color: var(--ar-ink); }
+.ar-readiness__refresh:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; }
+.ar-readiness__refresh:disabled { cursor: default; opacity: 0.65; }
+.ar-readiness__refresh.is-busy svg { animation: ar-spin 0.8s linear infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .ar-readiness__refresh.is-busy svg { animation: none; }
+}
 
 /* Live self-check results — "what agents actually receive". */
 /* Verify-live result modal. Reuses the .ar-modal shell; the title shares its head
    row with the n/n tally, and the result rows scroll in the body. */
-.ar-modal__panel--live { max-width: 540px; }
+.ar-modal__panel--live { max-width: 680px; }
 .ar-live-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .ar-live-head .ar-modal__title { margin: 0; }
 .ar-live__tally { flex: 0 0 auto; font-family: var(--ar-mono); font-size: 12px; font-weight: 600; color: var(--ar-good); }
 .ar-live__tally.is-bad { color: var(--ar-bad); }
+.ar-live__tally.is-warn { color: var(--ar-warn); }
 .ar-live__list { margin: 0; padding: 0; list-style: none; display: grid; gap: 0; }
 .ar-live__row {
-  display: flex; align-items: center; gap: 10px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 3px 10px;
   padding: 8px 2px; border-top: 1px solid var(--ar-line); font-size: 13px;
 }
 .ar-live__row:first-child { border-top: 0; }
 .ar-live__dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: var(--ar-good); }
 .ar-live__row.is-bad .ar-live__dot { background: var(--ar-bad); }
-.ar-live__label { flex: 1; min-width: 0; color: var(--ar-ink); }
-.ar-live__detail { flex: 0 0 auto; font-family: var(--ar-mono); font-size: 12px; color: var(--ar-ink-soft); text-align: right; }
+/* The path is the identifier — keep it readable. A min-width forces the detail + tag to
+   wrap to their own line (right-aligned, below) when they can't fit beside it, rather than
+   squeezing the path into a mid-word stack; overflow-wrap only kicks in if a single path
+   is genuinely wider than the row. */
+.ar-live__label { flex: 1 1 auto; min-width: 45%; overflow-wrap: anywhere; color: var(--ar-ink); }
+.ar-live__detail { flex: 0 0 auto; margin-left: auto; font-family: var(--ar-mono); font-size: 12px; color: var(--ar-ink-soft); text-align: right; }
 .ar-live__row.is-bad .ar-live__detail { color: var(--ar-bad); }
+/* CDN / edge-cache warning: a shared cache served stored copies, so those fetches
+   bypassed WordPress — the activity log under-counts and discovery can go stale. */
+.ar-live-cache {
+  margin: 0 0 14px; padding: 12px 14px;
+  background: rgba(173, 123, 24, 0.08);
+  border: 1px solid rgba(173, 123, 24, 0.35); border-radius: 8px;
+  font-size: 12.5px; line-height: 1.55; color: var(--ar-ink);
+}
+.ar-live-cache__title { display: block; margin-bottom: 5px; color: var(--ar-warn); font-size: 13px; }
+.ar-live-cache p { margin: 0; }
+.ar-live-cache__fix { margin-top: 7px !important; }
+.ar-live-cache code { font-family: var(--ar-mono); font-size: 11.5px; background: rgba(173, 123, 24, 0.12); padding: 1px 5px; border-radius: 4px; }
+.ar-live-cache a { color: var(--ar-warn); font-weight: 600; }
+/* Per-row "cached" marker + amber dot when a cache served that endpoint. */
+.ar-live__cachetag {
+  flex: 0 0 auto; font-family: var(--ar-mono); font-size: 10px; letter-spacing: 0.04em; text-transform: uppercase;
+  color: var(--ar-warn); background: rgba(173, 123, 24, 0.12); padding: 1px 6px; border-radius: 999px; cursor: help;
+}
+.ar-live__row.is-cached .ar-live__dot { background: var(--ar-warn); }
+/* Exposed-files scan: green all-clear box, red "exposed" dot/tag, muted skipped row. */
+.ar-live-allclear {
+  margin: 0 0 14px; padding: 12px 14px;
+  background: rgba(74, 124, 89, 0.09);
+  border: 1px solid rgba(74, 124, 89, 0.35); border-radius: 8px;
+  font-size: 12.5px; line-height: 1.55; color: var(--ar-ink);
+}
+.ar-live-allclear strong { color: var(--ar-good); }
+.ar-live__row.is-skip { opacity: 0.55; }
+.ar-live__row.is-bad .ar-live__cachetag { color: var(--ar-bad); background: rgba(180, 40, 40, 0.12); }
+.ar-live__row.is-warn .ar-live__dot { background: var(--ar-warn); }
+.ar-live__row.is-warn .ar-live__detail { color: var(--ar-warn); }
+/* Red variant of the alert box for a leaking (non-empty) exposed file; empty ones reuse
+   the base amber .ar-live-cache. */
+.ar-live-cache--bad { background: rgba(180, 40, 40, 0.07); border-color: rgba(180, 40, 40, 0.35); }
+.ar-live-cache__title--bad { color: var(--ar-bad); }
+.ar-live-cache--bad a { color: var(--ar-bad); }
+.ar-live__foot { margin: 12px 0 0; font-size: 11.5px; line-height: 1.5; color: var(--ar-ink-faint); }
 /* Loading state while the browser fetches the live endpoints (~1s). */
 .ar-live__loading {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -1368,6 +1509,13 @@ select.ar-input {
 
 .ar-wd-empty { margin: 8px 0 0; color: var(--ar-ink-soft); font-size: 13px; }
 
+/* Medium container: the Readiness header carries four buttons, so shrink just those a bit
+   earlier than the phone breakpoint — they stay a tidy single-line row instead of
+   dominating the header. Scoped to the inline header, so buttons elsewhere are untouched. */
+@container (max-width: 720px) {
+  .ar-card__head--inline .ar-btn { padding: 9px 16px; font-size: 11px; }
+}
+
 /* ---- Small screens: ease the chrome down so cards aren't desktop-sized on a
    phone — titles + big stat numbers shrink a notch, buttons stop hogging the
    row, and header action rows / the Discovery endpoint stack vertically. ---- */
@@ -1392,6 +1540,18 @@ select.ar-input {
   .ar-wd-endpoint-row { flex-direction: column; align-items: stretch; }
   .ar-wd-endpoint-row .ar-btn { width: 100%; }
   .ar-wd-canonical__path { font-size: 12px; }
+}
+
+/* Readiness header carries FOUR actions — too many to sit beside the title on a
+   narrow container without a ragged two-row wrap. Below this width, drop the actions
+   under the title and stack them full-width: one clear, un-truncated tap target per
+   row. Scoped to the Readiness header (--stack-sm), so other inline headers (which
+   carry a button or two) keep their compact single-row treatment. Placed AFTER the
+   560px block so it wins the equal-specificity ties at every width it covers. */
+@container (max-width: 640px) {
+  .ar-card__head--stack-sm { flex-direction: column; align-items: stretch; gap: 12px; }
+  .ar-card__head--stack-sm .ar-card__actions { width: 100%; flex-direction: column; align-items: stretch; }
+  .ar-card__head--stack-sm .ar-card__actions .ar-btn { width: 100%; }
 }
 
 /* Provider groups: Declared (always shown) and Auto-discovered (collapsible). */
@@ -1887,6 +2047,7 @@ button.ar-act-more:hover { color: var(--ar-ink); }
   color: var(--ar-ink-soft); background: var(--ar-surface-2); border-color: var(--ar-line);
 }
 .ar-susp-kind.is-ai { color: var(--ar-accent); background: #eef5f3; border-color: #bcd9d3; }
+.ar-susp-kind.is-danger { color: var(--ar-bad); background: #f8ebe8; border-color: #e6c1b9; }
 .ar-susp-row__by { font-size: 11.5px; color: var(--ar-ink-soft); }
 .ar-susp-row__learn { font-size: 11px; color: var(--ar-accent); text-decoration: none; white-space: nowrap; }
 .ar-susp-row__learn:hover { text-decoration: underline; }
@@ -1898,36 +2059,224 @@ button.ar-act-more:hover { color: var(--ar-ink); }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
   background: none; padding: 0; border: 0;
 }
+.ar-susp-row__ua.is-copyable { cursor: pointer; }
+.ar-susp-row__ua.is-copyable:hover { color: var(--ar-ink-soft); }
+.ar-susp-row__ua.is-empty { font-style: italic; }
 .ar-susp-row__meta { font-family: var(--ar-mono); font-size: 10.5px; color: var(--ar-ink-faint); }
 .ar-susp-row__action { justify-self: end; text-align: right; max-width: 230px; }
-/* Text-style action link (not a heavy boxed button) — compact in the dropdown row. */
-.ar-susp-block {
+/* Text-style action buttons — one per row, each a DISTINCT colour so the choice is
+   scannable at a glance: Block (red) · Allow (green) · Check this bot (teal) · Ignore
+   (grey). Sans, not mono, so a multi-word label like "Check this bot" reads tight. */
+.ar-susp-block,
+.ar-susp-allow,
+.ar-susp-check-btn,
+.ar-susp-ignore-btn {
   appearance: none; cursor: pointer; white-space: nowrap;
-  font-family: var(--ar-mono); font-size: 11.5px; letter-spacing: 0.02em;
-  padding: 0; border: 0; background: none; color: var(--ar-bad);
+  font-family: var(--ar-sans); font-size: 12px; font-weight: 600; letter-spacing: 0;
+  padding: 0; border: 0; background: none; margin: 0;
   transition: color 0.15s ease;
 }
-.ar-susp-block:hover { text-decoration: underline; }
-.ar-susp-block:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; border-radius: 2px; }
-.ar-susp-block:disabled { color: var(--ar-ink-faint); cursor: default; text-decoration: none; }
-/* Secondary "Allow" (trust) link — quieter than Block, set off to its right. */
-.ar-susp-allow {
-  appearance: none; cursor: pointer; white-space: nowrap;
-  font-family: var(--ar-mono); font-size: 11.5px; letter-spacing: 0.02em;
-  padding: 0; border: 0; background: none; color: var(--ar-ink-soft); margin-left: 16px;
-  transition: color 0.15s ease;
-}
-.ar-susp-allow:hover { color: var(--ar-ink); text-decoration: underline; }
-.ar-susp-allow:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; border-radius: 2px; }
-.ar-susp-allow:disabled { color: var(--ar-ink-faint); cursor: default; text-decoration: none; }
+.ar-susp-block { color: var(--ar-bad); }        /* deny — red */
+.ar-susp-allow { color: var(--ar-good); }       /* trust — green */
+.ar-susp-check-btn { color: var(--ar-info); }   /* inspect — blue (distinct from Allow) */
+.ar-susp-ignore-btn { color: var(--ar-ink-soft); } /* set aside — grey */
+.ar-susp-block:hover,
+.ar-susp-allow:hover,
+.ar-susp-check-btn:hover,
+.ar-susp-ignore-btn:hover { text-decoration: underline; }
+.ar-susp-ignore-btn:hover { color: var(--ar-ink); }
+.ar-susp-check-btn.is-on { text-decoration: underline; }
+.ar-susp-block:focus-visible,
+.ar-susp-allow:focus-visible,
+.ar-susp-check-btn:focus-visible,
+.ar-susp-ignore-btn:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; border-radius: 2px; }
+.ar-susp-block:disabled,
+.ar-susp-allow:disabled,
+.ar-susp-check-btn:disabled,
+.ar-susp-ignore-btn:disabled { color: var(--ar-ink-faint); cursor: default; text-decoration: none; }
 .ar-susp-blocked { font-family: var(--ar-mono); font-size: 11px; color: var(--ar-good); white-space: nowrap; }
-.ar-susp-reason { font-size: 11px; font-style: italic; color: var(--ar-ink-faint); line-height: 1.45; }
+.ar-susp-reason { margin: 0; font-size: 11px; font-style: italic; color: var(--ar-ink-faint); line-height: 1.45; }
+/* A caught impersonator has no safe one-click action — its status line is a red alert,
+   not a faint aside. */
+.ar-susp-reason.is-alert { color: var(--ar-bad); font-style: normal; font-weight: 400; }
+
+/* Action cell: an optional status line above a SINGLE row that holds every action —
+   Block · Allow · Check this bot · Ignore — so they never split across two lines. */
+.ar-susp-row__action { display: flex; flex-direction: column; gap: 7px; }
+.ar__review-pop .ar-susp-row__action { align-items: flex-start; }
+.ar-susp-row__buttons { display: flex; flex-flow: row wrap; align-items: baseline; column-gap: 16px; row-gap: 6px; }
+
+/* "Check this bot" verdict card — spans the row, tinted by verdict tone. */
+.ar-susp-check {
+  grid-column: 1 / -1; margin-top: 2px;
+  padding: 11px 13px; border-radius: var(--ar-radius);
+  background: var(--ar-surface-2); border: 1px solid var(--ar-line);
+  border-left: 3px solid var(--ar-ink-faint);
+  display: grid; gap: 6px;
+}
+.ar-susp-check.is-danger { border-left-color: var(--ar-bad); background: #f8ebe8; border-color: #e6c1b9; }
+.ar-susp-check.is-warn { border-left-color: var(--ar-warn); }
+.ar-susp-check.is-ok { border-left-color: var(--ar-good); }
+.ar-susp-check.is-info { border-left-color: var(--ar-accent); }
+.ar-susp-check__title { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--ar-ink); }
+.ar-susp-check.is-danger .ar-susp-check__title { color: var(--ar-bad); }
+.ar-susp-check__detail { margin: 0; font-size: 12px; color: var(--ar-ink-soft); line-height: 1.5; }
+.ar-susp-check__rec { margin: 0; font-size: 12px; color: var(--ar-ink); line-height: 1.5; }
+.ar-susp-check__doclink {
+  justify-self: start; font-size: 11.5px; color: var(--ar-accent); text-decoration: none; white-space: nowrap;
+}
+.ar-susp-check__doclink:hover { text-decoration: underline; }
+.ar-susp-check__doclink.is-unverified { color: var(--ar-ink-soft); font-style: italic; }
+.ar-susp-check__research { display: flex; align-items: baseline; flex-wrap: wrap; gap: 10px; margin-top: 1px; }
+.ar-susp-check__reslabel { font-size: 11px; color: var(--ar-ink-faint); }
+.ar-susp-check__reslink { font-size: 11.5px; color: var(--ar-accent); text-decoration: none; white-space: nowrap; }
+.ar-susp-check__reslink:hover { text-decoration: underline; }
+.ar-susp-check__note {
+  margin: 3px 0 0; padding-top: 7px; border-top: 1px dashed var(--ar-line);
+  font-size: 11px; color: var(--ar-ink-faint); font-style: italic; line-height: 1.5;
+}
+.ar-susp-check__note .ar-linkbtn { font-style: normal; }
 
 @container (max-width: 600px) {
   /* Stack the action under the info so a long "Block <token>" never crushes the row. */
   .ar-susp-row { grid-template-columns: 1fr; row-gap: 9px; }
   .ar-susp-row__action { justify-self: start; text-align: left; max-width: none; }
 }
+
+/* ======================================================================
+   Review queue (redesign) — honest, calm, inbox-style.
+   Shows only real signals (verification verdict, identity, volume, novelty);
+   never a fabricated trust %, ASN/IP breakdown, or "Block IP" button.
+   ====================================================================== */
+.ar-rev-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.ar-rev-head__titles { display: flex; flex-direction: column; gap: 1px; }
+.ar-rev-head__title { font-family: var(--ar-serif); font-size: 17px; font-weight: 600; color: var(--ar-ink); line-height: 1.15; }
+.ar-rev-head__sub { font-size: 12px; color: var(--ar-ink-faint); }
+
+/* Segmented filter tabs. */
+.ar-rev-tabs { display: flex; gap: 3px; margin: 14px 0 2px; padding: 3px; background: var(--ar-surface-2); border-radius: 9px; }
+.ar-rev-tab {
+  flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  appearance: none; cursor: pointer; border: 0; background: none; padding: 6px 8px; border-radius: 7px;
+  font-family: var(--ar-sans); font-size: 12px; font-weight: 500; color: var(--ar-ink-soft);
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.ar-rev-tab:hover { color: var(--ar-ink); }
+.ar-rev-tab:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 1px; }
+.ar-rev-tab.is-active { background: var(--ar-surface); color: var(--ar-ink); font-weight: 600; box-shadow: 0 1px 2px rgba(27, 25, 19, 0.09); }
+.ar-rev-tab__n { font-size: 11px; color: var(--ar-ink-faint); font-variant-numeric: tabular-nums; }
+.ar-rev-tab.is-active .ar-rev-tab__n { color: var(--ar-ink-soft); }
+.ar-rev-tab.is-attention .ar-rev-tab__n { color: var(--ar-bad); }
+.ar-rev-tab.is-attention.is-active { color: var(--ar-bad); }
+
+.ar-rev-banner {
+  margin: 12px 0 0; padding: 8px 11px; border-radius: 8px;
+  background: #faf3e4; font-size: 11.5px; line-height: 1.5; color: var(--ar-ink-soft);
+}
+
+/* Items — an inbox, not a wall of cards: soft border + a severity accent on the left. */
+.ar-rev-list { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 9px; }
+.ar-rev-item {
+  border: 1px solid var(--ar-line); border-left: 3px solid var(--ar-line-strong);
+  border-radius: 10px; background: var(--ar-surface); padding: 12px 13px;
+}
+.ar-rev-item.is-danger { border-left-color: var(--ar-bad); border-color: #eccdc6; background: #fdf6f4; }
+.ar-rev-item.is-warn { border-left-color: var(--ar-warn); }
+.ar-rev-item.is-ok { border-left-color: var(--ar-good); }
+.ar-rev-item.is-calm { border-left-color: var(--ar-line-strong); }
+
+.ar-rev-item__main { display: flex; gap: 11px; align-items: flex-start; }
+.ar-rev-avatar {
+  flex: 0 0 auto; width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center;
+  background: var(--ar-surface-2); color: var(--ar-ink-soft); border: 1px solid var(--ar-line);
+}
+.ar-rev-avatar.is-danger { background: #f8e5e0; color: var(--ar-bad); border-color: #eccdc6; }
+.ar-rev-avatar.is-warn { background: #f6eeda; color: var(--ar-warn); border-color: #e6d6b0; }
+.ar-rev-avatar.is-ok { background: #e7f2ea; color: var(--ar-good); border-color: #c4ddca; }
+.ar-rev-body { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 5px; }
+
+.ar-rev-nameline { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.ar-rev-name { font-size: 14px; font-weight: 600; color: var(--ar-ink); }
+.ar-rev-tag {
+  font-family: var(--ar-mono); font-size: 9px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
+  padding: 2px 6px; border-radius: 4px; white-space: nowrap;
+  color: var(--ar-ink-soft); background: var(--ar-surface-2); border: 1px solid var(--ar-line);
+}
+.ar-rev-tag.is-new { color: var(--ar-accent); background: #eef5f3; border-color: #c8e0da; }
+.ar-rev-tag.is-heavy { color: var(--ar-warn); background: #f7efdd; border-color: #e6d6ad; }
+
+/* The hero: verification / identity state. */
+.ar-rev-state { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; font-weight: 600; color: var(--ar-ink-soft); }
+.ar-rev-state.is-danger { color: var(--ar-bad); }
+.ar-rev-state.is-warn { color: var(--ar-warn); }
+.ar-rev-state.is-ok { color: var(--ar-good); }
+.ar-rev-state__ic { flex: 0 0 auto; }
+.ar-rev-state__dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ar-accent); flex: 0 0 auto; }
+.ar-rev-state__by { font-weight: 400; color: var(--ar-ink-soft); }
+.ar-rev-state__note { font-weight: 400; font-style: italic; font-size: 11px; color: var(--ar-ink-faint); }
+
+.ar-rev-why { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--ar-ink-soft); }
+.ar-rev-meta { font-family: var(--ar-mono); font-size: 11px; color: var(--ar-ink-faint); }
+
+.ar-rev-rec { margin-top: 2px; padding: 7px 10px; border-radius: 7px; font-size: 12px; line-height: 1.45; color: var(--ar-ink-soft); }
+.ar-rev-rec strong { font-weight: 600; }
+.ar-rev-rec.is-danger { background: #f8e9e5; color: #8c2f22; }
+.ar-rev-rec.is-danger strong { color: var(--ar-bad); }
+
+/* Actions — real decisions as buttons, utilities as quiet links. */
+.ar-rev-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 4px; }
+.ar-rev-btn {
+  appearance: none; cursor: pointer; white-space: nowrap;
+  font-family: var(--ar-sans); font-size: 12px; font-weight: 600;
+  padding: 5px 13px; border-radius: 7px; border: 1px solid var(--ar-line-strong);
+  background: var(--ar-surface); color: var(--ar-ink); transition: background 0.14s ease, border-color 0.14s ease;
+}
+.ar-rev-btn:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; }
+.ar-rev-btn:disabled { opacity: 0.5; cursor: default; }
+.ar-rev-btn--allow { color: var(--ar-good); border-color: #bcdcc6; }
+.ar-rev-btn--allow:hover:not(:disabled) { background: #edf5ef; }
+.ar-rev-btn--block { color: var(--ar-bad); border-color: #e6c1b9; }
+.ar-rev-btn--block:hover:not(:disabled) { background: #f9ece9; }
+.ar-rev-link {
+  appearance: none; cursor: pointer; border: 0; background: none; padding: 0;
+  font-family: var(--ar-sans); font-size: 12px; font-weight: 500; color: var(--ar-ink-soft);
+  transition: color 0.14s ease;
+}
+.ar-rev-link:hover { color: var(--ar-ink); text-decoration: underline; }
+.ar-rev-link:disabled { color: var(--ar-ink-faint); cursor: default; text-decoration: none; }
+.ar-rev-link--details { color: var(--ar-info); }
+.ar-rev-link--details.is-on { text-decoration: underline; }
+
+/* Details panel — the honest evidence (verification + UA), collapsed by default. */
+.ar-rev-details { margin-top: 11px; padding-top: 11px; border-top: 1px solid var(--ar-line); display: flex; flex-direction: column; gap: 8px; }
+.ar-rev-kv { display: grid; grid-template-columns: 82px 1fr; gap: 10px; align-items: start; font-size: 12px; }
+.ar-rev-kv__k { color: var(--ar-ink-faint); font-size: 11px; padding-top: 1px; }
+.ar-rev-kv__v { color: var(--ar-ink); min-width: 0; }
+.ar-rev-kv__v.is-danger { color: var(--ar-bad); font-weight: 600; }
+.ar-rev-kv__v.is-ok { color: var(--ar-good); font-weight: 600; }
+.ar-rev-kv__v.is-muted { color: var(--ar-ink-soft); }
+.ar-rev-ua { font-family: var(--ar-mono); font-size: 11px; color: var(--ar-ink-soft); word-break: break-all; background: none; padding: 0; border: 0; }
+.ar-rev-ua.is-copyable { cursor: pointer; }
+.ar-rev-ua.is-copyable:hover { color: var(--ar-ink); }
+.ar-rev-ua.is-empty { font-style: italic; color: var(--ar-ink-faint); }
+/* Captured flagged-client IPs — copyable mono chips. */
+.ar-rev-ips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ar-rev-ip {
+  appearance: none; cursor: pointer; font-family: var(--ar-mono); font-size: 11px; color: var(--ar-ink);
+  padding: 2px 7px; border-radius: 5px; border: 1px solid var(--ar-line-strong); background: var(--ar-surface-2);
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.ar-rev-ip:hover { background: #f1e7d7; border-color: var(--ar-ink-faint); }
+.ar-rev-ip:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 1px; }
+.ar-rev-details__why { margin: 0; font-size: 12px; line-height: 1.55; color: var(--ar-ink-soft); }
+.ar-rev-details__research { display: flex; align-items: baseline; flex-wrap: wrap; gap: 10px; }
+.ar-rev-details__reslabel { font-size: 11px; color: var(--ar-ink-faint); }
+.ar-rev-details__reslink { font-size: 11.5px; color: var(--ar-info); text-decoration: none; white-space: nowrap; }
+.ar-rev-details__reslink:hover { text-decoration: underline; }
+.ar-rev-details__note { margin: 2px 0 0; padding-top: 7px; border-top: 1px dashed var(--ar-line); font-size: 11px; font-style: italic; line-height: 1.5; color: var(--ar-ink-faint); }
+.ar-rev-details__note .ar-linkbtn { font-style: normal; }
+
+.ar-rev-empty { margin: 14px 0 4px; font-size: 13px; color: var(--ar-ink-soft); text-align: center; }
 
 /* ---- Loading skeleton (activity first load) ---------------------------- */
 .ar-skel { display: grid; gap: 14px; margin-top: 16px; }
@@ -2103,4 +2452,13 @@ a.ar-about-proto__v:hover { text-decoration: underline; }
 #wpfooter .agentimus-footer-sep {
   color: #9a9ea4;
   text-shadow: 0 1px 0 rgba(255, 255, 255, 0.55), 0 -1px 0 rgba(0, 0, 0, 0.28);
+  margin: 0 5px;
+}
+
+/* Footer text: size + tracking so both footer lines sit evenly around the separator. */
+#wpfooter p {
+  font-size: 13px;
+  margin: 0;
+  line-height: 1.55;
+  letter-spacing: 0.09em;
 }

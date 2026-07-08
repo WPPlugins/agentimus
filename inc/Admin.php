@@ -216,7 +216,7 @@ final class Admin {
 
 		return sprintf(
 			/* translators: 1: plugin name (bold), 2: five-star rating link. */
-			__( 'If you like %1$s please give this plugin a %2$s rating. A huge thanks in advance!', 'agentimus' ),
+			__( 'If you like %1$s please give it a %2$s rating. A huge thanks in advance!', 'agentimus' ),
 			$name,
 			$stars
 		);
@@ -430,6 +430,17 @@ final class Admin {
 			// A real published, in-scope permalink for the live self-check to probe
 			// (markdown + its advertised Link). '' when the site has no such post yet.
 			'samplePost'  => $this->sample_post_url(),
+			// Sensitive paths the browser-side "exposed files" scan probes for (built-in
+			// list + the owner's extra paths). The list is public attack paths; the scan
+			// itself runs in the browser, same-origin — the server makes no request.
+			'exposedPaths' => Exposure::sensitive_paths( $this->settings ),
+			// WordPress debug posture (read-only) for the Exposure tab's status card:
+			// warns when debug logging/display is left on in production. No request.
+			'debug'        => Exposure::debug_status(),
+			// Whether this looks like a local/dev site (host-based, never a false positive
+			// on a public site) — softens the exposed-files scan from "publicly downloadable"
+			// to a deploy-time heads-up.
+			'isLocal'      => Exposure::is_local_environment(),
 		);
 	}
 

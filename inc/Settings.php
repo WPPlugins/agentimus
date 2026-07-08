@@ -32,6 +32,7 @@ final class Settings {
 			'topics_derive_default' => true, // Default for new posts: also derive topics from the page's tags & categories (a manual list still wins).
 			'topics_max'       => 12,    // Hard cap on emitted topics per page, to keep the machine surfaces lean.
 			'enable_activity'  => true,
+			'enable_referral_beacon' => false, // Opt-in "CDN mode": count AI referrals via a tiny front-end beacon instead of server-side, so the count survives a full-page CDN/edge cache (which hides server-side hits). OFF by default — a normal site adds NO front-end script and counts server-side. When ON, the server-side recorder stands down (the two can't be deduped: no per-visit id). See Activity\Referrals::beacon_enabled().
 			'enable_page_checks' => true, // Editor-only "AI Readability" panel: per-page pass/warn checks (headings, summary, thin content, link density, image alt). No front-end output — an authoring aid — so it's safe on by default.
 			'enable_sitemap'   => true, // Gap-only fallback: stands down when core/SEO provides one, so it's safe on by default.
 			'enable_changes'   => true, // JSON change feed at /agentimus-changes.json — recently added/updated pages, with a `?since=` delta filter so agents re-check only what changed. Read-only and cheap (one bounded, cached query), so on by default like the sitemap.
@@ -86,7 +87,8 @@ final class Settings {
 			// install never silently blocks anyone.
 			'block_agents'     => false, // Master switch for denying agents at the generated endpoints.
 			'block_spoofed'    => true,  // When blocking is on, also deny spoofed/legacy-device UAs (the "Likely spoof/scanner" class). No effect while block_agents is false.
-			'verify_bots'      => false, // Opt-in: forward-confirm a claimed search engine by reverse DNS before granting it always-allow status, so a spoofed "Googlebot" UA can't inherit a real crawler's trust. OFF by default because it makes outbound DNS lookups (all this plugin ever makes). No effect while block_agents is false.
+			'verify_bots'      => false, // Opt-in: forward-confirm a claimed search engine by reverse DNS. Two independent effects — it flags a proven impersonator in the review queue (and records the verdict for "Check this bot"), and, WHEN blocking is on, stops a spoofed "Googlebot" UA inheriting a real crawler's always-allow. OFF by default because it makes outbound DNS lookups (all this plugin ever makes).
+				'store_flagged_ips' => false, // Opt-in, minimised IP capture: store the source IP ONLY for clients flagged as an impersonator (failed reverse-DNS) or a legacy-device spoof, so the review card can show real addresses to block. OFF by default — the ONLY setting that makes the plugin keep personal data. Short retention, cleared with the log, PURGED when switched back off. See Activity\FlaggedIps.
 			'blocked_agents'   => array(), // Owner's custom user-agent substrings to deny (case-insensitive). Empty = none.
 			'allowed_agents'   => array(), // Owner's trust-list (via the activity panel's "Allow"): never blocked, never flagged for review. Empty = none.
 			// Exposure controls — reduce what an ANONYMOUS visitor (crawler / bot /
@@ -98,6 +100,7 @@ final class Settings {
 			'hide_wp_version'         => false, // Remove the WordPress version fingerprint: the <meta generator> tag, the feed generator, and the core ?ver= on core assets.
 			'tidy_head_links'         => false, // Strip rarely-used auto-generated discovery links (shortlink, oEmbed discovery, RSD/WLW) from the page head + Link header — trims the scrapeable footprint. Keeps the REST api.w.org link (intentional discovery).
 			'disable_xmlrpc'          => false, // Disable legacy XML-RPC (xmlrpc.php) — the pingback / system.multicall brute-force-amplification + DDoS surface. Modern clients use the REST API.
+			'exposed_extra_paths'     => array(), // Owner-added paths for the "exposed files" self-check (Settings → Exposure), on top of the built-in list. Scan runs browser-side from Readiness; see Exposure::sensitive_paths().
 		);
 
 		/**
@@ -302,9 +305,17 @@ final class Settings {
 	 * @return array The sanitised, stored settings.
 	 */
 	public function update( array $input ) {
+		$prev  = get_option( self::OPTION, array() );
 		$clean = $this->sanitize( $input );
 		update_option( self::OPTION, $clean );
 		Cache::flush();
+		// Opted back OUT of flagged-IP storage → purge what was kept, so the plugin never
+		// holds personal data the owner just declined. A listener (Activity\Module) clears
+		// the store; firing an action keeps Settings decoupled from the table.
+		if ( ! empty( $prev['store_flagged_ips'] ) && empty( $clean['store_flagged_ips'] ) ) {
+			/** Fires when the owner disables flagged-IP capture; purge the stored IPs. */
+			do_action( 'agentimus_flagged_ips_purge' );
+		}
 		return $clean;
 	}
 
@@ -568,6 +579,18 @@ final class Settings {
 		$clean['blocked_agents'] = $this->sanitize_list( $agents, 'sanitize_text_field' );
 		$allowed                 = isset( $input['allowed_agents'] ) ? $input['allowed_agents'] : array();
 		$clean['allowed_agents'] = $this->sanitize_list( $allowed, 'sanitize_text_field' );
+
+		// Owner-added paths/filenames for the exposed-files self-check. Keep only path-safe
+		// characters, AS ENTERED — a leading slash is NOT forced, because a bare filename (no
+		// slash) is meaningful: Exposure::sensitive_paths() expands it to the common locations,
+		// while a slashed value is treated as an explicit path. Bounded in count/length.
+		$paths_in                     = isset( $input['exposed_extra_paths'] ) ? $input['exposed_extra_paths'] : array();
+		$clean['exposed_extra_paths'] = $this->sanitize_list(
+			$paths_in,
+			static function ( $p ) {
+				return preg_replace( '#[^A-Za-z0-9._~/\-]#', '', trim( (string) $p ) );
+			}
+		);
 
 		/**
 		 * Filter the sanitised settings before they are stored.

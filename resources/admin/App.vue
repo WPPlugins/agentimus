@@ -51,6 +51,7 @@ export default {
       })(),
       blockingNow: null,
       allowingNow: null,
+      dismissingNow: null,
       entityTypes: this.boot.entityTypes || ['Person', 'Organization'],
       postTypes: this.boot.postTypes || [],
       knownTrainers: this.boot.knownTrainers || [],
@@ -58,8 +59,14 @@ export default {
       knownAllowed: this.boot.knownAllowed || [],
       defaultAllowed: this.boot.defaultAllowed || [],
       webmcpTools: this.boot.webmcpTools || [],
+      debug: this.boot.debug || {},
+      isLocal: !!this.boot.isLocal,
       restNamespacesDetected: this.boot.restNamespacesDetected || [],
       endpoints: this.boot.endpoints || {},
+      // The exposed-files probe list. Seeded from boot but kept as reactive data (not
+      // read from the frozen boot prop) so a settings save can refresh it in place —
+      // a just-added custom path then scans without a page reload.
+      exposedPaths: this.boot.exposedPaths || [],
       llmsFullEstimate: this.boot.llmsFullEstimate || {},
       version: this.boot.version || '',
       protocol: this.boot.protocol || {},
@@ -106,6 +113,7 @@ export default {
         discovery: this.discovery,
         settings: this.settings,
         samplePost: this.boot.samplePost || '',
+        exposedPaths: this.exposedPaths,
       };
     },
     dirty() {
@@ -418,6 +426,7 @@ export default {
         this.$nextTick(() => { this._skipAutosave = false; });
         this.savedSnapshot = JSON.stringify(res.settings || {});
         this.readiness = res.readiness || this.readiness;
+        if (Array.isArray(res.exposedPaths)) this.exposedPaths = res.exposedPaths;
         this.flash('success', 'Settings restored to defaults.');
       } catch (e) {
         this.flash('error', e.message);
@@ -441,6 +450,7 @@ export default {
         next.identity.about = payload.about;
         next.identity.expertise = payload.expertise;
         next.post_types = payload.types;
+        if (payload.content_signal) next.content_signal = payload.content_signal;
         const res = await this.api.saveSettings(next);
         this._skipAutosave = true;
         this.settings = JSON.parse(JSON.stringify(res.settings || {}));
@@ -543,6 +553,9 @@ export default {
         const res = await this.api.saveSettings(payload);
         this.savedSnapshot = JSON.stringify(res.settings);
         this.readiness = res.readiness || this.readiness;
+        // Adopt the server's freshly-expanded exposed-files list so a just-edited
+        // custom path is scanned immediately, no reload (see data().exposedPaths).
+        if (Array.isArray(res.exposedPaths)) this.exposedPaths = res.exposedPaths;
         this.flash('success', 'Settings saved.', 2500);
         // If the save changed the blocking rules, the dashboard's "blocked" flags
         // are now stale (e.g. a denylist entry was removed) — re-fetch so those
@@ -721,6 +734,19 @@ export default {
         this.allowingNow = null;
       }
     },
+    // "Ignore" a flagged client — drops it from the review queue without allowing or
+    // blocking (no policy change, so no settings to sync). The endpoint returns refreshed
+    // stats with the row already gone; it reappears only if the client changes materially.
+    async dismissAgent(payload) {
+      this.dismissingNow = payload;
+      try {
+        this.activity = await this.api.dismissAgent(payload);
+      } catch (e) {
+        this.flash('error', e.message);
+      } finally {
+        this.dismissingNow = null;
+      }
+    },
     // A fingerprint of the block/allow-relevant settings, to detect when the
     // dashboard's flags have gone stale after a settings change.
     blockingKeyOf(s) {
@@ -781,6 +807,7 @@ export default {
 
 <template>
   <div class="ar">
+    <div class="ar__sticky">
     <header class="ar__bar">
       <button type="button" class="ar__brand" aria-label="Agentimus — reload" @click="reloadPlugin">
         <span class="ar__mark" aria-hidden="true">
@@ -820,16 +847,26 @@ export default {
       <ReviewMenu
         :threats="(activity && activity.threats) || {}"
         :enabled="!!(activity && activity.enabled)"
+        :store-ips="!!settings.store_flagged_ips"
         :blocking="blockingNow"
         :allowing="allowingNow"
+        :dismissing="dismissingNow"
         :live="live"
         :live-interval="15"
         @block="blockAgent"
         @allow="allowAgent"
+        @dismiss="dismissAgent"
         @set-live="setLive"
         @navigate="goTo"
+        @flash="flash"
       />
     </header>
+
+    <div class="ar__pagehead">
+      <h1 class="ar__pagehead-title">{{ pageMeta.title }}</h1>
+      <p v-if="pageMeta.description" class="ar__pagehead-desc">{{ pageMeta.description }}</p>
+    </div>
+    </div>
 
     <Teleport to="body">
       <transition-group tag="div" name="ar-toast" class="ar-toasts" aria-live="polite">
@@ -857,12 +894,8 @@ export default {
       @finish="finishWizard"
       @skip="skipWizard"
       @done="closeWizard"
+      @navigate="(t) => { closeWizard(); goTo(t); }"
     />
-
-    <div class="ar__pagehead">
-      <h1 class="ar__pagehead-title">{{ pageMeta.title }}</h1>
-      <p v-if="pageMeta.description" class="ar__pagehead-desc">{{ pageMeta.description }}</p>
-    </div>
 
     <main class="ar__body is-railed">
       <div class="ar__main">
@@ -878,6 +911,7 @@ export default {
           :known-allowed="knownAllowed"
           :default-allowed="defaultAllowed"
           :webmcp-tools="webmcpTools"
+          :debug="debug"
           :endpoints="endpoints"
           :rest-namespaces-detected="restNamespacesDetected"
           :provider-resources="providerResources"
@@ -900,6 +934,7 @@ export default {
           :checks="readiness"
           :refreshing="refreshingReadiness"
           :live-config="liveConfig"
+          :is-local="isLocal"
           :api="api"
           @refresh="refreshReadiness"
           @navigate="goTo"

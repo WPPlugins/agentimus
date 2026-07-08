@@ -426,8 +426,8 @@ export default {
 
     <!-- Quiet privacy framing so the dashboard reads as informational, not surveillance. -->
     <p class="ar-dash-note">
-      Informational only — which AI assistants read your site, in aggregate. No IP addresses, no
-      personal data, nothing sent anywhere.
+      Informational only — which AI assistants read your site, in aggregate. No IP addresses by default,
+      nothing sent anywhere.
     </p>
 
     <!-- First load in flight: show a skeleton, not the empty state. -->
@@ -561,6 +561,12 @@ export default {
           Real visitors who arrived from an AI assistant (ChatGPT, Perplexity, Gemini…). Counted on your
           own site — no IP, nothing sent anywhere. Some AI visits can’t be detected, so read this as a
           floor: at least this many.
+        </p>
+        <p v-if="referrals.beacon" class="ar-card__lead">
+          <strong>CDN mode is on</strong> — these are counted in your visitors’ browsers so the number
+          survives a full-page cache. Still first-party (no IP, nothing sent to third parties). A few
+          visitors whose ad-blocker or privacy browser blocks the counting script won’t be included, so
+          this stays a minimum — never an over-count.
         </p>
 
         <div class="ar-wd-stats ar-act-stats ar-act-stats--3">

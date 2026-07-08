@@ -14,6 +14,7 @@ export default {
     knownAllowed: { type: Array, default: () => [] },
     defaultAllowed: { type: Array, default: () => [] },
     webmcpTools: { type: Array, default: () => [] },
+    debug: { type: Object, default: () => ({}) },
     endpoints: { type: Object, default: () => ({}) },
     restNamespacesDetected: { type: Array, default: () => [] },
     providerResources: { type: Array, default: () => [] },
@@ -146,7 +147,6 @@ export default {
         { key: 'enable_markdown', label: 'Plain-text versions', hint: 'Lets assistants fetch a clean text version of any included page — add .md to its URL.' },
         { key: 'enable_robots', label: 'Crawler rules', hint: 'States your preferences to crawlers and blocks known AI-training bots by name. (file: robots.txt)' },
         { key: 'enable_schema', label: 'Rich data for search', hint: 'Adds structured data search engines and assistants understand (JSON-LD). Leave off if your SEO plugin already does this.' },
-        { key: 'enable_activity', label: 'Visit log', hint: 'Records which AI assistants fetch your AI files, and counts visitors AI sends you. Local-only, no IP addresses.' },
         { key: 'enable_page_checks', label: 'AI readability tips', hint: 'Adds an “AI Readability” panel in the post editor with per-page tips (headings, summary, thin content, image alt). Editor-only — nothing is shown to visitors.' },
         { key: 'enable_sitemap', label: 'Sitemap (backup)', hint: 'Adds a sitemap only when WordPress core and your SEO plugin don’t already provide one — never duplicates.' },
         { key: 'enable_changes', label: 'Change feed', hint: 'A JSON feed of recently added or updated pages so assistants can re-check just what changed, instead of re-reading your whole site. (file: agentimus-changes.json)' },
@@ -203,7 +203,7 @@ export default {
       const d = this.defaults || {};
       const cs = d.content_signal || {};
       return {
-        features: this.features.map((f) => ({ label: f.label, on: !!d[f.key] })),
+        features: [...this.features.map((f) => ({ label: f.label, on: !!d[f.key] })), { label: 'Visit log', on: !!d.enable_activity }],
         signals: this.signalRows.map((r) => ({ label: r.label, allow: !!cs[r.key] })),
         trainers: Array.isArray(d.blocked_trainers) ? d.blocked_trainers.length : 0,
         types: Array.isArray(d.post_types) ? d.post_types.length : 0,
@@ -219,7 +219,7 @@ export default {
     },
     signalRows() {
       return [
-        { key: 'search', label: 'Show in search engines', hint: 'Let Google and other search engines find your pages.' },
+        { key: 'search', label: 'Show in search engines', hint: 'Let Google and other search engines find your pages. This writes a robots.txt Content-Signal — it’s not WordPress’s “Discourage search engines” setting (Settings → Reading), which is what actually controls indexing.' },
         { key: 'ai_input', label: 'Let AI read & cite you', hint: 'Allow assistants to read your content and cite it in their answers.' },
         { key: 'ai_train', label: 'Allow AI training', hint: 'Allow your content to be used to train AI models.' },
       ];
@@ -595,6 +595,38 @@ export default {
           />
         </div>
         <small v-if="fullSizeNote" class="ar-field__hint" :class="{ 'ar-warn': fullSizeNote.warn }">{{ fullSizeNote.text }}</small>
+      </section>
+
+      <!-- Visit log — master toggle + CDN-mode sub-option. A feature with a situational
+           nested setting, like Topics and Browser tools below; kept out of the Features
+           list because it's monitoring, not an agent-readiness signal the site emits. -->
+      <section id="ar-sec-activity" class="ar-card">
+        <h2 class="ar-card__title">Visit log</h2>
+        <p class="ar-card__lead">
+          Records which AI assistants fetch your AI files, and counts the visitors AI sends you
+          (“Traffic from AI”). Everything is stored on your own site — no IP addresses by default (one optional
+          setting stores IPs for flagged crawlers only), nothing sent anywhere. You read it all on the Activity tab.
+        </p>
+
+        <label id="ar-feat-enable_activity" class="ar-toggle">
+          <input v-model="settings.enable_activity" type="checkbox" />
+          <span class="ar-toggle__track" aria-hidden="true"></span>
+          <span class="ar-toggle__text">
+            <strong>Record AI activity &amp; referrals</strong>
+            <small>Powers the Activity tab: which assistants fetch your files, and who AI sends your way.</small>
+          </span>
+        </label>
+
+        <div v-show="settings.enable_activity" class="ar-webmcp-tools">
+          <label id="ar-feat-enable_referral_beacon" class="ar-toggle">
+            <input v-model="settings.enable_referral_beacon" type="checkbox" />
+            <span class="ar-toggle__track" aria-hidden="true"></span>
+            <span class="ar-toggle__text">
+              <strong>CDN mode — count AI visits in the browser</strong>
+              <small>Turn on only if your site sits behind a full-page cache/CDN (e.g. Cloudflare “Cache Everything”). It counts “Traffic from AI” in the visitor’s browser so the number survives the cache. Adds a tiny counting script to your pages. A few visitors — those using an ad-blocker or a privacy-focused browser that blocks scripts like this — won’t be counted, so read the total as a minimum, never an over-count.</small>
+            </span>
+          </label>
+        </div>
       </section>
 
       <!-- Topics for AI — master toggle + how topics are chosen -------- -->
@@ -1103,21 +1135,6 @@ export default {
             </span>
           </label>
 
-          <label class="ar-toggle">
-            <input v-model="settings.verify_bots" type="checkbox" />
-            <span class="ar-toggle__track" aria-hidden="true"></span>
-            <span class="ar-toggle__text">
-              <strong>Verify search engines by reverse DNS</strong>
-              <small>
-                Before trusting a visitor that <em>says</em> it's Googlebot, Bingbot, Applebot, DuckDuckBot or Yandex,
-                confirm its network address really belongs to that engine — so a scanner can't earn a free pass just by
-                copying a crawler's name. This is the one feature that makes a small outbound DNS lookup (cached per visitor).
-                <strong>Behind a proxy or CDN (e.g. Cloudflare)?</strong> Leave this off unless you've supplied the real
-                visitor IP, or real crawlers may lose their trusted status.
-              </small>
-            </span>
-          </label>
-
           <div class="ar-field">
             <label>Blocked user-agents <span class="ar-field__tag">optional</span></label>
             <TagInput v-model="settings.blocked_agents" placeholder="Add a user-agent to deny" />
@@ -1157,6 +1174,43 @@ export default {
             Your normal pages, your real files on disk, and anything your SSL certificate needs keep working as usual.
           </p>
         </div>
+
+        <!-- Verification is not gated by blocking: on its own it flags impersonators in
+             the review queue and powers the row's Details verdict, whether or not you deny anyone. -->
+        <label class="ar-toggle ar-toggle--standalone">
+          <input v-model="settings.verify_bots" type="checkbox" />
+          <span class="ar-toggle__track" aria-hidden="true"></span>
+          <span class="ar-toggle__text">
+            <strong>Verify search engines by reverse DNS</strong>
+            <small>
+              When a visitor <em>says</em> it's Googlebot, Bingbot, Applebot, DuckDuckBot or Yandex, confirm its
+              network address really belongs to that engine — the one check that catches a scanner copying a
+              crawler's name. A confirmed impersonator is flagged for review as an <strong>Impersonator</strong>,
+              and opening its <strong>Details</strong> shows the verdict. Works whether or not blocking is on; if blocking
+              <em>is</em> on, a proven fake also loses its free pass. This is the one feature that makes a small
+              outbound DNS lookup (cached per visitor).
+              <strong>Behind a proxy or CDN?</strong> On Cloudflare it works automatically — Agentimus reads the real
+              visitor IP. Another proxy may need the true client IP passed through; either way, a slow or failed
+              lookup never drops a real crawler.
+            </small>
+          </span>
+        </label>
+
+        <label class="ar-toggle ar-toggle--standalone">
+          <input v-model="settings.store_flagged_ips" type="checkbox" />
+          <span class="ar-toggle__track" aria-hidden="true"></span>
+          <span class="ar-toggle__text">
+            <strong>Store IP addresses for flagged clients</strong>
+            <small>
+              By default Agentimus keeps <strong>no IP addresses</strong>. Turn this on and it stores the IP
+              <em>only</em> for clients flagged as an <strong>impersonator</strong> (failed reverse-DNS) or a
+              legacy-device <strong>scanner</strong> — never ordinary traffic — so the review card can show you the
+              exact addresses to block at your host or CDN. <strong>This is personal data:</strong> it's kept for a
+              short time, cleared when you clear the log, and deleted if you switch this back off. Nothing is ever sent
+              off your server. <em>(Needs “Verify search engines” on to catch impersonators.)</em>
+            </small>
+          </span>
+        </label>
 
         <div class="ar-field ar-field--allow">
           <label>Always allowed <span class="ar-field__tag">trusted</span></label>
@@ -1204,6 +1258,20 @@ export default {
           and your editors are never restricted.
         </p>
 
+        <!-- WordPress debug posture: a subtle green line when fine, a prominent amber/red
+             card when debug logging/display is left on in production. Read-only — the fix
+             is a wp-config.php edit Agentimus won't make. -->
+        <div v-if="debug && debug.state" class="ar-dbgcard" :class="'is-' + debug.state">
+          <span v-if="debug.state === 'pass'" class="ar-dbgcard__ok">✓ {{ debug.message }}</span>
+          <template v-else>
+            <strong class="ar-dbgcard__title">{{ debug.message }}</strong>
+            <p v-if="debug.fix" class="ar-dbgcard__fix">
+              {{ debug.fix }}
+              <a v-if="debug.fixUrl" :href="debug.fixUrl" target="_blank" rel="noopener">How to fix ↗</a>
+            </p>
+          </template>
+        </div>
+
         <label v-for="c in exposureControls" :id="'ar-exp-' + c.key" :key="c.key" class="ar-toggle">
           <input v-model="settings[c.key]" type="checkbox" />
           <span class="ar-toggle__track" aria-hidden="true"></span>
@@ -1212,6 +1280,21 @@ export default {
             <small>{{ c.hint }}</small>
           </span>
         </label>
+
+        <!-- Custom paths for the exposed-files self-check. The scan itself runs in
+             Readiness (browser-side); this just curates what it looks for. -->
+        <div class="ar-field" id="ar-exp-scan">
+          <label>Also scan these paths for exposure <span class="ar-field__tag">optional</span></label>
+          <TagInput v-model="settings.exposed_extra_paths" placeholder="Add a filename or path, e.g. backup.zip or /private/export.csv" />
+          <small class="ar-field__hint">
+            The built-in list already covers the common ones (config backups, <code>.env</code>, keys, database
+            dumps) — add anything site-specific you don’t want public. Don’t know the exact location? Just enter a
+            <strong>filename</strong> (<code>backup.zip</code>) and it’s checked at your site root and in
+            <code>wp-content</code> and <code>uploads</code>; or give a <strong>full path</strong>
+            (<code>/private/export.csv</code>) to check exactly that. Run it under
+            <strong>Readiness → Scan for exposed files</strong>.
+          </small>
+        </div>
       </section>
     </div>
 
