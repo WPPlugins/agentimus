@@ -39,6 +39,14 @@ final class Repository {
 	const DISMISS_OPTION = 'agentimus_review_dismissed';
 	const DISMISS_MAX    = 200;
 
+	/** Where admin "Re-check" results live: a map of review-key => { verdict, at }, layered
+	 *  over the ingest verdict at analysis time (the hit log is never rewritten). Its own
+	 *  option (autoload off), bounded to REVERIFY_MAX, and short-lived — a re-check is a
+	 *  point-in-time fact, so a stale one must stop overriding a client's live verdict. */
+	const REVERIFY_OPTION = 'agentimus_review_reverified';
+	const REVERIFY_MAX    = 200;
+	const REVERIFY_TTL    = 7 * DAY_IN_SECONDS;
+
 	/** Default rows in each dashboard breakdown; each filterable (see stats()). */
 	const TOP_CLIENTS   = 8;
 	const TOP_ENDPOINTS = 12;
@@ -115,29 +123,88 @@ final class Repository {
 	}
 
 	/**
-	 * Top counts grouped by a column over the window.
+	 * Top counts grouped by a column over the window, each row carrying a within-window
+	 * volume trend (for a growth/down arrow). The trend is computed from a gap-filled daily
+	 * series built here; retention == window, so there is no prior period to compare against
+	 * {@see trend_pct}. The series itself isn't shipped — only the resulting trend.
 	 *
 	 * @param string $column 'agent' or 'endpoint' (whitelisted).
-	 * @param string $since  GMT threshold.
+	 * @param string $since  GMT threshold (the reporting window; sets the shown totals).
 	 * @param int    $limit  Max rows.
-	 * @return array<int,array{label:string,hits:int}>
+	 * @return array<int,array{label:string,hits:int,trend:int|null}>
 	 */
 	private static function group_counts( $column, $since, $limit ) {
 		global $wpdb;
 		$table  = Table::name();
 		$column = in_array( $column, array( 'agent', 'endpoint' ), true ) ? $column : 'agent';
-		// phpcs:disable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is our own prefix-derived table and $column is whitelisted just above; SQL identifiers can't be bound via prepare(), only the values ($since/$limit), which are.
-		$rows   = $wpdb->get_results(
+
+		// The calendar-day window the sparkline series spans — matched to {@see daily()}
+		// so the two charts line up.
+		$days  = self::retention_days();
+		$start = gmdate( 'Y-m-d 00:00:00', time() - ( $days - 1 ) * DAY_IN_SECONDS );
+
+		// phpcs:disable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is our own prefix-derived table and $column is whitelisted just above; SQL identifiers can't be bound via prepare(), only the values ($since/$start/$limit), which are.
+		$rows        = $wpdb->get_results(
 			$wpdb->prepare( "SELECT $column AS label, COUNT(*) AS hits FROM $table WHERE hit_at >= %s GROUP BY $column ORDER BY hits DESC LIMIT %d", $since, $limit ),
 			ARRAY_A
 		);
+		// One bounded pass (distinct labels x days) for every label's per-day counts; the
+		// top-N are picked out below, aligned to a gap-filled day list.
+		$series_rows = $wpdb->get_results(
+			$wpdb->prepare( "SELECT $column AS label, DATE(hit_at) AS d, COUNT(*) AS c FROM $table WHERE hit_at >= %s GROUP BY $column, DATE(hit_at)", $start ),
+			ARRAY_A
+		);
 		// phpcs:enable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter
+
+		$by = array(); // label => ( 'Y-m-d' => count ).
+		foreach ( (array) $series_rows as $r ) {
+			$by[ (string) $r['label'] ][ (string) $r['d'] ] = (int) $r['c'];
+		}
+		$dates = array(); // Ordered oldest → newest, gap-filled.
+		for ( $i = $days - 1; $i >= 0; $i-- ) {
+			$dates[] = gmdate( 'Y-m-d', time() - $i * DAY_IN_SECONDS );
+		}
+
 		return array_map(
-			static function ( $r ) {
-				return array( 'label' => (string) $r['label'], 'hits' => (int) $r['hits'] );
+			static function ( $r ) use ( $by, $dates ) {
+				$label  = (string) $r['label'];
+				$counts = isset( $by[ $label ] ) ? $by[ $label ] : array();
+				$series = array();
+				foreach ( $dates as $d ) {
+					$series[] = isset( $counts[ $d ] ) ? (int) $counts[ $d ] : 0;
+				}
+				return array(
+					'label' => $label,
+					'hits'  => (int) $r['hits'],
+					'trend' => self::trend_pct( $series ),
+				);
 			},
 			(array) $rows
 		);
+	}
+
+	/**
+	 * Within-window volume trend as a signed percentage: the recent half of a daily
+	 * series against the earlier half. `null` means "new" — activity now with no earlier
+	 * baseline, where a percentage would mislead. When odd-length, the middle day is
+	 * dropped so the two halves stay the same size. Pure, so it is unit-testable.
+	 *
+	 * @param array<int,int> $series Daily counts, oldest → newest.
+	 * @return int|null Signed % change, capped to ±999; null = new.
+	 */
+	public static function trend_pct( array $series ) {
+		$n = count( $series );
+		if ( $n < 2 ) {
+			return 0;
+		}
+		$half    = intdiv( $n, 2 );
+		$earlier = array_sum( array_slice( $series, 0, $half ) );
+		$recent  = array_sum( array_slice( $series, $n - $half ) );
+		if ( 0 === $earlier ) {
+			return $recent > 0 ? null : 0;
+		}
+		$pct = (int) round( ( $recent - $earlier ) / $earlier * 100 );
+		return max( -999, min( 999, $pct ) );
 	}
 
 	/**
@@ -236,14 +303,14 @@ final class Repository {
 	 * Most recent hits.
 	 *
 	 * @param int $limit Rows.
-	 * @return array<int,array{endpoint:string,agent:string,ua:string,at:string}>
+	 * @return array<int,array{endpoint:string,agent:string,ua:string,network:string,verdict:int,at:string}>
 	 */
 	private static function recent( $limit ) {
 		global $wpdb;
 		$table = Table::name();
 		// phpcs:disable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is our own prefix-derived table name; the value ($limit) is bound via prepare().
 		$rows  = $wpdb->get_results(
-			$wpdb->prepare( "SELECT endpoint, agent, ua, hit_at FROM $table ORDER BY id DESC LIMIT %d", $limit ),
+			$wpdb->prepare( "SELECT endpoint, agent, ua, network, verdict, hit_at FROM $table ORDER BY id DESC LIMIT %d", $limit ),
 			ARRAY_A
 		);
 		// phpcs:enable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter
@@ -253,6 +320,8 @@ final class Repository {
 					'endpoint' => (string) $r['endpoint'],
 					'agent'    => (string) $r['agent'],
 					'ua'       => (string) $r['ua'],
+					'network'  => (string) $r['network'], // '' unless "identify every bot" is on.
+					'verdict'  => (int) $r['verdict'],     // 1 = forward-confirmed; a network with verdict != 1 is self-declared (PTR only).
 					'at'       => gmdate( 'c', strtotime( $r['hit_at'] . ' UTC' ) ), // ISO-8601 for client-side relative time.
 				);
 			},
@@ -267,7 +336,7 @@ final class Repository {
 	 *
 	 * @param string $date  GMT date, 'Y-m-d'.
 	 * @param int    $limit Max rows to return.
-	 * @return array{date:string,total:int,rows:array<int,array{endpoint:string,agent:string,ua:string,at:string}>,capped:bool}
+	 * @return array{date:string,total:int,rows:array<int,array{endpoint:string,agent:string,ua:string,network:string,verdict:int,at:string}>,capped:bool}
 	 */
 	public static function day_requests( $date, $limit = 500 ) {
 		global $wpdb;
@@ -282,7 +351,7 @@ final class Repository {
 			$wpdb->prepare( "SELECT COUNT(*) FROM $table WHERE hit_at >= %s AND hit_at < %s", $start, $end )
 		);
 		$rows = $wpdb->get_results(
-			$wpdb->prepare( "SELECT endpoint, agent, ua, hit_at FROM $table WHERE hit_at >= %s AND hit_at < %s ORDER BY id DESC LIMIT %d", $start, $end, $limit ),
+			$wpdb->prepare( "SELECT endpoint, agent, ua, network, verdict, hit_at FROM $table WHERE hit_at >= %s AND hit_at < %s ORDER BY id DESC LIMIT %d", $start, $end, $limit ),
 			ARRAY_A
 		);
 		// phpcs:enable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter
@@ -293,6 +362,8 @@ final class Repository {
 					'endpoint' => (string) $r['endpoint'],
 					'agent'    => (string) $r['agent'],
 					'ua'       => (string) $r['ua'],
+					'network'  => (string) $r['network'], // '' unless "identify every bot" is on.
+					'verdict'  => (int) $r['verdict'],     // 1 = forward-confirmed; a network with verdict != 1 is self-declared (PTR only).
 					'at'       => gmdate( 'c', strtotime( $r['hit_at'] . ' UTC' ) ),
 				);
 			},
@@ -334,7 +405,7 @@ final class Repository {
 		// failed verification, the client is an impersonator and must surface as one.
 		$sources = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT ua, MAX(agent) AS agent, COUNT(*) AS hits, MAX(verdict) AS verdict, MIN(hit_at) AS first_seen, MAX(hit_at) AS last_seen FROM $table WHERE hit_at >= %s GROUP BY ua ORDER BY hits DESC LIMIT 200",
+				"SELECT ua, MAX(agent) AS agent, COUNT(*) AS hits, MAX(verdict) AS verdict, MAX(network) AS network, MIN(hit_at) AS first_seen, MAX(hit_at) AS last_seen FROM $table WHERE hit_at >= %s GROUP BY ua ORDER BY hits DESC LIMIT 200",
 				$since
 			),
 			ARRAY_A
@@ -361,6 +432,7 @@ final class Repository {
 				'heavyMin'   => (int) apply_filters( 'agentimus_heavy_min_hits', self::HEAVY_MIN_HITS ),
 				'limit'      => (int) apply_filters( 'agentimus_threats_limit', self::THREATS_LIMIT ),
 				'dismissed'  => self::dismissed_map(),
+				'reverified' => self::reverified_map(),
 			)
 		);
 
@@ -404,12 +476,30 @@ final class Repository {
 		$heavy_min = isset( $opts['heavyMin'] ) ? (int) $opts['heavyMin'] : self::HEAVY_MIN_HITS;
 		$limit     = isset( $opts['limit'] ) ? (int) $opts['limit'] : self::THREATS_LIMIT;
 
-		$out    = array();
-		$counts = array( 'new' => 0, 'heavy' => 0, 'spoof' => 0 );
+		$out        = array();
+		$counts     = array( 'new' => 0, 'heavy' => 0, 'spoof' => 0 );
+		$reverified = isset( $opts['reverified'] ) ? (array) $opts['reverified'] : array();
 
 		foreach ( $sources as $s ) {
 			$ua      = isset( $s['ua'] ) ? (string) $s['ua'] : '';
 			$verdict = isset( $s['verdict'] ) ? (int) $s['verdict'] : 0;
+
+			// Layer an admin "Re-check" result over the ingest verdict, keyed by the same
+			// review identity — so a re-confirmed impostor stays flagged (and a re-cleared one
+			// drops out) everywhere the verdict is used below (the protected-engine skip, the
+			// fake-engine flag, severity, the panel badge), all WITHOUT rewriting the hit log.
+			$reverified_at = '';
+			$rv_key        = self::dismiss_key( $ua );
+			// Only a CONCLUSIVE re-check (verified/spoofed) overrides. An inconclusive one
+			// (0 — resolver down, undetermined) carries no new information, so it must never
+			// clear a verdict the way null never overrides a cached one at ingest.
+			if ( isset( $reverified[ $rv_key ]['verdict'] ) && (int) $reverified[ $rv_key ]['verdict'] > 0 ) {
+				$verdict = (int) $reverified[ $rv_key ]['verdict'];
+				$rv_at   = isset( $reverified[ $rv_key ]['at'] ) ? (string) $reverified[ $rv_key ]['at'] : '';
+				if ( '' !== $rv_at ) {
+					$reverified_at = gmdate( 'c', strtotime( $rv_at . ' UTC' ) );
+				}
+			}
 
 			// A protected/allow-listed search engine (Googlebot, Bingbot…) is trusted
 			// by definition — never denied, never "suspicious". Keep it out entirely —
@@ -500,6 +590,12 @@ final class Repository {
 				// verdict: false here means "not an engine Verify can check" (e.g.
 				// Bytespider) — so the UI won't offer the dead-end "turn on Verify" nudge.
 				'verifiable' => '' !== BotVerifier::claimed_engine( strtolower( $ua ) ),
+				// When the owner last ran an admin "Re-check" for this client (ISO-8601), so
+				// the panel can show "re-checked 2m ago". '' when never re-checked.
+				'reverifiedAt' => $reverified_at,
+				// The owning network (reverse-DNS attribution) when "identify every bot" is on;
+				// '' otherwise. Org-level (e.g. amazonaws.com), never the IP.
+				'network'    => isset( $s['network'] ) ? (string) $s['network'] : '',
 			);
 		}
 
@@ -612,6 +708,15 @@ final class Repository {
 		if ( '' !== $add['firstSeen'] && ( '' === $keep['firstSeen'] || $add['firstSeen'] < $keep['firstSeen'] ) ) {
 			$keep['firstSeen'] = $add['firstSeen'];
 		}
+		// Keep the freshest re-check stamp across folded variants (they share a review key,
+		// so this is normally identical — max() just guards the edge where it isn't).
+		if ( '' !== $add['reverifiedAt'] && ( '' === $keep['reverifiedAt'] || $add['reverifiedAt'] > $keep['reverifiedAt'] ) ) {
+			$keep['reverifiedAt'] = $add['reverifiedAt'];
+		}
+		// Keep a non-empty network attribution across folded variants.
+		if ( '' === $keep['network'] && '' !== $add['network'] ) {
+			$keep['network'] = $add['network'];
+		}
 		// The latest-seen variant becomes the row's face (UA + identity card).
 		if ( $add['lastSeen'] > $keep['lastSeen'] ) {
 			$keep['lastSeen'] = $add['lastSeen'];
@@ -690,6 +795,79 @@ final class Repository {
 	}
 
 	/**
+	 * The admin "Re-check" overlay (review-key => { verdict:int, at:string }), with entries
+	 * past {@see REVERIFY_TTL} filtered out AT READ time — a re-check is a point-in-time fact,
+	 * so a stale one must never keep overriding a client's live ingest verdict, even before the
+	 * daily prune runs. `at` is a GMT 'Y-m-d H:i:s' string, so the lexical compare is chronological.
+	 *
+	 * @return array<string,array{verdict:int,at:string}>
+	 */
+	public static function reverified_map() {
+		$map = get_option( self::REVERIFY_OPTION, array() );
+		if ( ! is_array( $map ) ) {
+			return array();
+		}
+		$cutoff = gmdate( 'Y-m-d H:i:s', time() - self::REVERIFY_TTL );
+		$fresh  = array();
+		foreach ( $map as $k => $v ) {
+			if ( isset( $v['at'] ) && (string) $v['at'] >= $cutoff ) {
+				$fresh[ (string) $k ] = array(
+					'verdict' => isset( $v['verdict'] ) ? (int) $v['verdict'] : 0,
+					'at'      => (string) $v['at'],
+				);
+			}
+		}
+		return $fresh;
+	}
+
+	/**
+	 * Record one admin "Re-check" result, keyed by the client's review identity so it layers
+	 * onto the right row across UA version-bumps (mirrors {@see dismiss()}). Bounded to the
+	 * most recent REVERIFY_MAX entries.
+	 *
+	 * @param string $ua      The client's raw User-Agent.
+	 * @param int    $verdict Fresh verdict: 0 = undetermined, 1 = verified, 2 = spoofed.
+	 * @return void
+	 */
+	public static function record_reverify( $ua, $verdict ) {
+		$map = get_option( self::REVERIFY_OPTION, array() );
+		if ( ! is_array( $map ) ) {
+			$map = array();
+		}
+		$map[ self::dismiss_key( $ua ) ] = array(
+			'verdict' => max( 0, min( 2, (int) $verdict ) ),
+			'at'      => current_time( 'mysql', true ), // GMT, matches the map's compare format.
+		);
+		if ( count( $map ) > self::REVERIFY_MAX ) {
+			uasort(
+				$map,
+				static function ( $a, $b ) {
+					return strcmp( isset( $b['at'] ) ? (string) $b['at'] : '', isset( $a['at'] ) ? (string) $a['at'] : '' );
+				}
+			);
+			$map = array_slice( $map, 0, self::REVERIFY_MAX, true );
+		}
+		update_option( self::REVERIFY_OPTION, $map, false );
+	}
+
+	/**
+	 * Drop re-check overlays past their TTL from storage (freshness is also enforced at read by
+	 * {@see reverified_map()}; this just keeps the option from growing). Runs with the daily prune.
+	 *
+	 * @return void
+	 */
+	public static function prune_reverified() {
+		$map = get_option( self::REVERIFY_OPTION, array() );
+		if ( ! is_array( $map ) || empty( $map ) ) {
+			return;
+		}
+		$fresh = self::reverified_map();
+		if ( count( $fresh ) !== count( $map ) ) {
+			update_option( self::REVERIFY_OPTION, $fresh, false );
+		}
+	}
+
+	/**
 	 * File an "Ignore" for a client: record its identity key with the volume the owner
 	 * saw, so {@see apply_dismissals()} can later tell "unchanged" from "changed". Bounded
 	 * to the most-recently dismissed DISMISS_MAX entries.
@@ -749,6 +927,7 @@ final class Repository {
 		$cutoff = gmdate( 'Y-m-d H:i:s', time() - self::retention_days() * DAY_IN_SECONDS );
 		$wpdb->query( $wpdb->prepare( "DELETE FROM $table WHERE hit_at < %s", $cutoff ) ); // phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is our own prefix-derived table name; the value is bound via prepare().
 		self::prune_dismissed();
+		self::prune_reverified();
 	}
 
 	/**
@@ -784,6 +963,7 @@ final class Repository {
 		$table = Table::name();
 		$wpdb->query( "TRUNCATE TABLE $table" ); // phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- admin-gated truncation of our own prefix-derived table.
 		delete_option( self::DISMISS_OPTION );
+		delete_option( self::REVERIFY_OPTION ); // Re-checks judge the same history — clear them with it.
 		FlaggedIps::clear(); // The captured IPs are judged against this history — clear them with it.
 	}
 }

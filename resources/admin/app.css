@@ -25,7 +25,7 @@
 /* A narrower-breakpoint core rule drops the admin footer's side padding to 20px, which
    pulls its text left of our content. Hold it at 40px so the footer lines up with the
    full-bleed app. */
-#wpfooter { padding-left: 40px; padding-right: 40px; color: #898a8b; }
+#wpfooter { padding-left: 40px; padding-right: 40px; color: #a7a7a7; }
 
 /* Design tokens — defined globally rather than only on #agentimus-app. Custom
    properties are inert (they paint nothing until a property references them),
@@ -105,7 +105,12 @@
    sticky block so a nav row that wraps on a narrow screen can never desync from the title
    strip below it. Flush below the WP admin bar; z-index keeps it over the scrolling content
    while staying under the modals/toasts (which teleport to <body> at 100000+). */
-.ar__sticky { position: sticky; top: var(--ar-adminbar); z-index: 40; }
+.ar__sticky { position: sticky; top: var(--ar-adminbar); z-index: 40; transition: box-shadow 0.24s ease; }
+/* Once the page is scrolled, the pinned header lifts above the content with a soft
+   shadow (the pagehead's hairline stays as the crisp edge) so the two never merge.
+   The .is-stuck class is toggled from App.vue on scroll. */
+.ar__sticky.is-stuck { box-shadow: 0 8px 18px -12px rgba(38, 32, 24, 0.32), 0 2px 5px -3px rgba(38, 32, 24, 0.12); }
+@media (prefers-reduced-motion: reduce) { .ar__sticky { transition: none; } }
 
 .ar__bar {
   display: flex;
@@ -335,7 +340,7 @@
 /* The three-rung strip under the gauge: name + tally, with a state dot. Each row
    is a quiet link that jumps to that rung's group in the Readiness tab — no
    underline, just a subtle brighten on hover (it stays a stat panel, not a menu). */
-.ar-rungs { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 8px; }
+.ar-rungs { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 6px; }
 .ar-rung {
   font-family: var(--ar-mono); font-size: 12px; color: rgba(243, 240, 231, 0.4);
 }
@@ -347,6 +352,9 @@
 }
 .ar-rung__btn:hover { filter: brightness(1.18); }
 .ar-rung__btn:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; border-radius: 4px; }
+/* The Optimized rung has no tab to jump to (it's per-post), so it's a plain stat row. */
+.ar-rung__btn--static { cursor: default; }
+.ar-rung__btn--static:hover { filter: none; }
 .ar-rung__tick {
   position: relative; flex: 0 0 auto; width: 13px; height: 13px;
   border-radius: 50%; border: 1.5px solid currentColor;
@@ -366,6 +374,9 @@
   display: block; width: 100%; text-align: center;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+/* A per-post content gap has no in-app page to jump to, so the next-step reads as a
+   plain informational line (no arrow, no link) rather than a click that goes nowhere. */
+.ar-rail-next--info { margin: 11px 0 0; font-family: var(--ar-mono); font-size: 12px; color: rgba(243, 240, 231, 0.5); }
 
 /* Dark variant of the Readiness rail card. Double class so it outranks the base
    .ar-rail-card background regardless of source order. */
@@ -417,6 +428,8 @@
 .ar-toast.is-error .ar-toast__title { color: #a3271a; }
 .ar-toast.is-warning .ar-toast__bar { background: #d99a1c; }
 .ar-toast.is-warning .ar-toast__title { color: #936713; }
+.ar-toast.is-info .ar-toast__bar { background: #3a6ea5; }
+.ar-toast.is-info .ar-toast__title { color: #2c5680; }
 
 /* Slide in from the right (right-to-left), out to the right. The leaving toast is
    taken out of flow so the survivors slide up smoothly via the move transition. */
@@ -444,10 +457,10 @@
 /* ---- Right rail --------------------------------------------------------- */
 /* Rail sticks BELOW the now-sticky header (admin bar + the two 72px strips). It's only
    sticky above 900px (it goes static below), where the header is always exactly 144px. */
-/* The rail sticks below the sticky header. Cap it to the space that leaves in the
-   viewport and let it scroll internally, so a short screen can never clip the top or
-   bottom of it (the whole rail stays reachable while the header stays pinned). */
-.ar__rail { position: sticky; top: calc(var(--ar-adminbar) + 2 * var(--ar-bar-h)); max-height: calc(100vh - var(--ar-adminbar) - 2 * var(--ar-bar-h) - 24px); overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 14px; align-content: start; }
+/* The rail sticks below the sticky header and flows with the page (no internal scroll
+   or scrollbar) — the main column is always taller, so the whole rail stays reachable
+   as you scroll. */
+.ar__rail { position: sticky; top: calc(var(--ar-adminbar) + 2 * var(--ar-bar-h)); display: grid; gap: 11px; align-content: start; padding-bottom: 6px; }
 .ar-rail-card {
   background: var(--ar-surface);
   border: 1px solid var(--ar-line);
@@ -470,6 +483,24 @@
    readiness card), so the next-step line reads as an affordance, not a hyperlink. */
 .ar-rail-link:hover { color: var(--ar-ink-soft); }
 .ar-rail-allgood { margin: 9px 0 0; font-size: 12px; color: var(--ar-good); }
+/* Registration status — its own compact one-line card, separate from the black card.
+   Inherits .ar-rail-card (bg/border/radius) with tighter padding for a single row; the
+   → is always visible. Green ✓ when valid, amber throughout when a registration breaks. */
+.ar-rail-regcard {
+  display: flex; align-items: center; gap: 9px; width: 100%;
+  padding: 13px 18px; appearance: none; text-align: left; cursor: pointer;
+  font-family: var(--ar-mono); font-size: 12.5px; color: var(--ar-ink-soft);
+  transition: border-color 0.15s ease;
+}
+.ar-rail-regcard__icon { flex: 0 0 auto; }
+.ar-rail-regcard__text { flex: 1; min-width: 0; }
+.ar-rail-regcard__go { flex: 0 0 auto; color: var(--ar-ink-faint); }
+.ar-rail-regcard.is-ok .ar-rail-regcard__icon { color: var(--ar-good); }
+.ar-rail-regcard.is-alert { color: var(--ar-warn); }
+.ar-rail-regcard.is-alert .ar-rail-regcard__icon,
+.ar-rail-regcard.is-alert .ar-rail-regcard__go { color: var(--ar-warn); }
+.ar-rail-regcard:hover { border-color: var(--ar-line-strong); }
+.ar-rail-regcard:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; }
 .ar-rail-links { margin: 0; padding: 0; list-style: none; display: grid; gap: 9px; }
 .ar-rail-links a {
   display: inline-flex; align-items: center; gap: 7px;
@@ -500,9 +531,16 @@
    background (no card, no divider), dimmed, with a muted (not loud red) heart
    so it sits calmly in the restrained palette. */
 .ar-rail-foot {
-  margin: 0 4px; text-align: center;
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  margin: 0 4px;
   font-size: 10px; line-height: 1.4; color: var(--ar-ink-faint);
 }
+/* Two short hairlines flanking the credit, each dissolving toward the outer edge. */
+.ar-rail-foot::before,
+.ar-rail-foot::after { content: ''; flex: 0 1 34px; height: 1px; }
+.ar-rail-foot::before { background: linear-gradient(to right, transparent, currentColor); }
+.ar-rail-foot::after { background: linear-gradient(to left, transparent, currentColor); }
+.ar-rail-foot__text { flex: 0 0 auto; white-space: nowrap; }
 .ar-rail-foot__heart { color: #d29991; }
 /* Quiet self-link: reads as plain dimmed text, reveals it's a link only on
    intent (darkens + underlines on hover/focus). */
@@ -797,6 +835,32 @@
 .ar-toggle__text { display: flex; flex-direction: column; gap: 1px; }
 .ar-toggle__text strong { font-size: 14px; font-weight: 600; }
 .ar-toggle__text small { color: var(--ar-ink-soft); font-size: 12px; }
+
+/* "Check an IP" tool (AI Access) — a quiet inset utility below the verification toggles. */
+.ar-ipcheck { margin: 4px 0 2px; padding: 14px 15px; border-radius: 9px; background: var(--ar-surface-2); border: 1px solid var(--ar-line); }
+.ar-ipcheck__head { font-size: 13px; font-weight: 600; color: var(--ar-ink); }
+.ar-ipcheck__intro { margin: 3px 0 10px; font-size: 12px; line-height: 1.5; color: var(--ar-ink-soft); }
+.ar-ipcheck__row { display: flex; gap: 8px; max-width: 460px; }
+.ar-ipcheck__input {
+  flex: 1 1 auto; min-width: 0; font-family: var(--ar-mono); font-size: 12.5px; color: var(--ar-ink);
+  padding: 7px 10px; border-radius: 7px; border: 1px solid var(--ar-line-strong); background: var(--ar-surface);
+}
+.ar-ipcheck__input:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 0; border-color: var(--ar-accent); }
+.ar-ipcheck__btn {
+  appearance: none; cursor: pointer; white-space: nowrap; font-family: var(--ar-sans); font-size: 12.5px; font-weight: 600;
+  color: #fff; background: var(--ar-accent); padding: 7px 15px; border-radius: 7px; border: 1px solid var(--ar-accent);
+  transition: opacity 0.12s ease;
+}
+.ar-ipcheck__btn:hover:not(:disabled) { opacity: 0.9; }
+.ar-ipcheck__btn:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; }
+.ar-ipcheck__btn:disabled { opacity: 0.5; cursor: default; }
+.ar-ipcheck__result { display: flex; flex-direction: column; gap: 2px; margin: 11px 0 0; font-size: 12.5px; line-height: 1.5; max-width: 560px; }
+.ar-ipcheck__result strong { font-weight: 700; }
+.ar-ipcheck__result span { color: var(--ar-ink-soft); }
+.ar-ipcheck__result.is-ok strong { color: var(--ar-good); }
+.ar-ipcheck__result.is-danger strong { color: var(--ar-bad); }
+.ar-ipcheck__result.is-muted strong { color: var(--ar-ink); }
+
 /* Exposure tab: WordPress debug posture — a subtle green line when fine, a prominent
    amber/red card when debug logging/display is left on in production. */
 .ar-dbgcard { margin: 2px 0 16px; }
@@ -1315,14 +1379,16 @@ select.ar-input {
 .ar-checkgroup.is-fail .ar-checkgroup__count { color: var(--ar-bad); }
 .ar-checkgroup .ar-checks { margin-top: 0; border-top: 0; }
 
-.ar-checks { margin: 14px 0 0; padding: 0; list-style: none; display: grid; gap: 0; border-top: 1px solid var(--ar-line); }
+/* minmax(0,1fr): let the single column shrink below its content's min-content, so a
+   nowrap child (e.g. an Optimize page link) truncates instead of overflowing the panel. */
+.ar-checks { margin: 14px 0 0; padding: 0; list-style: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; border-top: 1px solid var(--ar-line); }
 .ar-check {
   display: flex; align-items: flex-start; gap: 16px;
   padding: 15px 4px; border-bottom: 1px solid var(--ar-line);
   /* Clear the fixed WordPress admin bar when the rail's next-step link jumps here. */
   scroll-margin-top: 40px;
 }
-.ar-check__text { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.ar-check__text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .ar-check__text strong { font-size: 14px; font-weight: 600; }
 .ar-check__text small { color: var(--ar-ink-soft); font-size: 12.5px; }
 .ar-check__fix {
@@ -1683,7 +1749,7 @@ select.ar-input {
 /* Clickable at-a-glance summary row. Fixed 4-up (not auto-fit) so the four
    tiles always span the full width as one row; auto-fit would orphan the 4th
    tile on its own line at in-between widths. Collapses to a tidy 2×2 below. */
-.ar-dash-sum { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.ar-dash-sum { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
 .ar-dash-tile {
   appearance: none; cursor: pointer; text-align: left;
   display: flex; flex-direction: column; gap: 4px;
@@ -1786,6 +1852,12 @@ select.ar-input {
   transform: translateY(-100%); /* anchored ABOVE: the box's bottom sits at top:y */
 }
 .ar-act-uatip.is-below { transform: none; } /* anchored BELOW: the box's top sits at top:y */
+/* Info variant: plain prose (not a mono code value), e.g. the unverified-network hint.
+   Same dark bubble + caret, readable sans font, a touch narrower for a comfortable measure. */
+.ar-act-uatip--info {
+  max-width: 300px;
+  font-family: inherit; font-size: 12px; word-break: normal;
+}
 .ar-act-uatip__caret {
   position: absolute; left: 16px; top: 100%;
   width: 0; height: 0;
@@ -1808,6 +1880,33 @@ select.ar-input {
 /* The modal lists every hit individually (ungrouped), each with its exact time.
    Reuses the feed cell styles (agent/endpoint/UA) in its own 4-column grid; the
    modal body owns the scroll. */
+/* "Optimize your content" — the fourth section on the Readiness tab (the Optimized
+   rung's destination). Reuses .ar-checkgroup / .ar-check; each issue lists the pages
+   that trip it as edit links, matching the rung → tab-section model of the others. */
+.ar-optcheck__n { font-family: var(--ar-mono); font-size: 11px; font-weight: 400; color: var(--ar-warn); }
+.ar-optcheck__pages { display: flex; flex-direction: column; gap: 5px; margin: 8px 0 0; }
+.ar-optcheck__row { display: flex; align-items: center; gap: 12px; }
+.ar-optcheck__page { flex: 1 1 auto; min-width: 0; font-size: 13px; color: var(--ar-accent); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ar-optcheck__page:hover, .ar-optcheck__page:focus-visible { text-decoration: underline; }
+.ar-optcheck__page--muted { color: var(--ar-ink-soft); }
+.ar-optcheck__more { margin: 7px 0 0; font-family: var(--ar-mono); font-size: 11px; color: var(--ar-ink-faint); }
+/* Set-aside / restore actions — always visible, pinned to the right of the row. */
+.ar-optcheck__aside, .ar-optcheck__restore {
+  flex: 0 0 auto; margin-left: auto; appearance: none; background: none; cursor: pointer;
+  padding: 3px 9px; font-family: var(--ar-mono); font-size: 11px; white-space: nowrap;
+  border-radius: 6px; transition: color 0.15s ease, border-color 0.15s ease;
+}
+.ar-optcheck__aside { border: 1px solid var(--ar-line); color: var(--ar-ink-soft); }
+.ar-optcheck__aside:hover, .ar-optcheck__aside:focus-visible { border-color: var(--ar-ink-faint); color: var(--ar-ink); }
+.ar-optcheck__restore { border: 0; color: var(--ar-accent); padding: 3px 4px; }
+.ar-optcheck__restore:hover, .ar-optcheck__restore:focus-visible { text-decoration: underline; }
+.ar-optcheck__aside:disabled, .ar-optcheck__restore:disabled { opacity: 0.4; cursor: default; }
+.ar-optcheck__clear { margin: 4px 0 0; font-size: 13px; color: var(--ar-ink-soft); }
+/* Set-aside block: a quiet, dashed-off list under the issues so it reads as "parked". */
+.ar-setaside { margin: 16px 0 0; padding: 14px 0 0; border-top: 1px dashed var(--ar-line); }
+.ar-setaside__head { margin: 0 0 8px; font-family: var(--ar-mono); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ar-ink-faint); }
+.ar-setaside__note { text-transform: none; letter-spacing: 0; margin-left: 6px; }
+
 /* Day-report modal: a wider panel; header with prev/next + a day dropdown. */
 .ar-modal__panel--day { max-width: 640px; }
 .ar-day-head { display: flex; align-items: center; justify-content: space-between; gap: 10px 12px; margin-bottom: 8px; flex-wrap: wrap; }
@@ -1872,6 +1971,15 @@ select.ar-input {
 .ar-act-rank__track { height: 7px; background: var(--ar-surface-2); border-radius: 999px; overflow: hidden; }
 .ar-act-rank__bar { display: block; height: 100%; background: var(--ar-accent); border-radius: 999px; }
 .ar-act-rank__n { font-family: var(--ar-mono); font-size: 12px; color: var(--ar-ink-soft); text-align: right; min-width: 24px; }
+/* Trend variant (Top clients / By endpoint only): a calm growth/down delta sits in a
+   FIXED-width column between the label and the bar, so bars stay aligned row to row. Only
+   real movers get a colored arrow + %; everything else is a quiet "–". The plain
+   .ar-act-rank (referral lists) keeps its 3-column layout. */
+.ar-act-rank--trend li { grid-template-columns: minmax(0, 1fr) 62px 90px auto; }
+.ar-act-delta { font-family: var(--ar-mono); font-size: 11px; white-space: nowrap; text-align: right; }
+.ar-act-delta.is-up { color: var(--ar-good); }
+.ar-act-delta.is-down { color: var(--ar-bad); }
+.ar-act-delta.is-flat { color: var(--ar-ink-faint); }
 .ar-act-more { margin: 11px 0 0; font-size: 11px; color: var(--ar-ink-faint); }
 /* As a button: expand/collapse the day breakdown. Caret signals it unfolds (no underline). */
 button.ar-act-more { appearance: none; background: none; border: 0; padding: 0; cursor: pointer; font-family: inherit; display: inline-flex; align-items: center; gap: 4px; transition: color 0.15s ease; }
@@ -1930,13 +2038,17 @@ button.ar-act-more:hover { color: var(--ar-ink); }
 
 /* Recent feed */
 /* Capped, scrollable feed with a bottom fade cue (same pattern as the modal). */
-.ar-act-feedwrap { position: relative; margin: 14px 0 0; }
+/* Let the card and feed wrapper shrink below the table's min-width, so the scroll box (.ar-act-reqs)
+   actually scrolls horizontally instead of the whole card stretching off-screen. A grid item's
+   default min-width:auto refuses to shrink below its content — this overrides that down the chain. */
+.ar-act .ar-card { min-width: 0; }
+.ar-act-feedwrap { position: relative; margin: 14px 0 0; min-width: 0; }
 /* padding-right is a gutter for the scroll thumb: macOS overlay scrollbars sit
    on top of content, so without it the bar overlaps the right-aligned time/count
    column. scrollbar-gutter keeps the layout stable for classic scrollbars too. */
 /* The Requests card's scroll container owns the cap/scroll/border/gutter; the
    list inside (grouped feed OR per-day log) is just a grid. */
-.ar-act-reqs { margin: 0; border-top: 1px solid var(--ar-line); max-height: 340px; overflow-y: auto; scrollbar-gutter: stable; padding-right: 14px; }
+.ar-act-reqs { margin: 0; border-top: 1px solid var(--ar-line); max-height: 340px; overflow-y: auto; overflow-x: auto; scrollbar-gutter: stable; padding-right: 14px; }
 .ar-act-reqs__empty { padding: 12px 0; }
 .ar-act-feed { margin: 0; padding: 0; list-style: none; display: grid; gap: 0; }
 .ar-act-feedfade {
@@ -1973,6 +2085,33 @@ button.ar-act-more:hover { color: var(--ar-ink); }
      than the container at narrow widths. */
   flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
 }
+/* Endpoint + owning-network chips share ONE grid cell (this wrapper), so turning on Identify
+   never changes a row's column count — the UA / count / time columns stay aligned across every
+   row, with a network or without. The endpoint truncates under pressure; the short network chip
+   doesn't. */
+/* Endpoint + network on ONE line (never wrap — wrapping made the cell size to just the widest
+   chip and stack even with room to spare). Both shrink+truncate under real pressure; the UA fills
+   whatever's left. So every row keeps all its columns, and the pair only ellipses when genuinely tight. */
+.ar-act-feed__loc { display: flex; align-items: center; gap: 8px; min-width: 0; }
+/* "from <network>" attribution chip (opt-in Identify mode), beside the endpoint. */
+.ar-act-feed__net {
+  flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-family: var(--ar-mono); font-size: 11px; color: var(--ar-accent);
+  background: rgba(20, 107, 100, 0.08); padding: 2px 7px; border-radius: 3px;
+}
+.ar-act-feed__net-lbl { color: var(--ar-ink-faint); }
+/* An unverified network is the visitor IP's self-declared reverse-DNS (PTR) name — not
+   forward-confirmed, and possibly not even a reachable domain. Strip the accent (which
+   here reads as "verified") back to neutral metadata and mark it, so it never passes for
+   a trusted network or a site the visitor came from. Only forward-confirmed (verdict 1)
+   networks keep the teal chip. */
+.ar-act-feed__net.is-unverified {
+  color: var(--ar-ink-soft); background: var(--ar-surface-2); cursor: help;
+}
+.ar-act-feed__net-mark {
+  margin-left: 3px; font-size: 9px; font-weight: 600; vertical-align: super;
+  color: var(--ar-ink-faint);
+}
 /* UA takes the remaining space and truncates — the row never wraps. */
 .ar-act-feed__ua {
   flex: 1 1 auto; min-width: 0;
@@ -2005,6 +2144,27 @@ button.ar-act-more:hover { color: var(--ar-ink); }
   }
   .ar-act-feed__at { text-align: right; }
 }
+
+/* Recent-requests table. A real table with a header row: the "Network" column is named once in
+   the header instead of repeating "from" on every row, and the whole thing scrolls HORIZONTALLY
+   inside its box on narrow screens — the table's min-width forces a real scroll rather than
+   crushing columns to an ellipsis. The header sticks while the body scrolls vertically. */
+.ar-act-table { width: 100%; min-width: 620px; border-collapse: collapse; }
+.ar-act-table th, .ar-act-table td { padding: 7px 14px 7px 0; text-align: left; vertical-align: middle; white-space: nowrap; }
+.ar-act-table th:first-child, .ar-act-table td:first-child { padding-left: 2px; }
+.ar-act-table thead th {
+  position: sticky; top: 0; z-index: 1; background: var(--ar-surface);
+  font-family: var(--ar-sans); font-size: 10px; font-weight: 700; letter-spacing: 0.07em;
+  text-transform: uppercase; color: var(--ar-ink-faint);
+  padding-top: 2px; padding-bottom: 9px; border-bottom: 1px solid var(--ar-line-strong);
+}
+.ar-act-table tbody td { border-bottom: 1px solid var(--ar-line); }
+.ar-act-table tbody tr:last-child td { border-bottom: 0; }
+.ar-act-table__agent { font-size: 13px; font-weight: 600; color: var(--ar-ink); }
+.ar-act-table__at { font-family: var(--ar-mono); font-size: 11px; color: var(--ar-ink-faint); }
+.ar-act-table__dash { color: var(--ar-ink-faint); }
+/* User-Agent column takes the slack and truncates; the custom tooltip (hover) reveals it in full. */
+.ar-act-table td.ar-act-table__uacol { width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 /* ---- Suspicious activity (UA-only abuse signals) ----------------------- */
 .ar-susp-counts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; flex: 0 0 auto; }
@@ -2259,6 +2419,11 @@ button.ar-act-more:hover { color: var(--ar-ink); }
 .ar-rev-ua.is-copyable { cursor: pointer; }
 .ar-rev-ua.is-copyable:hover { color: var(--ar-ink); }
 .ar-rev-ua.is-empty { font-style: italic; color: var(--ar-ink-faint); }
+.ar-rev-network { font-family: var(--ar-mono); font-size: 11.5px; color: var(--ar-ink); word-break: break-all; }
+.ar-rev-network__note { font-family: var(--ar-sans); font-size: 11px; margin-left: 5px; }
+.ar-rev-network__note.is-ok { color: var(--ar-good); }
+.ar-rev-network__note.is-danger { color: var(--ar-bad); }
+.ar-rev-network__note.is-muted { color: var(--ar-ink-faint); }
 /* Captured flagged-client IPs — copyable mono chips. */
 .ar-rev-ips { display: flex; flex-wrap: wrap; gap: 6px; }
 .ar-rev-ip {
@@ -2268,6 +2433,30 @@ button.ar-act-more:hover { color: var(--ar-ink); }
 }
 .ar-rev-ip:hover { background: #f1e7d7; border-color: var(--ar-ink-faint); }
 .ar-rev-ip:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 1px; }
+/* Admin "Re-check" controls (Details) — a quiet inset block, not a primary action. */
+.ar-rev-recheck { display: flex; flex-direction: column; gap: 7px; padding: 9px 10px; border-radius: 7px; background: var(--ar-surface-2); border: 1px solid var(--ar-line); }
+.ar-rev-recheck__row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.ar-rev-recheck__btn {
+  appearance: none; display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
+  font-family: var(--ar-sans); font-size: 11.5px; font-weight: 600; color: var(--ar-accent);
+  padding: 4px 9px; border-radius: 6px; border: 1px solid var(--ar-line-strong); background: var(--ar-surface);
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.ar-rev-recheck__btn:hover:not(:disabled) { border-color: var(--ar-accent); background: #eef5f3; }
+.ar-rev-recheck__btn:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 1px; }
+.ar-rev-recheck__btn:disabled { opacity: 0.55; cursor: default; }
+.ar-rev-recheck__ago { font-size: 11px; color: var(--ar-ink-faint); }
+.ar-rev-recheck__ip { display: flex; gap: 6px; }
+.ar-rev-recheck__input {
+  flex: 1 1 auto; min-width: 0; font-family: var(--ar-mono); font-size: 11.5px; color: var(--ar-ink);
+  padding: 4px 8px; border-radius: 6px; border: 1px solid var(--ar-line-strong); background: var(--ar-surface);
+}
+.ar-rev-recheck__input:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 0; border-color: var(--ar-accent); }
+.ar-rev-recheck__hint { margin: 0; font-size: 10.5px; line-height: 1.45; color: var(--ar-ink-faint); }
+.ar-rev-recheck__result { margin: 0; font-size: 11.5px; font-weight: 600; line-height: 1.4; }
+.ar-rev-recheck__result.is-ok { color: var(--ar-good); }
+.ar-rev-recheck__result.is-danger { color: var(--ar-bad); }
+.ar-rev-recheck__result.is-muted { color: var(--ar-ink-soft); font-weight: 500; }
 .ar-rev-details__why { margin: 0; font-size: 12px; line-height: 1.55; color: var(--ar-ink-soft); }
 .ar-rev-details__research { display: flex; align-items: baseline; flex-wrap: wrap; gap: 10px; }
 .ar-rev-details__reslabel { font-size: 11px; color: var(--ar-ink-faint); }

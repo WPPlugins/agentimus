@@ -384,17 +384,36 @@ final class Admin {
 	 *
 	 * @return array
 	 */
+	/**
+	 * The AEO/GEO score, computed fail-open. It samples posts (HTML parsing) and reads
+	 * the visibility store — more moving parts than the rest of the boot payload — so a
+	 * throw here must degrade to "no score card" (null), never take down the whole admin
+	 * screen. The rail's card is guarded on this value, so null just hides it.
+	 *
+	 * @param array<int,array<string,mixed>> $readiness Precomputed readiness rows.
+	 * @return array|null
+	 */
+	private function aeo_score( $readiness ) {
+		try {
+			return ( new Score( $this->settings ) )->report( $readiness );
+		} catch ( \Throwable $e ) {
+			return null;
+		}
+	}
+
 	private function bootstrap_data() {
 		return array(
 			'restUrl'     => esc_url_raw( rest_url( Rest::NAMESPACE ) ),
 			'nonce'       => wp_create_nonce( 'wp_rest' ),
 			'settings'    => $this->settings->all(),
 			'defaults'    => $this->settings->defaults(), // Powers the reset-preview.
-			'readiness'   => ( new Readiness( $this->settings ) )->report(),
+			'readiness'   => $readiness = ( new Readiness( $this->settings ) )->report(),
+			'score'       => $this->aeo_score( $readiness ), // AEO/GEO score + action plan, from the same readiness run.
 			'discovery'   => Discovery\Hub::data( $this->settings, Discovery\Registry::instance() ),
 			'restNamespacesDetected' => Discovery\Adapters\RestApi::detected(),
 			'entityTypes'   => $this->settings->entity_types(),
 			'postTypes'     => $this->available_post_types(),
+			'categories'    => $this->category_options(),
 			'knownTrainers' => Settings::known_trainers(),
 			'knownScanners' => Settings::known_scanners(),
 			'knownAllowed'  => Settings::known_allowed(),
@@ -480,6 +499,26 @@ final class Admin {
 				'label'  => Content::label( $slug ),
 				'source' => Content::source( $slug ),
 			);
+		}
+		return $out;
+	}
+
+	/**
+	 * The site's categories (id + name), for the "evergreen categories" picker in
+	 * Settings. Bounded, most-used first, so a huge taxonomy can't bloat the payload.
+	 *
+	 * @return array<int,array{id:int,name:string}>
+	 */
+	private function category_options() {
+		$terms = get_categories(
+			array( 'hide_empty' => false, 'number' => 200, 'orderby' => 'count', 'order' => 'DESC' )
+		);
+		if ( is_wp_error( $terms ) || ! is_array( $terms ) ) {
+			return array();
+		}
+		$out = array();
+		foreach ( $terms as $t ) {
+			$out[] = array( 'id' => (int) $t->term_id, 'name' => $t->name );
 		}
 		return $out;
 	}

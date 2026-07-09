@@ -37,23 +37,33 @@ final class Schema {
 	}
 
 	/**
+	 * Whether a schema/SEO plugin that manages structured data + descriptions is active.
+	 * The raw detection, with NO Agentimus filter applied — so other features (e.g. the
+	 * {@see Description} meta-tag fallback) can reuse the exact same "is an SEO plugin
+	 * present?" signal and layer their own defer filter on top.
+	 *
+	 * @return bool
+	 */
+	public static function seo_plugin_present() {
+		return defined( 'WPSEO_VERSION' )                    // Yoast.
+			|| class_exists( 'RankMath' )                    // Rank Math.
+			|| defined( 'SEOPRESS_VERSION' )                 // SEOPress.
+			|| class_exists( '\\The_SEO_Framework\\Load' )   // The SEO Framework.
+			|| defined( 'AIOSEO_VERSION' );                  // All in One SEO.
+	}
+
+	/**
 	 * Whether another plugin is already emitting schema we'd duplicate.
 	 *
 	 * @return bool
 	 */
 	public function seo_plugin_active() {
-		$active = defined( 'WPSEO_VERSION' )                 // Yoast.
-			|| class_exists( 'RankMath' )                    // Rank Math.
-			|| defined( 'SEOPRESS_VERSION' )                 // SEOPress.
-			|| class_exists( '\\The_SEO_Framework\\Load' )   // The SEO Framework.
-			|| defined( 'AIOSEO_VERSION' );                  // All in One SEO.
-
 		/**
 		 * Filter whether Agentimus should stand down on schema.
 		 *
 		 * @param bool $active Whether to defer.
 		 */
-		return (bool) apply_filters( 'agentimus_defer_schema', $active );
+		return (bool) apply_filters( 'agentimus_defer_schema', self::seo_plugin_present() );
 	}
 
 	/**
@@ -82,8 +92,20 @@ final class Schema {
 		$json = ( '' !== $key ) ? Cache::get( $key ) : false;
 
 		if ( ! is_string( $json ) ) {
-			$doc  = $this->build_document( $post, $front );
-			$json = ( null === $doc ) ? '' : (string) wp_json_encode( $doc, JSON_UNESCAPED_UNICODE );
+			// This runs on wp_head for every human-facing page, and the document build calls
+			// do_blocks(), a DOMDocument parse (Faq::extract) and four third-party filters
+			// (agentimus_schema_for_post/_graph, agentimus_faq_pairs, agentimus_topic_links).
+			// A throwing block callback or filter must cost the page its JSON-LD, never 500
+			// it — the same contract Markdown::post() honours on the agent-facing side.
+			// Worse here: Description::buffer_start() holds the <head> in an output buffer
+			// around this call, so an uncaught Throwable would discard the whole head too.
+			try {
+				$doc  = $this->build_document( $post, $front );
+				$json = ( null === $doc ) ? '' : (string) wp_json_encode( $doc, JSON_UNESCAPED_UNICODE );
+			} catch ( \Throwable $e ) {
+				return; // Print nothing. Deliberately NOT cached — a transient filter error
+						// must not memoize an empty graph for the life of the cache entry.
+			}
 			if ( '' !== $key ) {
 				Cache::set( $key, $json, 12 * HOUR_IN_SECONDS );
 			}
@@ -295,7 +317,33 @@ final class Schema {
 				$node['jobTitle'] = $role;
 			}
 		}
+		// A photo (Person) / logo (Organization) — engines show it in the entity and
+		// knowledge cards they build. `logo` is the property Google reads on an org.
+		$image = $this->entity_image();
+		if ( '' !== $image ) {
+			$node[ 'Person' === $type ? 'image' : 'logo' ] = $image;
+		}
 		return $node;
+	}
+
+	/**
+	 * The site entity's image — a Person's photo or an Organization's logo. Defaults
+	 * to the WordPress Site Icon (512px), overridable via `agentimus_entity_image` so
+	 * a site can point at a dedicated logo file. Public so the Readiness "Entity image"
+	 * check grades exactly what the entity node emits (never drifts from it).
+	 *
+	 * @return string Image URL, or '' when none is available.
+	 */
+	public function entity_image() {
+		$url = function_exists( 'get_site_icon_url' ) ? (string) get_site_icon_url( 512 ) : '';
+		/**
+		 * Filter the site entity's image/logo URL.
+		 *
+		 * @param string   $url      Default — the Site Icon at 512px, or '' when unset.
+		 * @param Settings $settings Settings store.
+		 */
+		$url = (string) apply_filters( 'agentimus_entity_image', $url, $this->settings );
+		return '' !== $url ? esc_url_raw( $url ) : '';
 	}
 
 	/**
@@ -446,6 +494,14 @@ final class Schema {
 			if ( ! empty( $about ) ) {
 				$node['about'] = $about;
 			}
+		}
+
+		// A one-line AI description → schema.org `description`. The single source of truth
+		// ({@see Description::for_post()}) resolves the editor's value or the excerpt
+		// fallback; emitted only when non-empty, and self-gated on the feature toggle.
+		$desc = Description::for_post( $post );
+		if ( '' !== $desc ) {
+			$node['description'] = $this->clean( $desc );
 		}
 
 		return $node;

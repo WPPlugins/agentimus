@@ -4,7 +4,7 @@ Tags: ai-agents, ai-crawlers, agent-readiness, llms-txt, ai-seo
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 7.4
-Stable tag: 1.15.0
+Stable tag: 1.16.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -14,7 +14,7 @@ Help AI assistants like ChatGPT and Claude understand and cite your site correct
 
 Agentimus helps AI assistants like ChatGPT, Claude and Perplexity find your site, read it correctly, and cite it in your own words — and shows you which AI bots are actually visiting. **You don't need to understand AI or web standards to use it:** a setup wizard walks you through everything in about a minute on your first visit, then it runs on its own.
 
-Want more control? You also get a first-party log of every AI crawler that fetches your content, one-click blocking for the bots you don't want, and a one-screen readiness report that scores how AI-ready your site is — and tells you the next thing to improve.
+Want more control? You also get a first-party log of every AI crawler that fetches your content, one-click blocking for the bots you don't want, and a dashboard that scores how AI-ready your site is — one AEO/GEO score across five simple rungs, per-page tips on making your content easier for AI to quote, and always the next thing to improve.
 
 By default it makes no outbound requests, collects no analytics, and logs no IP addresses — everything runs on your own site. Two optional, off-by-default features change that only when you turn them on: **AI Visibility** queries an AI provider you choose (with your own key) to check whether AIs cite you; and **Store IP addresses for flagged clients** records IPs, but only for crawlers flagged as impersonators or spoofs so you can block them (see *External services*).
 
@@ -41,6 +41,7 @@ By default it makes no outbound requests, collects no analytics, and logs no IP 
 * **/llms.txt** & **/llms-full.txt** — an [llmstxt.org](https://llmstxt.org) index of your pages, topics and recent posts, plus a full-text edition an agent can ingest in a single request.
 * **JSON-LD** — WebSite + Person/Organization, plus BlogPosting and BreadcrumbList on posts. Automatically **defers to Yoast, Rank Math, SEOPress, AIOSEO and The SEO Framework** so you never ship duplicate schema.
 * **Topics for AI** — say what each post is about in plain words, right in the editor; those topics become the JSON-LD `keywords` and a line in the page's `.md`, so assistants understand each page's subject. Type your own, or let Agentimus fill them in from the post's own tags and categories. Nothing shows on the visible page.
+* **AI description** — write a one-line summary of each post, right in the editor; it becomes the JSON-LD `description`, the lead of the page's `.md`, and the page's `<meta name="description">` — replacing your theme's auto-generated one, while still standing aside for a dedicated SEO plugin. Leave it blank and Agentimus falls back to the excerpt, or a short summary of the page. A sub-switch keeps it out of your `<head>` if you'd rather it enrich only the AI data.
 * **XML sitemap** — an opt-in fallback sitemap (index + paginated sub-sitemaps), generated only when neither WordPress core nor an SEO plugin already provides one, and advertised in robots.txt and llms.txt.
 * **Change feed** — a JSON feed at `/agentimus-changes.json` lists your recently added, updated and removed pages, with a `?since=` filter, so an assistant re-checks only what changed instead of re-reading your whole site. On by default and advertised in your discovery document.
 
@@ -183,18 +184,19 @@ Yes. The discovery document implements the **WP_Discovery Protocol**, an openly-
 
 == Screenshots ==
 
-1. Dashboard — your readiness score plus a first-party log of which AI agents and crawlers fetched your endpoints (no IP logging).
-2. Settings — a tidy, tabbed control panel; the Discovery section gives you a toggle for each agent-readiness signal, plus experimental browser tools (WebMCP) that let an in-browser AI agent call your site search.
-3. Readiness report — a plain-English pass/warn checklist of what's enabled and what's still missing.
+1. Dashboard — your AEO/GEO score across five plain rungs (Findable, Readable, Trusted, Optimized, Cited) with the one next step worth taking, alongside a first-party log of which AI agents and crawlers fetched your endpoints (no IP logging) and whether each client's volume is trending up or down.
+2. Settings — a tidy, tabbed control panel; the Discovery section gives you a toggle for each agent-readiness signal, cards for Topics for AI and the per-page AI description, plus experimental browser tools (WebMCP) that let an in-browser AI agent call your site search.
+3. Readiness report — a plain-English pass/warn checklist of what's enabled and what's still missing, and beneath it the Optimize worklist: exactly which pages an answer engine would struggle to quote, and why. Set aside anything that isn't meant to be cited.
 4. Discovery Hub — every plugin's capabilities aggregated into one document, with per-item publish/suppress control.
 5. Crawler policy & scanner blocking — declare your content-usage signals, block AI-training crawlers by name, turn away spoofed or scanner traffic, and keep an always-allowed list of trusted agents — with one-click suggestions for well-known AI assistants and the search engines trusted automatically.
 6. Activity to review — a nav-bar alert surfaces new, high-volume or spoofed clients from any screen, with one-click Block or Allow (no IP logging by default; an optional setting can store IPs for flagged crawlers only).
 7. About — a plain-English account of every feature and what it publishes, a privacy & data section (no outbound calls, no IP/PII by default, signing key stays on your server), the open WP_Discovery Protocol it implements, and an FAQ.
 8. Exposure controls — opt-in, off-by-default switches that limit what anonymous crawlers can read about your site: username enumeration, author archives, the WordPress version, auto-generated head links, and XML-RPC.
 9. AI Visibility — an opt-in, bring-your-own-key scoreboard showing whether ChatGPT, Perplexity, Gemini and Claude mention and link each brand, product or person you track: seen-in-answers and linked-your-site rates, rank against each item's own rivals, and question-by-question results with the sources each engine cited. Off by default; you bring your own API key and nothing runs until you enable it.
-10. In the post editor — the "Topics for AI" panel: say in plain words what a page is about (chips), or let Agentimus fill them in from the post's tags and categories (the *auto* chips); those topics flow into the page's JSON-LD keywords and its .md edition. Nothing shows to visitors.
+10. In the post editor — the "Topics for AI" panel: say in plain words what a page is about, one chip at a time, or leave it blank and let Agentimus fill them in from the post's tags and categories (those arrive marked *auto*); either way the topics flow into the page's JSON-LD keywords and its .md edition. Nothing shows to visitors.
 11. In the post editor — the "Agentimus" box, AI Readability tab: a per-page pass/warn check of what makes the page hard for an assistant to read and cite — enough substance, an opening summary, section headings, heading order, prose vs links, and image alt text.
 12. In the post editor — the "Agentimus" box, JSON-LD tab: the exact structured data the page emits in its `<head>`, with a copy button and Google Rich Results / Schema.org validator links.
+13. In the post editor — the "AI description" panel: a one-line summary of the page for AI assistants. It feeds the page's structured data and its .md edition, and becomes the page's meta description unless a dedicated SEO plugin manages that. Leave it blank and Agentimus falls back to the excerpt.
 
 == External services ==
 
@@ -218,6 +220,19 @@ The example URLs in `examples/integrate-your-plugin.php` (on `example.com`) are 
 There is no minified-only code. The admin interface is built from Vue 3 source in `resources/` with Vite; the source and `vite.config.js` ship in this package and also live in the public repository at https://github.com/heera/agentimus . Run `npm install && npm run build` to regenerate `assets/admin/` from source.
 
 == Changelog ==
+
+= 1.16.0 =
+* New — **Your AI-readiness, as one score.** The dashboard now rolls everything up into a single AEO/GEO score (0–100) across five plain rungs — Findable, Readable, Trusted, Optimized and Cited — and always shows the one most useful next step. Each rung links straight to where you act on it.
+* New — **Optimize your content for citation.** A per-page check of how easy each article is for an AI to read and quote — enough substance, a concrete fact or source to quote, quotable passages, and freshness — with a worklist of exactly which pages to improve, plus the same tips in an "AI Readability" panel in the editor while you write. It grades articles only (commerce products and structural pages like your Posts and blog-index pages are left out), you can **set aside** any page that isn't meant to be cited (it stays published — it just leaves the score), and you can mark whole categories **evergreen** to exempt timeless content from the freshness check.
+* New — **AI description.** Write a one-line summary for each page — the sibling of Topics for AI — and Agentimus feeds it to your structured data (the JSON-LD `description`) and the plain-text (`.md`) version, and makes it your page's meta description, replacing your theme's weaker auto-generated one while still standing aside for a dedicated SEO plugin. Leave it blank and it falls back to the page's excerpt — or a short summary drawn from the page when you haven't written one; a sub-switch on the new "AI description" settings card keeps it out of your page `<head>` if you'd rather it enrich only the AI data.
+* New — **Track AI citations (optional, off by default).** The AI Visibility feature — asking ChatGPT, Perplexity, Gemini and Claude, with your own keys, whether they actually name your site — is now an explicit opt-in switch. Turn it on and it adds the **Cited** rung to your score; leave it off and the score is a clean four-rung ladder. A reading it gives you is dated and expires after 90 days, so an old check never quietly stands in for a current one.
+* New — **Agentimus serves your robots.txt.** A managed robots.txt on a guaranteed 200 that advertises your sitemap and states your crawler preferences, so AI files and rules are always discoverable.
+* New — **See which network every bot really comes from.** Every visit in the activity log is now traced back to the network that owns it — Google, Amazon, a hosting company — rather than left as a name a crawler chose for itself. A client that only *claims* to be a known engine is marked as self-declared, so you can tell a verified crawler from an unverified one at a glance.
+* New — **Re-check a crawler, and check any IP.** A flagged client can be re-checked on demand, and a "Check an IP" tool tells you who an address really belongs to. Useful when you want to confirm a verdict before you block anything.
+* New — **Suggest questions to check.** When AI Visibility is on, Agentimus can propose the questions worth asking the AIs about your site, so you don't have to invent them yourself.
+* Improved — the *Top clients* and *By endpoint* breakdowns now show whether each row is trending up or down, and the score's rung numbers read as percentages. Plus admin polish: the sticky header lifts with a shadow as you scroll, switching tabs returns you to the top, and several layout fixes stop wide rows from overflowing on smaller screens.
+* Fixed — **a misbehaving plugin or theme can no longer take a page down with it.** Agentimus runs other people's code when it builds a page's structured data and description; if any of that threw an error, the page failed to load. Now the page simply goes without that data. Its `robots.txt` route is protected the same way.
+* Fixed — the citability grade no longer counts structural or empty pages, no longer treats a purely decorative image as a missing alt text, and reports the **Cited** rung as *not measured* (rather than zero) when AI Visibility has no provider set up. The dashboard's score card also refreshes as soon as you save your settings.
 
 = 1.15.0 =
 * New — **Spot impostor crawlers.** The activity review queue now verifies a visitor that claims to be Googlebot, Bingbot, Applebot, DuckDuckBot or Yandex by its network address (reverse DNS), and flags a forgery as an **impersonator** — a scanner can't inherit a real crawler's trust just by copying its name. Each flagged client gets a plain "Check this bot" panel and one-click Block / Allow / Ignore. Optional **Store IP addresses for flagged clients** (off by default) records the address of an impersonator or spoof — only those, never ordinary visitors — for a short time, so you can see exactly which IP to block at your host or CDN. Nothing is ever sent off your server.
@@ -377,6 +392,9 @@ There is no minified-only code. The admin interface is built from Vue 3 source i
 * Admin Discovery Hub for inspecting what agents can see, with per-item publish/suppress control.
 
 == Upgrade Notice ==
+
+= 1.16.0 =
+Your AI-readiness as one AEO/GEO score, with per-page tips on making content easier for AI to quote, a per-page AI description, a managed robots.txt, and an opt-in "Cited" check. Also fixes a bug where another plugin or theme misbehaving could stop a page loading. All new features are opt-in; no breaking changes.
 
 = 1.15.0 =
 Spot impostor crawlers, scan your site for exposed files (backups, .env, debug.log), and count AI visits even behind a CDN — plus faster Markdown, a friendlier setup, and a sticky admin header. All new features are opt-in; no breaking changes.

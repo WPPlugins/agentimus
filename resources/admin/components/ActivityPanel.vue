@@ -19,6 +19,13 @@ export default {
   data() {
     return {
       feedMore: false,
+      // Hint for an unverified network chip — folds in the "it's the IP, not the browser"
+      // explanation, in plain language (no PTR/reverse-DNS jargon), so a self-declared name
+      // is never read as a site the visitor came from. Shared by both feed surfaces.
+      netTip:
+        'This name comes from the visitor’s IP address, not their browser. It’s what the '
+        + 'network that owns the IP calls itself — looked up from the IP, and not confirmed '
+        + 'by Agentimus, so it may not be a real website you can open.',
       // The per-day report modal. The page itself never reflows; clicking a bar
       // opens this focused overlay with the day's breakdown + full request log.
       dayModal: { open: false, loading: false, error: '', date: '', total: 0, rows: [], capped: false },
@@ -30,7 +37,10 @@ export default {
       // Styled hover tooltip for long inline values (a full User-Agent). position:fixed
       // so the scrolling request feed / day modal never clips it — replaces the native
       // title="…" bubble with the same dark look as the chart tooltip.
-      uaTip: { show: false, text: '', x: 0, y: 0, below: false },
+      uaTip: { show: false, text: '', x: 0, y: 0, caret: 16, below: false },
+      // Same styled bubble, for the unverified-network hint ({@see netTip}) — a custom
+      // tooltip rather than a native title="…", so it matches the UA/chart tooltips.
+      netHint: { show: false, x: 0, y: 0, caret: 16, below: false },
       // Which "AI visits by day" rows are expanded to show their source → page rows.
       refOpenDays: [],
     };
@@ -55,10 +65,10 @@ export default {
       return this.data.daily || [];
     },
     byAgent() {
-      return this.data.byAgent || [];
+      return this.decorateRank(this.data.byAgent);
     },
     byEndpoint() {
-      return this.data.byEndpoint || [];
+      return this.decorateRank(this.data.byEndpoint);
     },
     // Traffic AI sent you (humans arriving from ChatGPT/Perplexity/… — the mirror
     // of the bot log above).
@@ -90,10 +100,15 @@ export default {
       for (const r of this.recent) {
         const key = `${r.agent}|${r.endpoint}|${r.ua || ''}`;
         const g = groups.get(key);
-        if (g) g.count += 1;
-        else groups.set(key, { agent: r.agent, endpoint: r.endpoint, ua: r.ua, at: r.at, count: 1 });
+        if (g) { g.count += 1; if (!g.network && r.network) { g.network = r.network; g.verdict = r.verdict || 0; } }
+        else groups.set(key, { agent: r.agent, endpoint: r.endpoint, ua: r.ua, network: r.network || '', verdict: r.verdict || 0, at: r.at, count: 1 });
       }
       return Array.from(groups.values());
+    },
+    // Whether any recent row carries an owning network — the "Identify every bot" column only
+    // appears when there's data for it, so a default install shows a plain table.
+    hasNetwork() {
+      return this.recentGrouped.some((r) => r.network);
     },
     maxDaily() {
       return Math.max(1, ...this.daily.map((d) => d.hits));
@@ -264,13 +279,26 @@ export default {
       if (!text) return;
       const rect = ev.currentTarget.getBoundingClientRect();
       const below = rect.top < 96; // not enough room above → drop below.
+      const anchor = rect.left + 16; // viewport x the caret points at — the cell's top-left, so the box hangs left-aligned like before.
       this.uaTip = {
         show: true,
         text,
-        x: Math.min(Math.max(rect.left, 12), window.innerWidth - 372),
+        x: Math.max(rect.left, 12),
         y: below ? rect.bottom + 8 : rect.top - 8,
+        caret: 16,
         below,
       };
+      // Measure the rendered box so a right-edge cell doesn't overflow the viewport, and
+      // keep the caret over the cell even after the box is clamped inward (mirrors the
+      // chart tooltip's positionTip — a fixed caret would drift off on narrow screens).
+      this.$nextTick(() => {
+        const el = this.$refs.uaTipEl;
+        if (!el) return;
+        const w = el.offsetWidth;
+        const x = Math.max(12, Math.min(this.uaTip.x, window.innerWidth - w - 12));
+        this.uaTip.x = x;
+        this.uaTip.caret = Math.max(12, Math.min(anchor - x, w - 16));
+      });
     },
     hideUaTip() {
       this.uaTip.show = false;
@@ -279,6 +307,9 @@ export default {
     // shows an ellipsis, so this is the way to grab the full text. Clipboard API where
     // available, with the legacy textarea fallback for plain-HTTP (non-secure) sites.
     async copyUa(text) {
+      return this.copyVal(text, 'User-Agent');
+    },
+    async copyVal(text, label) {
       if (!text) return;
       let ok = false;
       try {
@@ -288,7 +319,7 @@ export default {
         }
       } catch (e) { /* fall through to the legacy path */ }
       if (!ok) ok = this.legacyCopy(text);
-      this.$emit('flash', ok ? 'success' : 'error', ok ? 'User-Agent copied.' : 'Could not copy — select the text and copy manually.');
+      this.$emit('flash', ok ? 'success' : 'error', ok ? `${label} copied.` : 'Could not copy — select the text and copy manually.');
     },
     legacyCopy(text) {
       try {
@@ -320,6 +351,58 @@ export default {
       const x = Math.max(half + pad, Math.min(center, w.width - half - pad));
       this.tip.x = x;
       this.tip.caret = Math.max(10, Math.min(center - (x - half), tw - 10));
+    },
+    // A shown network is only *confirmed* when its hit forward-confirmed (verdict 1 — a
+    // real, verifiable engine). Any other network is just the visitor IP's self-declared
+    // reverse-DNS (PTR) name: it may not even resolve forward, so flag it as unverified
+    // rather than let it read like a site the visitor came from.
+    netUnverified(r) {
+      return !!(r && r.network) && 1 !== r.verdict;
+    },
+    // Show/hide the styled hint bubble for an unverified network chip. Positioned off the
+    // hovered chip's rect (fixed viewport), same measure-and-clamp as showUaTip so the box
+    // never overflows and the caret keeps pointing at the chip. Content is the static netTip.
+    showNetHint(ev) {
+      const rect = ev.currentTarget.getBoundingClientRect();
+      const below = rect.top < 96; // not enough room above → drop below.
+      const anchor = rect.left + 16;
+      this.netHint = {
+        show: true,
+        x: Math.max(rect.left, 12),
+        y: below ? rect.bottom + 8 : rect.top - 8,
+        caret: 16,
+        below,
+      };
+      this.$nextTick(() => {
+        const el = this.$refs.netHintEl;
+        if (!el) return;
+        const w = el.offsetWidth;
+        const x = Math.max(12, Math.min(this.netHint.x, window.innerWidth - w - 12));
+        this.netHint.x = x;
+        this.netHint.caret = Math.max(12, Math.min(anchor - x, w - 16));
+      });
+    },
+    hideNetHint() {
+      this.netHint.show = false;
+    },
+    // Attach a growth/down delta to each breakdown row, once per data change, so the
+    // template stays declarative (Top clients / By endpoint).
+    decorateRank(list) {
+      return (list || []).map((r) => ({ ...r, delta: this.trendView(r) }));
+    },
+    // A calm trend indicator: a colored arrow + % ONLY where there's enough signal to make
+    // the claim honestly. Anything else — too few hits, no earlier baseline to compare
+    // against, or movement within the dead-band — reads as a quiet "–" (no trend claimed),
+    // so half-vs-half jitter on sparse/spiky bot traffic isn't dressed up as a swing.
+    trendView(r) {
+      const MIN_HITS = 20; // below this, too little volume to call a trend.
+      const BAND = 10;     // |change| within this reads as steady, not movement.
+      const t = r ? r.trend : null;
+      const hits = (r && r.hits) || 0;
+      if (hits < MIN_HITS || t === null || t === undefined || Math.abs(t) <= BAND) {
+        return { dir: 'flat', label: '–' };
+      }
+      return t > 0 ? { dir: 'up', label: `▲ ${t}%` } : { dir: 'down', label: `▼ ${Math.abs(t)}%` };
     },
     // ---- Formatting ------------------------------------------------------------
     listMax(list) {
@@ -401,12 +484,10 @@ export default {
 <template>
   <div class="ar-act">
     <!-- At-a-glance summary (clickable → jumps to the relevant tab) -->
+    <!-- Readiness isn't a tile here — it's the rail's AEO/GEO card, which owns the score
+         and rungs. Repeating "19/19 · 100%" beside a "91" gauge just shows two readiness
+         numbers. These three describe the agent SURFACE instead. -->
     <div v-if="summary" class="ar-dash-sum">
-      <button type="button" class="ar-dash-tile" @click="$emit('navigate', { tab: 'readiness' })">
-        <span class="ar-dash-tile__k">Readiness</span>
-        <strong class="ar-dash-tile__v" :data-tone="summary.tone">{{ summary.readiness.pass }}/{{ summary.readiness.total }}</strong>
-        <span class="ar-dash-tile__sub">{{ summary.readiness.pct }}% pass</span>
-      </button>
       <button type="button" class="ar-dash-tile" @click="$emit('navigate', { tab: 'discovery', anchor: 'ar-wd-providers' })">
         <span class="ar-dash-tile__k">Providers</span>
         <strong class="ar-dash-tile__v">{{ summary.providers }}</strong>
@@ -529,9 +610,10 @@ export default {
       <div class="ar-wd-cols">
         <section class="ar-card">
           <h2 class="ar-card__title">Top clients <span class="ar-card__tag">Last {{ data.window || 30 }} days</span></h2>
-          <ul v-if="byAgent.length" class="ar-act-rank">
+          <ul v-if="byAgent.length" class="ar-act-rank ar-act-rank--trend">
             <li v-for="a in byAgent" :key="a.label">
               <span class="ar-act-rank__label">{{ a.label }}</span>
+              <span class="ar-act-delta" :class="'is-' + a.delta.dir">{{ a.delta.label }}</span>
               <span class="ar-act-rank__track"><span class="ar-act-rank__bar" :style="{ width: pct(a.hits, maxAgent) }"></span></span>
               <span class="ar-act-rank__n">{{ a.hits }}</span>
             </li>
@@ -541,9 +623,10 @@ export default {
 
         <section class="ar-card">
           <h2 class="ar-card__title">By endpoint <span class="ar-card__tag">Last {{ data.window || 30 }} days</span></h2>
-          <ul v-if="byEndpoint.length" class="ar-act-rank">
+          <ul v-if="byEndpoint.length" class="ar-act-rank ar-act-rank--trend">
             <li v-for="e in byEndpoint" :key="e.label">
               <span class="ar-act-rank__label"><code>{{ e.label }}</code></span>
+              <span class="ar-act-delta" :class="'is-' + e.delta.dir">{{ e.delta.label }}</span>
               <span class="ar-act-rank__track"><span class="ar-act-rank__bar" :style="{ width: pct(e.hits, maxEndpoint) }"></span></span>
               <span class="ar-act-rank__n">{{ e.hits }}</span>
             </li>
@@ -651,16 +734,40 @@ export default {
         </p>
         <div v-if="recentGrouped.length" class="ar-act-feedwrap">
           <div ref="feedScroll" class="ar-act-reqs" @scroll="onFeedScroll">
-            <ul class="ar-act-feed">
-              <li v-for="(r, i) in recentGrouped" :key="i">
-                <span class="ar-act-feed__agent">{{ r.agent }}</span>
-                <code class="ar-act-feed__ep">{{ r.endpoint }}</code>
-                <code v-if="r.ua" class="ar-act-feed__ua is-copyable" :aria-label="r.ua" @mouseenter="showUaTip($event, r.ua)" @mouseleave="hideUaTip" @click.stop="copyUa(r.ua)">{{ r.ua }}</code>
-                <span v-else class="ar-act-feed__ua is-empty">no User-Agent</span>
-                <span class="ar-act-feed__count" :title="r.count > 1 ? `${r.count} hits` : null">{{ r.count > 1 ? '×' + r.count : '' }}</span>
-                <span class="ar-act-feed__at">{{ ago(r.at) }}</span>
-              </li>
-            </ul>
+            <table class="ar-act-table">
+              <thead>
+                <tr>
+                  <th scope="col">Agent</th>
+                  <th scope="col">Endpoint</th>
+                  <th v-if="hasNetwork" scope="col">Network</th>
+                  <th scope="col">User-Agent</th>
+                  <th scope="col">Hits</th>
+                  <th scope="col">Seen</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(r, i) in recentGrouped" :key="i">
+                  <td class="ar-act-table__agent">{{ r.agent }}</td>
+                  <td><code class="ar-act-feed__ep">{{ r.endpoint }}</code></td>
+                  <td v-if="hasNetwork">
+                    <span
+                      v-if="r.network"
+                      class="ar-act-feed__net"
+                      :class="{ 'is-unverified': netUnverified(r) }"
+                      @mouseenter="netUnverified(r) && showNetHint($event)"
+                      @mouseleave="hideNetHint"
+                    >{{ r.network }}<span v-if="netUnverified(r)" class="ar-act-feed__net-mark" aria-label="unverified">?</span></span>
+                    <span v-else class="ar-act-table__dash" aria-label="not identified">—</span>
+                  </td>
+                  <td class="ar-act-table__uacol">
+                    <code v-if="r.ua" class="ar-act-feed__ua is-copyable" :aria-label="r.ua" @mouseenter="showUaTip($event, r.ua)" @mouseleave="hideUaTip" @click.stop="copyUa(r.ua)">{{ r.ua }}</code>
+                    <span v-else class="ar-act-feed__ua is-empty">no User-Agent</span>
+                  </td>
+                  <td><span class="ar-act-feed__count" :title="r.count > 1 ? `${r.count} hits` : null">{{ r.count > 1 ? '×' + r.count : '' }}</span></td>
+                  <td class="ar-act-table__at">{{ ago(r.at) }}</td>
+                </tr>
+              </tbody>
+            </table>
           </div>
           <div class="ar-act-feedfade" :class="{ 'is-visible': feedMore }">
             <button
@@ -768,7 +875,16 @@ export default {
                   <ul v-else-if="dayModal.rows.length" class="ar-act-log">
                     <li v-for="(r, i) in dayModal.rows" :key="i">
                       <span class="ar-act-feed__agent">{{ r.agent }}</span>
-                      <code class="ar-act-feed__ep">{{ r.endpoint }}</code>
+                      <span class="ar-act-feed__loc">
+                        <code class="ar-act-feed__ep">{{ r.endpoint }}</code>
+                        <span
+                          v-if="r.network"
+                          class="ar-act-feed__net"
+                          :class="{ 'is-unverified': netUnverified(r) }"
+                          @mouseenter="netUnverified(r) && showNetHint($event)"
+                          @mouseleave="hideNetHint"
+                        ><span class="ar-act-feed__net-lbl">from</span> {{ r.network }}<span v-if="netUnverified(r)" class="ar-act-feed__net-mark" aria-label="unverified">?</span></span>
+                      </span>
                       <code v-if="r.ua" class="ar-act-feed__ua is-copyable" :aria-label="r.ua" @mouseenter="showUaTip($event, r.ua)" @mouseleave="hideUaTip" @click.stop="copyUa(r.ua)">{{ r.ua }}</code>
                       <span v-else class="ar-act-feed__ua is-empty">no User-Agent</span>
                       <span class="ar-act-log__at" :title="exactStamp(r.at)">{{ exactTime(r.at) }}</span>
@@ -801,12 +917,29 @@ export default {
       <transition name="ar-tip">
         <div
           v-if="uaTip.show"
+          ref="uaTipEl"
           class="ar-act-uatip"
           :class="{ 'is-below': uaTip.below }"
           :style="{ left: uaTip.x + 'px', top: uaTip.y + 'px' }"
           role="tooltip"
           aria-hidden="true"
-        ><span class="ar-act-uatip__ua">{{ uaTip.text }}</span><span class="ar-act-uatip__hint">Click to copy</span><span class="ar-act-uatip__caret"></span></div>
+        ><span class="ar-act-uatip__ua">{{ uaTip.text }}</span><span class="ar-act-uatip__hint">Click to copy</span><span class="ar-act-uatip__caret" :style="{ left: uaTip.caret + 'px' }"></span></div>
+      </transition>
+    </Teleport>
+
+    <!-- Same styled bubble as the UA tooltip, for the plain-language unverified-network
+         hint. The --info modifier drops the mono font for readable prose. -->
+    <Teleport to="body">
+      <transition name="ar-tip">
+        <div
+          v-if="netHint.show"
+          ref="netHintEl"
+          class="ar-act-uatip ar-act-uatip--info"
+          :class="{ 'is-below': netHint.below }"
+          :style="{ left: netHint.x + 'px', top: netHint.y + 'px' }"
+          role="tooltip"
+          aria-hidden="true"
+        >{{ netTip }}<span class="ar-act-uatip__caret" :style="{ left: netHint.caret + 'px' }"></span></div>
       </transition>
     </Teleport>
   </div>

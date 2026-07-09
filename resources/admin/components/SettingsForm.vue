@@ -1,14 +1,17 @@
 <script>
 import TagInput from './TagInput.vue';
+import IpChecker from './IpChecker.vue';
 
 export default {
   name: 'SettingsForm',
-  components: { TagInput },
+  components: { TagInput, IpChecker },
   props: {
     settings: { type: Object, required: true },
     busy: { type: Boolean, default: false },
+    api: { type: Object, default: null },
     entityTypes: { type: Array, default: () => ['Person', 'Organization', 'LocalBusiness', 'Store'] },
     postTypes: { type: Array, default: () => [] },
+    categories: { type: Array, default: () => [] }, // {id, name} for the evergreen picker.
     knownTrainers: { type: Array, default: () => [] },
     knownScanners: { type: Array, default: () => [] },
     knownAllowed: { type: Array, default: () => [] },
@@ -36,6 +39,7 @@ export default {
       // Identity leads — the highest-signal section, and where a new owner starts.
       group: 'identity',
       typeQuery: '',
+      catQuery: '',
       nsQuery: '',
       showReset: false,
       scrollMore: false,
@@ -84,6 +88,14 @@ export default {
       const sel = Array.isArray(this.settings.post_types) ? this.settings.post_types : [];
       const slugs = this.postTypes.map((p) => p.slug);
       return sel.filter((s) => slugs.includes(s)).length;
+    },
+    filteredCategories() {
+      const q = this.catQuery.trim().toLowerCase();
+      if (!q) return this.categories;
+      return this.categories.filter((c) => c.name.toLowerCase().includes(q));
+    },
+    evergreenCount() {
+      return Array.isArray(this.settings.evergreen_categories) ? this.settings.evergreen_categories.length : 0;
     },
     blockedCount() {
       return Array.isArray(this.settings.blocked_trainers) ? this.settings.blocked_trainers.length : 0;
@@ -148,6 +160,7 @@ export default {
         { key: 'enable_robots', label: 'Crawler rules', hint: 'States your preferences to crawlers and blocks known AI-training bots by name. (file: robots.txt)' },
         { key: 'enable_schema', label: 'Rich data for search', hint: 'Adds structured data search engines and assistants understand (JSON-LD). Leave off if your SEO plugin already does this.' },
         { key: 'enable_page_checks', label: 'AI readability tips', hint: 'Adds an “AI Readability” panel in the post editor with per-page tips (headings, summary, thin content, image alt). Editor-only — nothing is shown to visitors.' },
+        { key: 'enable_visibility', label: 'Track AI citations', hint: 'Shows the AI Visibility tab and adds the “Cited” rung to your score — measures whether AI engines actually name your site in their answers. Off by default: it needs your own AI provider key and spends your credit to run checks.' },
         { key: 'enable_sitemap', label: 'Sitemap (backup)', hint: 'Adds a sitemap only when WordPress core and your SEO plugin don’t already provide one — never duplicates.' },
         { key: 'enable_changes', label: 'Change feed', hint: 'A JSON feed of recently added or updated pages so assistants can re-check just what changed, instead of re-reading your whole site. (file: agentimus-changes.json)' },
         { key: 'enable_signing', label: 'Verified responses', hint: 'Digitally signs your AI files so assistants can confirm they really came from your site and weren’t tampered with on the way. On by default; no setup needed.' },
@@ -514,6 +527,19 @@ export default {
     selectAllTypes() {
       this.settings.post_types = this.postTypes.map((p) => p.slug);
     },
+    isEvergreen(id) {
+      return Array.isArray(this.settings.evergreen_categories) && this.settings.evergreen_categories.includes(id);
+    },
+    toggleEvergreen(id) {
+      if (!Array.isArray(this.settings.evergreen_categories)) this.settings.evergreen_categories = [];
+      const list = this.settings.evergreen_categories;
+      const i = list.indexOf(id);
+      if (i === -1) list.push(id);
+      else list.splice(i, 1);
+    },
+    clearEvergreen() {
+      this.settings.evergreen_categories = [];
+    },
     isNsOn(ns) {
       return Array.isArray(this.settings.rest_namespaces) && this.settings.rest_namespaces.includes(ns);
     },
@@ -672,6 +698,37 @@ export default {
         </div>
       </section>
 
+      <!-- AI description — master toggle + whether it owns the meta tag -- -->
+      <section id="ar-sec-ai-description" class="ar-card">
+        <h2 class="ar-card__title">AI description</h2>
+        <p class="ar-card__lead">
+          Adds a one-line summary to your content’s AI data — the structured data (JSON-LD
+          <code>description</code>) and the plain-text (<code>.md</code>) version — so assistants
+          summarise and cite it correctly. You write it in the editor; blank pages fall back to the
+          excerpt. Stands aside for a dedicated SEO plugin, like the rest of Agentimus.
+        </p>
+
+        <label id="ar-feat-enable_ai_description" class="ar-toggle">
+          <input v-model="settings.enable_ai_description" type="checkbox" />
+          <span class="ar-toggle__track" aria-hidden="true"></span>
+          <span class="ar-toggle__text">
+            <strong>Add a description to your content’s AI data</strong>
+            <small>Shows an “AI description” box in the editor.</small>
+          </span>
+        </label>
+
+        <div v-show="settings.enable_ai_description" class="ar-webmcp-tools">
+          <label id="ar-feat-ai_description_meta_tag" class="ar-toggle">
+            <input v-model="settings.ai_description_meta_tag" type="checkbox" />
+            <span class="ar-toggle__track" aria-hidden="true"></span>
+            <span class="ar-toggle__text">
+              <strong>Set the page meta description too</strong>
+              <small>Uses your description as the page’s meta description tag — replacing your theme’s — unless a dedicated SEO plugin manages it. Turn off to enrich only the AI data and leave your <code>&lt;head&gt;</code> alone.</small>
+            </span>
+          </label>
+        </div>
+      </section>
+
       <!-- Browser tools (WebMCP) — master toggle + per-tool expose/hide - -->
       <section id="ar-sec-webmcp" class="ar-card">
         <h2 class="ar-card__title">Browser tools <span class="ar-card__tag">experimental</span></h2>
@@ -755,6 +812,49 @@ export default {
           <strong>Curates what's advertised — not an access control.</strong>
           Unticking a type removes it from llms.txt, schema and discovery, but your
           WordPress REST API stays public: <code>/wp-json/wp/v2</code> remains reachable regardless.
+        </p>
+      </section>
+
+      <!-- Evergreen content --------------------------------------------- -->
+      <section v-if="categories.length" class="ar-card">
+        <h2 class="ar-card__title">Evergreen content</h2>
+        <p class="ar-card__lead">
+          Mark categories whose posts are timeless — references, tutorials, definitions, legal pages.
+          Posts in them are left out of the “freshness” check, so they’re never flagged as stale just for being old.
+        </p>
+        <div class="ar-types-bar">
+          <input
+            v-if="categories.length > 8"
+            v-model="catQuery"
+            type="search"
+            class="ar-input ar-types-search"
+            placeholder="Filter categories…"
+          />
+          <div class="ar-types-meta">
+            <span class="ar-types-count">{{ evergreenCount }} evergreen</span>
+            <button v-if="evergreenCount" type="button" class="ar-linkbtn" @click="clearEvergreen">Clear</button>
+          </div>
+        </div>
+
+        <div class="ar-types-scroll">
+          <div class="ar-types-grid">
+            <label
+              v-for="c in filteredCategories"
+              :key="c.id"
+              class="ar-type"
+              :class="{ 'is-on': isEvergreen(c.id) }"
+            >
+              <input type="checkbox" :checked="isEvergreen(c.id)" @change="toggleEvergreen(c.id)" />
+              <span class="ar-type__check" aria-hidden="true"></span>
+              <span class="ar-type__body">
+                <span class="ar-type__label">{{ c.name }}</span>
+              </span>
+            </label>
+            <p v-if="!filteredCategories.length" class="ar-types-empty">No categories match “{{ catQuery }}”.</p>
+          </div>
+        </div>
+        <p class="ar-card__note">
+          Only affects the freshness check — nothing else changes. Leave empty to age-check every post.
         </p>
       </section>
 
@@ -1211,6 +1311,28 @@ export default {
             </small>
           </span>
         </label>
+
+        <label class="ar-toggle ar-toggle--standalone">
+          <input v-model="settings.identify_bots" type="checkbox" />
+          <span class="ar-toggle__track" aria-hidden="true"></span>
+          <span class="ar-toggle__text">
+            <strong>Identify every bot by reverse DNS</strong>
+            <small>
+              Verification only covers the five search engines that publish reverse DNS. Turn this on to
+              reverse-resolve <strong>every</strong> recorded bot and show the <strong>network it belongs to</strong>
+              — <code>amazonaws.com</code>, <code>openai.com</code>, <code>googlebot.com</code> — so you can see
+              <em>what</em> is really accessing your site, not just its self-declared name. Agentimus stores the
+              <strong>network, not the IP</strong> (it's org-level, not personal), and verifiable engines get their
+              verified/impostor verdict from the same lookup. Makes a small outbound DNS lookup per new address
+              (cached, and bounded by the same limits as verification). To confirm a single address and see its full
+              host, use <strong>Check an IP</strong> below.
+            </small>
+          </span>
+        </label>
+
+        <!-- Ad-hoc identity lookup: paste any IP, see which engine it really is. Self-contained
+             (its own REST call); rendered only when the API handle is available. -->
+        <IpChecker v-if="api" :api="api" />
 
         <div class="ar-field ar-field--allow">
           <label>Always allowed <span class="ar-field__tag">trusted</span></label>

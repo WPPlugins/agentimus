@@ -32,13 +32,21 @@ export default {
   },
   data() {
     const fromHash = (window.location.hash || '').replace(/^#/, '');
+    // AI Visibility is opt-in: a #visibility hash falls back to the dashboard when the
+    // feature is off (the tab isn't shown, so there'd be nowhere to navigate from).
+    const visOn = !!(this.boot.settings && this.boot.settings.enable_visibility);
+    let startTab = ['dashboard', 'visibility', 'settings', 'readiness', 'discovery', 'about'].includes(fromHash) ? fromHash : 'dashboard';
+    if ('visibility' === startTab && !visOn) startTab = 'dashboard';
     return {
       api: createApi(this.boot),
+      // Header lifts with a shadow once the page is scrolled; flush at the very top.
+      scrolled: false,
       // Restore the tab from the URL hash so a refresh keeps the same page.
-      tab: ['dashboard', 'visibility', 'settings', 'readiness', 'discovery', 'about'].includes(fromHash) ? fromHash : 'dashboard',
+      tab: startTab,
       settings: JSON.parse(JSON.stringify(this.boot.settings || {})),
       defaults: this.boot.defaults || {},
       readiness: this.boot.readiness || [],
+      aeo: this.boot.score || null,
       refreshingReadiness: false,
       discovery: this.boot.discovery || {},
       refreshingDiscovery: false,
@@ -52,7 +60,10 @@ export default {
       blockingNow: null,
       allowingNow: null,
       dismissingNow: null,
+      reverifyingNow: null,
+      reverifyResult: null, // { ua, status, verdict } — shown inline on the row, not as a toast.
       entityTypes: this.boot.entityTypes || ['Person', 'Organization'],
+      categories: this.boot.categories || [],
       postTypes: this.boot.postTypes || [],
       knownTrainers: this.boot.knownTrainers || [],
       knownScanners: this.boot.knownScanners || [],
@@ -172,6 +183,32 @@ export default {
       // Starts empty (full offset), animates to the score once mounted.
       return this.ringReady ? this.circumference * (1 - this.score.pct / 100) : this.circumference;
     },
+    // The rail gauge now shows the composite AEO/GEO score {@see \Agentimus\Score}.
+    aeoTone() {
+      if (!this.aeo || this.aeo.blocked) return 'low';
+      return this.aeo.score >= 70 ? 'good' : this.aeo.score >= 50 ? 'ok' : 'low';
+    },
+    aeoDashOffset() {
+      const pct = this.aeo && !this.aeo.blocked ? this.aeo.score : 0;
+      return this.ringReady ? this.circumference * (1 - pct / 100) : this.circumference;
+    },
+    // The single most impactful next step, shown as the rail's next-step line.
+    aeoNext() {
+      return this.aeo && this.aeo.actions && this.aeo.actions.length ? this.aeo.actions[0] : null;
+    },
+    // The per-page content worklist behind the Optimized rung (issue → affected pages).
+    optimizeWork() {
+      return (this.aeo && this.aeo.content) || [];
+    },
+    // Pages the owner set aside as "not cited content" (excluded from grading).
+    optimizeIgnored() {
+      return (this.aeo && this.aeo.ignored) || [];
+    },
+    // The Optimized rung opens its section when there's anything to act on — issues to
+    // fix, or set-aside pages to review/restore.
+    optimizeActionable() {
+      return this.optimizeWork.length > 0 || this.optimizeIgnored.length > 0;
+    },
     host() {
       const url = this.endpoints.robots || this.endpoints.llms || '';
       try {
@@ -183,7 +220,8 @@ export default {
     tabs() {
       return [
         { id: 'dashboard', label: 'Dashboard' },
-        { id: 'visibility', label: 'AI Visibility' },
+        // AI Visibility is opt-in — the tab only appears when citation tracking is on.
+        ...(this.settings.enable_visibility ? [{ id: 'visibility', label: 'AI Visibility' }] : []),
         { id: 'settings', label: 'Settings' },
         { id: 'readiness', label: 'Readiness' },
         { id: 'discovery', label: 'Discovery' },
@@ -249,6 +287,10 @@ export default {
     },
   },
   watch: {
+    // Turning citation tracking off while viewing AI Visibility → leave the now-hidden tab.
+    'settings.enable_visibility'(on) {
+      if (!on && this.tab === 'visibility') this.goTo('dashboard');
+    },
     tab(val) {
       // Reflect the active tab in the URL hash, PUSHING a history entry so the
       // browser Back/Forward buttons step through the tabs. The guard skips the
@@ -256,6 +298,11 @@ export default {
       // Back/Forward (hashchange → syncTabFromHash) — so there's no loop or dupe.
       if (window.location.hash.replace(/^#/, '') !== val) {
         window.history.pushState(null, '', `#${val}`);
+      }
+      // A fresh tab should start at the top, not inherit the previous page's scroll —
+      // unless a jump-to-section is in flight (goTo owns that scroll for dashboard tiles).
+      if (!this._jumpAnchor) {
+        window.scrollTo(0, 0);
       }
     },
     instantState() {
@@ -288,6 +335,17 @@ export default {
       if (c) this._lastChanged = c;
     };
     document.addEventListener('change', this._onControlChange, true);
+    // Header lift: shadow the pinned header once the page scrolls, so content tucks
+    // visibly beneath it instead of merging. rAF-throttled + passive so scroll stays smooth.
+    this._onScroll = () => {
+      if (this._scrollRaf) return;
+      this._scrollRaf = window.requestAnimationFrame(() => {
+        this._scrollRaf = 0;
+        this.scrolled = window.scrollY > 40;
+      });
+    };
+    window.addEventListener('scroll', this._onScroll, { passive: true });
+    this._onScroll();
     // Load activity eagerly (not only on the Dashboard): the nav "to review"
     // badge needs the threat data on every tab.
     this.refreshActivity();
@@ -301,15 +359,61 @@ export default {
   beforeUnmount() {
     window.removeEventListener('hashchange', this.syncTabFromHash);
     document.removeEventListener('change', this._onControlChange, true);
+    window.removeEventListener('scroll', this._onScroll);
+    if (this._scrollRaf) window.cancelAnimationFrame(this._scrollRaf);
     this.stopActivityPolling();
   },
   methods: {
     // Dashboard tiles emit { tab, anchor? }. Switch tab, then (once the now-shown
     // tab has laid out) scroll the target section into view so a click lands on
     // the relevant content, not just the top of the page.
+    // ---- AEO/GEO rail card rungs -------------------------------------------
+    // A rung's dot state: green when complete, amber when partway, muted when empty.
+    // Check rungs complete at 100 (all checks pass); signal rungs at 70+.
+    rungState(r) {
+      if (r.score === null) return '';
+      if ('check' === r.kind) return 100 === r.score ? 'done' : r.score >= 50 ? 'current' : '';
+      return r.score >= 70 ? 'done' : r.score >= 50 ? 'current' : '';
+    },
+    // Every rung shows its 0–100 score on one consistent scale (they roll up to the
+    // composite in the gauge). The per-check tally lives on the Readiness tab.
+    rungCount(r) {
+      return null === r.score ? '—' : `${r.score}%`;
+    },
+    rungTarget(r) {
+      // Cited opens AI Visibility on the sub-view the score chose: Settings when setup
+      // isn't complete enough to run a check, otherwise Results.
+      return 'visibility' === r.to ? { tab: 'visibility', view: r.view || 'results' } : { tab: 'readiness', anchor: `ar-group-${r.key}` };
+    },
+    rungTitle(r) {
+      return 'visibility' === r.to ? 'Open AI Visibility' : `View ${r.label} checks in the readiness report`;
+    },
+    // The next-step line: follow the top action's own jump/link, or fall back to the
+    // full report. An external-link action opens in a new tab.
+    openNext() {
+      // Only called when the top action has a real destination (config fix / measure);
+      // content gaps are per-post and render as a non-clickable info line instead.
+      const a = this.aeoNext && this.aeoNext.action;
+      if (!a) return;
+      if (a.href) {
+        window.open(a.href, '_blank', 'noopener');
+        return;
+      }
+      this.goTo(a);
+    },
     goTo(target) {
-      const { tab, anchor } = typeof target === 'string' ? { tab: target } : target || {};
+      const { tab, anchor, view } = typeof target === 'string' ? { tab: target } : target || {};
+      // Tell the tab watcher not to snap to the top: we're aiming at a section below.
+      this._jumpAnchor = anchor || null;
       if (tab) this.tab = tab;
+      // Deep-link into the AI Visibility panel's Settings/Results sub-view when asked.
+      if ('visibility' === tab && view) {
+        this.$nextTick(() => {
+          if (this.$refs.visibilityPanel && this.$refs.visibilityPanel.openView) {
+            this.$refs.visibilityPanel.openView(view);
+          }
+        });
+      }
       if (!anchor) return;
       // The Settings form is now split into groups shown one at a time; a target
       // may live in a group that isn't active (and is therefore display:none, so
@@ -319,6 +423,9 @@ export default {
         this.$refs.settingsForm.revealAnchor(anchor);
       }
       this.$nextTick(() => {
+        // The watcher has already read the flag by now; clear it so a later plain
+        // tab switch still snaps to the top even if the anchor lookup below bails.
+        this._jumpAnchor = null;
         const el = document.getElementById(anchor);
         if (!el) return;
         // Reveal the target if it's tucked inside one or more collapsed <details>.
@@ -372,6 +479,7 @@ export default {
         });
         this.savedSnapshot = JSON.stringify(res.settings);
         this.readiness = res.readiness || this.readiness;
+        if (res.score) this.aeo = res.score; // Keep the rail card live with the save.
         this.profileSaved = true;
         clearTimeout(this._savedTimer);
         this._savedTimer = setTimeout(() => { this.profileSaved = false; }, 2500);
@@ -401,6 +509,7 @@ export default {
         if (this.settings.identity) this.settings.identity.services = storedServices;
         this.savedSnapshot = JSON.stringify(res.settings);
         this.readiness = res.readiness || this.readiness;
+        if (res.score) this.aeo = res.score; // Keep the rail card live with the save.
         this.servicesSaved = true;
         clearTimeout(this._svcSavedTimer);
         this._svcSavedTimer = setTimeout(() => { this.servicesSaved = false; }, 2500);
@@ -426,6 +535,7 @@ export default {
         this.$nextTick(() => { this._skipAutosave = false; });
         this.savedSnapshot = JSON.stringify(res.settings || {});
         this.readiness = res.readiness || this.readiness;
+        if (res.score) this.aeo = res.score; // Keep the rail card live with the save.
         if (Array.isArray(res.exposedPaths)) this.exposedPaths = res.exposedPaths;
         this.flash('success', 'Settings restored to defaults.');
       } catch (e) {
@@ -457,6 +567,7 @@ export default {
         this.$nextTick(() => { this._skipAutosave = false; });
         this.savedSnapshot = JSON.stringify(res.settings || {});
         this.readiness = res.readiness || this.readiness;
+        if (res.score) this.aeo = res.score; // Keep the rail card live with the save.
         await this.api.completeOnboarding();
         if (firstRun) {
           // First-time setup earns a moment: keep the modal open and let the
@@ -553,6 +664,7 @@ export default {
         const res = await this.api.saveSettings(payload);
         this.savedSnapshot = JSON.stringify(res.settings);
         this.readiness = res.readiness || this.readiness;
+        if (res.score) this.aeo = res.score; // Keep the rail card live with the save.
         // Adopt the server's freshly-expanded exposed-files list so a just-edited
         // custom path is scanned immediately, no reload (see data().exposedPaths).
         if (Array.isArray(res.exposedPaths)) this.exposedPaths = res.exposedPaths;
@@ -663,7 +775,7 @@ export default {
     pollTick() {
       // Don't poll a backgrounded tab, and never stack a request on top of an
       // in-flight refresh / block / allow.
-      if (document.hidden || this.refreshingActivity || this.blockingNow || this.allowingNow) return;
+      if (document.hidden || this.refreshingActivity || this.blockingNow || this.allowingNow || this.reverifyingNow) return;
       // Suspend on a focused-but-idle tab too, the way Heartbeat does — the next
       // interaction resumes via noteActivity(). The interval keeps ticking (a free
       // no-op) so we don't have to tear down and rebuild the timer.
@@ -747,6 +859,23 @@ export default {
         this.dismissingNow = null;
       }
     },
+    // "Re-check" a flagged client — run reverse-DNS live now on its captured IP(s) and layer the
+    // result over the stored verdict. The endpoint returns refreshed stats (the row updates or
+    // clears in place); the outcome shows INLINE on the row (reverifyResult), matching the quiet,
+    // no-toast pattern of Block/Allow/Ignore. Only a real failure (network / throttle) toasts.
+    async reverifyBot(payload) {
+      this.reverifyingNow = payload;
+      this.reverifyResult = null; // Clear any prior line while this one runs.
+      try {
+        const res = await this.api.reverifyBot(payload);
+        this.activity = res.activity || res;
+        this.reverifyResult = { ua: payload.ua, status: res.status, verdict: res.verdict };
+      } catch (e) {
+        this.flash('error', e.message);
+      } finally {
+        this.reverifyingNow = null;
+      }
+    },
     // A fingerprint of the block/allow-relevant settings, to detect when the
     // dashboard's flags have gone stale after a settings change.
     blockingKeyOf(s) {
@@ -799,7 +928,7 @@ export default {
       }, duration);
     },
     titleFor(type) {
-      return { success: 'Success', error: 'Error', warning: 'Warning' }[type] || 'Notice';
+      return { success: 'Success', error: 'Error', warning: 'Warning', info: 'Heads up' }[type] || 'Notice';
     },
   },
 };
@@ -807,7 +936,7 @@ export default {
 
 <template>
   <div class="ar">
-    <div class="ar__sticky">
+    <div class="ar__sticky" :class="{ 'is-stuck': scrolled }">
     <header class="ar__bar">
       <button type="button" class="ar__brand" aria-label="Agentimus — reload" @click="reloadPlugin">
         <span class="ar__mark" aria-hidden="true">
@@ -851,11 +980,14 @@ export default {
         :blocking="blockingNow"
         :allowing="allowingNow"
         :dismissing="dismissingNow"
+        :reverifying="reverifyingNow"
+        :reverify-result="reverifyResult"
         :live="live"
         :live-interval="15"
         @block="blockAgent"
         @allow="allowAgent"
         @dismiss="dismissAgent"
+        @reverify="reverifyBot"
         @set-live="setLive"
         @navigate="goTo"
         @flash="flash"
@@ -903,9 +1035,11 @@ export default {
           v-show="tab === 'settings'"
           ref="settingsForm"
           :busy="savingSettings"
+          :api="api"
           v-model:settings="settings"
           :entity-types="entityTypes"
           :post-types="postTypes"
+          :categories="categories"
           :known-trainers="knownTrainers"
           :known-scanners="knownScanners"
           :known-allowed="knownAllowed"
@@ -932,6 +1066,9 @@ export default {
         <ReadinessPanel
           v-show="tab === 'readiness'"
           :checks="readiness"
+          :optimize="optimizeWork"
+          :optimize-ignored="optimizeIgnored"
+          :optimize-graded="(aeo && aeo.graded) || 0"
           :refreshing="refreshingReadiness"
           :live-config="liveConfig"
           :is-local="isLocal"
@@ -939,6 +1076,7 @@ export default {
           @refresh="refreshReadiness"
           @navigate="goTo"
           @flash="flash"
+          @score-updated="(s) => { aeo = s; }"
         />
         <DiscoveryHub
           v-show="tab === 'discovery'"
@@ -960,7 +1098,9 @@ export default {
           @flash="flash"
         />
         <VisibilityPanel
+          v-if="settings.enable_visibility"
           v-show="tab === 'visibility'"
+          ref="visibilityPanel"
           :api="api"
           @flash="flash"
         />
@@ -973,15 +1113,18 @@ export default {
       </div>
 
       <aside class="ar__rail">
-        <div class="ar-rail-card ar-rail-card--readiness">
-          <p class="ar-rail-card__label">Readiness</p>
+        <!-- The Readiness card, evolved: the gauge now shows the composite AEO/GEO
+             score, and the ladder extends the three readiness rungs with two AEO/GEO
+             rungs (Optimized, Cited). Same card, same dark look — extended. -->
+        <div v-if="aeo" class="ar-rail-card ar-rail-card--readiness">
+          <p class="ar-rail-card__label">AEO / GEO</p>
           <button
             type="button"
             class="ar-rail-readiness ar-rail-readiness--link"
             title="Open the full readiness report"
             @click="goTo('readiness')"
           >
-            <div class="ar-rail-gauge" role="img" :aria-label="`Readiness ${score.pct}%`">
+            <div class="ar-rail-gauge" role="img" :aria-label="`AEO/GEO score ${aeo.score} of 100`">
               <svg viewBox="0 0 116 116">
                 <circle class="ar-rail-gauge__track" cx="58" cy="58" r="52" />
                 <circle
@@ -989,61 +1132,66 @@ export default {
                   cx="58"
                   cy="58"
                   r="52"
-                  :data-tone="tone"
+                  :data-tone="aeoTone"
                   :stroke-dasharray="circumference"
-                  :stroke-dashoffset="dashOffset"
+                  :stroke-dashoffset="aeoDashOffset"
                 />
               </svg>
-              <span class="ar-rail-gauge__num">{{ score.pct }}<small>%</small></span>
+              <span class="ar-rail-gauge__num">{{ aeo.blocked ? '—' : aeo.score }}<small v-if="!aeo.blocked">%</small></span>
             </div>
-            <div
-              class="ar-rail-tier"
-              :data-state="ladder.floor ? 'floor' : ladder.topped ? 'top' : ladder.achieved ? 'climb' : 'start'"
-            >
-              <strong class="ar-rail-tier__name">{{
-                ladder.floor ? 'Not reachable'
-                : ladder.achieved ? ladder.achieved.label
-                : 'Getting started'
-              }}</strong>
+            <div class="ar-rail-tier" :data-state="aeo.blocked ? 'floor' : (aeo.ready ? 'top' : 'climb')">
+              <strong class="ar-rail-tier__name">{{ aeo.blocked ? 'Not reachable' : aeo.band }}</strong>
               <span class="ar-rail-tier__sub">{{
-                ladder.floor ? 'agents can’t read the site'
-                : ladder.topped ? 'fully agent-ready'
-                : ladder.achieved ? 'rung reached'
-                : 'first rung in progress'
+                aeo.blocked ? 'agents can’t read the site'
+                : aeo.ready ? 'fully agent-ready'
+                : 'getting ready'
               }}</span>
             </div>
           </button>
 
-          <!-- Each rung is a quiet stat row that jumps to its group in the
-               Readiness tab — the report is where the per-check detail lives. -->
+          <!-- The three readiness rungs, extended by the two AEO/GEO rungs. Each links
+               to where you act on it; Optimized is per-post, so it's a plain stat row. -->
           <ol class="ar-rungs">
-            <li v-for="r in ladder.rungs" :key="r.key" class="ar-rung" :data-state="r.state">
+            <li v-for="r in aeo.rungs" :key="r.key" class="ar-rung" :data-state="rungState(r)">
               <button
+                v-if="r.to"
                 type="button"
                 class="ar-rung__btn"
-                :title="`View ${r.label} checks in the readiness report`"
-                @click="goTo({ tab: 'readiness', anchor: `ar-group-${r.key}` })"
+                :title="rungTitle(r)"
+                @click="goTo(rungTarget(r))"
               >
                 <span class="ar-rung__tick" aria-hidden="true"></span>
                 <span class="ar-rung__name">{{ r.label }}</span>
-                <span class="ar-rung__count">{{ r.pass }}/{{ r.total }}</span>
+                <span class="ar-rung__count">{{ rungCount(r) }}</span>
               </button>
+              <!-- Optimized routes like the other rungs — to its section on the
+                   Readiness tab (the per-page worklist), when there's work to do. -->
+              <button
+                v-else-if="r.key === 'optimized' && optimizeActionable"
+                type="button"
+                class="ar-rung__btn"
+                title="See which pages to optimize"
+                @click="goTo({ tab: 'readiness', anchor: 'ar-group-optimized' })"
+              >
+                <span class="ar-rung__tick" aria-hidden="true"></span>
+                <span class="ar-rung__name">{{ r.label }}</span>
+                <span class="ar-rung__count">{{ rungCount(r) }}</span>
+              </button>
+              <div v-else class="ar-rung__btn ar-rung__btn--static">
+                <span class="ar-rung__tick" aria-hidden="true"></span>
+                <span class="ar-rung__name">{{ r.label }}</span>
+                <span class="ar-rung__count">{{ rungCount(r) }}</span>
+              </div>
             </li>
           </ol>
 
           <button
-            v-if="ladder.floor"
+            v-if="aeoNext && aeoNext.action"
             type="button"
             class="ar-rail-link ar-rail-next"
-            @click="goTo({ tab: 'readiness', anchor: nextAnchor })"
-          >Make the site public →</button>
-          <button
-            v-else-if="ladder.next && ladder.next.remaining.length"
-            type="button"
-            class="ar-rail-link ar-rail-next"
-            :title="`Next: ${ladder.next.remaining[0].label}`"
-            @click="goTo({ tab: 'readiness', anchor: nextAnchor })"
-          >Next: {{ ladder.next.remaining[0].label }} →</button>
+            @click="openNext"
+          >Next: {{ aeoNext.title }} →</button>
+          <p v-else-if="aeoNext" class="ar-rail-next ar-rail-next--info">Next: {{ aeoNext.title }}</p>
           <p v-else class="ar-rail-allgood">All rungs complete.</p>
         </div>
 
@@ -1065,32 +1213,21 @@ export default {
           </ul>
         </div>
 
-        <div class="ar-rail-card ar-rail-card--validation" :class="`is-${validation.tone}`">
-          <p class="ar-rail-card__label">Registration status</p>
-          <button
-            v-if="validation.ok"
-            type="button"
-            class="ar-rail-valid"
-            title="See what’s registered"
-            @click="goTo({ tab: 'discovery', anchor: 'ar-wd-providers' })"
-          >
-            <span class="ar-rail-valid__check" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7" /></svg>
-            </span>
-            <span class="ar-rail-valid__text">All registrations are valid</span>
-            <span class="ar-rail-valid__go" aria-hidden="true">→</span>
-          </button>
-          <button
-            v-else
-            type="button"
-            class="ar-rail-link ar-rail-valid__alert"
-            @click="goTo({ tab: 'discovery', anchor: 'ar-wd-validation' })"
-          >
-            {{ validation.count }} {{ validation.count === 1 ? 'issue' : 'issues' }} to fix — Review →
-          </button>
-        </div>
+        <!-- Registration status — its own compact one-line card (separate from the black
+             card). Green ✓ when valid, amber alert when broken; the → is always shown. -->
+        <button
+          type="button"
+          class="ar-rail-card ar-rail-regcard"
+          :class="validation.ok ? 'is-ok' : 'is-alert'"
+          :title="validation.ok ? 'See what’s registered' : 'Review registration issues'"
+          @click="goTo({ tab: 'discovery', anchor: validation.ok ? 'ar-wd-providers' : 'ar-wd-validation' })"
+        >
+          <span class="ar-rail-regcard__icon" aria-hidden="true">{{ validation.ok ? '✓' : '⚠' }}</span>
+          <span class="ar-rail-regcard__text">{{ validation.ok ? 'All registrations are valid' : `${validation.count} ${validation.count === 1 ? 'issue' : 'issues'} to fix` }}</span>
+          <span class="ar-rail-regcard__go" aria-hidden="true">→</span>
+        </button>
 
-        <p class="ar-rail-foot" aria-label="Made with love by Sheikh Heera">Made with <span class="ar-rail-foot__heart" aria-hidden="true">♥</span> by <a class="ar-rail-foot__link" href="https://heera.it" target="_blank" rel="noopener">Sheikh Heera</a></p>
+        <p class="ar-rail-foot" aria-label="Made with love by Sheikh Heera"><span class="ar-rail-foot__text">Made with <span class="ar-rail-foot__heart" aria-hidden="true">♥</span> by <a class="ar-rail-foot__link" href="https://heera.it" target="_blank" rel="noopener">Sheikh Heera</a></span></p>
       </aside>
     </main>
   </div>

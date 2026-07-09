@@ -32,6 +32,10 @@ export function createApi(boot) {
     saveSettings: (settings) =>
       request('/settings', { method: 'POST', body: JSON.stringify({ settings }) }),
     resetSettings: () => request('/settings/reset', { method: 'POST' }),
+    // Set aside (ignored=true) or restore (false) a page from citability grading.
+    // Returns the recomputed score so the worklist, set-aside list, and counts refresh.
+    ignoreOptimize: (post, ignored) =>
+      request('/optimize/ignore', { method: 'POST', body: JSON.stringify({ post, ignored }) }),
     completeOnboarding: () => request('/onboarding', { method: 'POST' }),
     getReadiness: () => request('/readiness'),
     // JSON-LD preview: the site graph (post omitted / 0) or a chosen post's graph.
@@ -55,6 +59,14 @@ export function createApi(boot) {
       request('/activity/allow', { method: 'POST', body: JSON.stringify(payload) }),
     dismissAgent: (payload) =>
       request('/activity/dismiss', { method: 'POST', body: JSON.stringify(payload) }),
+    // Admin "Re-check": run reverse-DNS live now on a flagged client's captured IP(s) ({ ua }).
+    // Returns { status, verdict?, perIp?, message?, activity }.
+    reverifyBot: (payload) =>
+      request('/activity/reverify', { method: 'POST', body: JSON.stringify(payload) }),
+    // "Check an IP" tool: engine-agnostic reverse-DNS identity of any address ({ ip }).
+    // Returns { ip, host, engine, verdict, slow }.
+    checkIp: (ip) =>
+      request('/activity/check-ip', { method: 'POST', body: JSON.stringify({ ip }) }),
 
     // AI Visibility monitoring.
     getVisibilityConfig: () => request('/visibility/config'),
@@ -67,5 +79,7 @@ export function createApi(boot) {
     revealVisibilityKey: (payload) =>
       request('/visibility/reveal-key', { method: 'POST', body: JSON.stringify(payload) }),
     clearVisibilityData: () => request('/visibility/clear', { method: 'POST' }),
+    suggestVisibility: (payload) =>
+      request('/visibility/suggest', { method: 'POST', body: JSON.stringify(payload) }),
   };
 }
