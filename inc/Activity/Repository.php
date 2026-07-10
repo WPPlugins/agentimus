@@ -51,27 +51,88 @@ final class Repository {
 	const TOP_CLIENTS   = 8;
 	const TOP_ENDPOINTS = 12;
 
+	/** Max distinct values offered per filter dropdown {@see log_facets()}. */
+	const FACET_LIMIT = 200;
+
 	/** Hard ceiling on stored rows — a backstop to the daily age-based prune so an
 	 *  extreme-traffic day can't bank unbounded rows before the cron fires.
 	 *  Generous; filter `agentimus_activity_max_rows` (0 disables the cap). */
 	const MAX_ROWS = 50000;
 
 	/**
-	 * Days of activity kept — and therefore reported on. Filterable; defaults to
-	 * {@see WINDOW_DAYS}. The daily chart, the aggregate window and the prune cutoff
-	 * all derive from this, so "what you see" always equals "what's retained".
+	 * One stored setting, without needing a Settings instance — prune() runs on cron with
+	 * nothing to hand it one.
+	 *
+	 * @param string $key     Setting key.
+	 * @param mixed  $default Value when unset (an upgrading site has no such key yet).
+	 * @return mixed
+	 */
+	private static function setting( $key, $default ) {
+		$all = get_option( Settings::OPTION, array() );
+		return ( is_array( $all ) && array_key_exists( $key, $all ) ) ? $all[ $key ] : $default;
+	}
+
+	/**
+	 * Days of activity KEPT. Governs the prune cutoff, the request log's floor and its filter
+	 * dropdowns — everything that answers "what still exists".
+	 *
+	 * Owners set this in Settings → Visit log; the filter still wins, so code beats UI.
+	 * An upgrading site has no such key and gets {@see WINDOW_DAYS}, exactly as before.
 	 *
 	 * @return int
 	 */
-	private static function retention_days() {
+	public static function retention_days() {
 		/**
-		 * Filter the activity-log retention, in days. Governs the daily chart span,
-		 * the aggregate reporting window, and the prune cutoff.
+		 * Filter the activity-log retention, in days. Governs the prune cutoff and how far
+		 * back the request log can page.
 		 *
-		 * @param int $days Default 30.
+		 * @param int $days The stored setting, default 30.
 		 */
-		$days = (int) apply_filters( 'agentimus_activity_retention_days', self::WINDOW_DAYS );
+		$days = (int) apply_filters( 'agentimus_activity_retention_days', (int) self::setting( 'activity_retention_days', self::WINDOW_DAYS ) );
 		return max( 1, $days );
+	}
+
+	/**
+	 * Days of activity REPORTED ON — the dashboard's totals, chart, breakdowns, per-row
+	 * trends and review queue.
+	 *
+	 * Capped at {@see WINDOW_DAYS}: keeping 90 days shouldn't stretch the summary cards, and
+	 * the Request log is where a deeper history is meant to be read. Never EXCEEDS retention
+	 * either — a 30-day chart on a 7-day retention would draw 23 days of zeros, which reads
+	 * as "no crawlers came" rather than "we deleted it". So: min(30, retention).
+	 *
+	 * @return int
+	 */
+	public static function report_days() {
+		return min( self::WINDOW_DAYS, self::retention_days() );
+	}
+
+	/**
+	 * Whether the daily cron deletes records once they age past the retention.
+	 *
+	 * OFF is not "keep forever": {@see trim_to_cap()} still drops the oldest rows once the
+	 * table passes {@see max_rows()}. The setting chooses WHICH rule collects, never whether
+	 * one does.
+	 *
+	 * @return bool
+	 */
+	public static function auto_prune() {
+		return (bool) self::setting( 'activity_auto_prune', true );
+	}
+
+	/**
+	 * Hard ceiling on stored rows. A cap of 0 disables the trim — reachable only through the
+	 * filter, never the UI, because an unbounded table is how a shared host runs out of disk.
+	 *
+	 * @return int
+	 */
+	public static function max_rows() {
+		/**
+		 * Filter the hard row cap on the activity table. 0 disables it.
+		 *
+		 * @param int $max The stored setting, default 50000.
+		 */
+		return (int) apply_filters( 'agentimus_activity_max_rows', (int) self::setting( 'activity_max_rows', self::MAX_ROWS ) );
 	}
 
 	/**
@@ -84,14 +145,21 @@ final class Repository {
 		global $wpdb;
 		$table = Table::name();
 
-		$window = self::retention_days();
+		// The dashboard reports on the retained span, capped at 30 days.
+		$window = self::report_days();
 		$today  = gmdate( 'Y-m-d 00:00:00' );
 		$week   = gmdate( 'Y-m-d H:i:s', time() - 7 * DAY_IN_SECONDS );
 		$month  = gmdate( 'Y-m-d H:i:s', time() - $window * DAY_IN_SECONDS );
 
 		return array(
 			'enabled'    => (bool) $settings->enabled( 'enable_activity' ),
+			// Two different numbers once an owner keeps more than the dashboard shows: `window`
+			// is what these cards cover, `retention` is what still exists (and what the Request
+			// log can page through). The UI must not use one where it means the other.
 			'window'     => $window,
+			'retention'  => self::retention_days(),
+			'autoPrune'  => self::auto_prune(),
+			'maxRows'    => self::max_rows(),
 			'totals'     => array(
 				'today'  => self::count_since( $today ),
 				'week'   => self::count_since( $week ),
@@ -107,6 +175,9 @@ final class Repository {
 			'recent'       => self::recent( 50 ),
 			'threats'      => self::threats( $settings ),
 			'referrals'    => Referrals::summary( $window ),
+			// What the referral map could NOT name. An empty, disabled shell unless the
+			// owner turned the diagnostic on, so it costs no query on a normal dashboard.
+			'unknownSources' => UnknownSources::summary( $window ),
 		);
 	}
 
@@ -140,7 +211,7 @@ final class Repository {
 
 		// The calendar-day window the sparkline series spans — matched to {@see daily()}
 		// so the two charts line up.
-		$days  = self::retention_days();
+		$days  = self::report_days();
 		$start = gmdate( 'Y-m-d 00:00:00', time() - ( $days - 1 ) * DAY_IN_SECONDS );
 
 		// phpcs:disable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is our own prefix-derived table and $column is whitelisted just above; SQL identifiers can't be bound via prepare(), only the values ($since/$start/$limit), which are.
@@ -234,7 +305,7 @@ final class Repository {
 	private static function daily() {
 		global $wpdb;
 		$table = Table::name();
-		$days  = self::retention_days();
+		$days  = self::report_days();
 		$since = gmdate( 'Y-m-d 00:00:00', time() - ( $days - 1 ) * DAY_IN_SECONDS );
 
 		// phpcs:disable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is our own prefix-derived table name; the value ($since) is bound via prepare().
@@ -314,19 +385,7 @@ final class Repository {
 			ARRAY_A
 		);
 		// phpcs:enable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter
-		return array_map(
-			static function ( $r ) {
-				return array(
-					'endpoint' => (string) $r['endpoint'],
-					'agent'    => (string) $r['agent'],
-					'ua'       => (string) $r['ua'],
-					'network'  => (string) $r['network'], // '' unless "identify every bot" is on.
-					'verdict'  => (int) $r['verdict'],     // 1 = forward-confirmed; a network with verdict != 1 is self-declared (PTR only).
-					'at'       => gmdate( 'c', strtotime( $r['hit_at'] . ' UTC' ) ), // ISO-8601 for client-side relative time.
-				);
-			},
-			(array) $rows
-		);
+		return array_map( array( self::class, 'hit_row' ), (array) $rows );
 	}
 
 	/**
@@ -356,25 +415,196 @@ final class Repository {
 		);
 		// phpcs:enable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter
 
-		$out = array_map(
-			static function ( $r ) {
-				return array(
-					'endpoint' => (string) $r['endpoint'],
-					'agent'    => (string) $r['agent'],
-					'ua'       => (string) $r['ua'],
-					'network'  => (string) $r['network'], // '' unless "identify every bot" is on.
-					'verdict'  => (int) $r['verdict'],     // 1 = forward-confirmed; a network with verdict != 1 is self-declared (PTR only).
-					'at'       => gmdate( 'c', strtotime( $r['hit_at'] . ' UTC' ) ),
-				);
-			},
-			(array) $rows
-		);
+		$out = array_map( array( self::class, 'hit_row' ), (array) $rows );
 
 		return array(
 			'date'   => (string) $date,
 			'total'  => $total,
 			'rows'   => $out,
 			'capped' => $total > count( $out ),
+		);
+	}
+
+	/**
+	 * The oldest moment a record can still exist, or '' when there is no such moment.
+	 *
+	 * The floor exists ONLY because the nightly prune deletes below it. With auto-delete off,
+	 * rows age indefinitely (until the cap trims them), so clamping to a retention "floor"
+	 * would hide surviving records that the log is supposed to show.
+	 *
+	 * @return string GMT datetime, or '' for no lower bound.
+	 */
+	private static function history_floor() {
+		if ( ! self::auto_prune() ) {
+			return '';
+		}
+		return gmdate( 'Y-m-d H:i:s', time() - self::retention_days() * DAY_IN_SECONDS );
+	}
+
+	/**
+	 * The distinct values the log's filters can offer, so the UI can present dropdowns
+	 * instead of asking an owner to type a crawler's exact name from memory.
+	 *
+	 * Every list is bounded by the retained window (a value that can't be matched isn't
+	 * worth offering) and ordered by how often it appears, so the clients you actually get
+	 * sit at the top. Each is capped: `agent` and `endpoint` are low-cardinality by design,
+	 * but `network` grows with the internet, and a select with 5,000 entries is not a
+	 * control — it's a wall.
+	 *
+	 * @return array{agents:string[],endpoints:string[],networks:string[]}
+	 */
+	public static function log_facets() {
+		global $wpdb;
+		$table = Table::name();
+		// '' (auto-delete off) means every stored row is fair game; 1970 is an inert bound.
+		$since = self::history_floor();
+		$since = ( '' === $since ) ? '1970-01-01 00:00:00' : $since;
+
+		$distinct = static function ( $column ) use ( $wpdb, $table, $since ) {
+			// $column is whitelisted by the caller below; SQL identifiers can't be bound.
+			// phpcs:disable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table/$column are ours, not user input; $since is bound via prepare().
+			$rows = $wpdb->get_col(
+				$wpdb->prepare(
+					"SELECT $column FROM $table WHERE hit_at >= %s AND $column <> '' GROUP BY $column ORDER BY COUNT(*) DESC LIMIT %d",
+					$since,
+					self::FACET_LIMIT
+				)
+			);
+			// phpcs:enable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter
+			return array_values( array_map( 'strval', (array) $rows ) );
+		};
+
+		return array(
+			'agents'    => $distinct( 'agent' ),
+			'endpoints' => $distinct( 'endpoint' ),
+			'networks'  => $distinct( 'network' ),
+		);
+	}
+
+	/**
+	 * Shape one raw hit row for the client. The single place that decides what a request
+	 * row looks like — {@see recent()}, {@see day_requests()} and {@see log()} all use it.
+	 *
+	 * @param array $r Raw row (endpoint, agent, ua, network, verdict, hit_at).
+	 * @return array{endpoint:string,agent:string,ua:string,network:string,verdict:int,at:string}
+	 */
+	private static function hit_row( array $r ) {
+		return array(
+			'endpoint' => (string) $r['endpoint'],
+			'agent'    => (string) $r['agent'],
+			'ua'       => (string) $r['ua'],
+			'network'  => (string) $r['network'], // '' unless "identify every bot" is on.
+			'verdict'  => (int) $r['verdict'],     // 1 = forward-confirmed; a network with verdict != 1 is self-declared (PTR only).
+			'at'       => gmdate( 'c', strtotime( $r['hit_at'] . ' UTC' ) ),
+		);
+	}
+
+	/**
+	 * The filtered, paged request log — the "what did this agent actually do" view the
+	 * dashboard's rollups can't answer. Every argument is optional; with none, it returns
+	 * the newest page of the whole retained window.
+	 *
+	 * Paging is KEYSET (`id < $before`), not OFFSET. Walking back through tens of thousands
+	 * of rows with OFFSET costs more on every page, and a crawler inserting mid-walk shifts
+	 * the window so a row can be skipped or repeated. An id cursor is stable and flat-cost.
+	 *
+	 * Rows are bounded on `hit_at`, NOT translated into an id range. `id` happens to be
+	 * monotonic with `hit_at` in production (Recorder always stamps "now"), but nothing
+	 * enforces it — a backfill or a test fixture can insert an old hit with a fresh id, and
+	 * an id-range filter would silently drop it. The ordering key stays `id` (stable, unique);
+	 * only the range predicate is time.
+	 *
+	 * `ua` is a PREFIX match: `KEY ua(191)` can serve `LIKE 'x%'` but never `LIKE '%x%'`.
+	 *
+	 * @param array $args from, to (Y-m-d), agent, endpoint, network, verdict, ua, before, per_page.
+	 * @return array{rows:array,total:int,perPage:int,cursor:?int,hasMore:bool,retentionDays:int}
+	 */
+	public static function log( array $args = array() ) {
+		global $wpdb;
+		$table    = Table::name();
+		$per_page = self::clamp_limit( isset( $args['per_page'] ) ? $args['per_page'] : 50 );
+		$before   = isset( $args['before'] ) ? max( 0, (int) $args['before'] ) : 0;
+		$days     = self::retention_days();
+
+		// Nothing older than the floor exists, so asking for it would only scan. With
+		// auto-delete off there is no floor: older rows survive until the cap trims them, and
+		// the log must still page back to them.
+		$floor = self::history_floor();
+		$start = ! empty( $args['from'] ) ? $args['from'] . ' 00:00:00' : $floor;
+		if ( '' === $start ) {
+			$start = '1970-01-01 00:00:00';
+		} elseif ( '' !== $floor && $start < $floor ) {
+			$start = $floor;
+		}
+		// Half-open upper bound, matching day_requests(): [start, end).
+		$end = ! empty( $args['to'] )
+			? gmdate( 'Y-m-d 00:00:00', strtotime( $args['to'] . ' UTC' ) + DAY_IN_SECONDS )
+			: gmdate( 'Y-m-d H:i:s', time() + DAY_IN_SECONDS );
+
+		$where  = array( 'hit_at >= %s', 'hit_at < %s' );
+		$params = array( $start, $end );
+
+		foreach ( array( 'agent', 'endpoint', 'network' ) as $col ) {
+			if ( isset( $args[ $col ] ) && '' !== $args[ $col ] ) {
+				$where[]  = "$col = %s";
+				$params[] = (string) $args[ $col ];
+			}
+		}
+		if ( isset( $args['verdict'] ) && '' !== $args['verdict'] && null !== $args['verdict'] ) {
+			$where[]  = 'verdict = %d';
+			$params[] = (int) $args['verdict'];
+		}
+		if ( ! empty( $args['ua'] ) ) {
+			// esc_like, or a needle of "%x" silently becomes a full-table contains-search.
+			$where[]  = 'ua LIKE %s';
+			$params[] = $wpdb->esc_like( (string) $args['ua'] ) . '%';
+		}
+
+		$filter_sql    = implode( ' AND ', $where );
+		$filter_params = $params;
+
+		// The cursor narrows the page, never the total — "showing 50 of 3,412" must count
+		// the whole filtered set, not what's left below the cursor.
+		if ( $before > 0 ) {
+			$where[]  = 'id < %d';
+			$params[] = $before;
+		}
+		$page_sql = implode( ' AND ', $where );
+
+		// phpcs:disable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is our own prefix-derived name; every value is bound via prepare().
+		$total = (int) $wpdb->get_var(
+			$wpdb->prepare( "SELECT COUNT(*) FROM $table WHERE $filter_sql", $filter_params )
+		);
+
+		// Fetch one extra row to learn whether another page exists, without a second query.
+		$rows = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT id, endpoint, agent, ua, network, verdict, hit_at FROM $table WHERE $page_sql ORDER BY id DESC LIMIT %d",
+				array_merge( $params, array( $per_page + 1 ) )
+			),
+			ARRAY_A
+		);
+		// phpcs:enable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter
+
+		$rows     = (array) $rows;
+		$has_more = count( $rows ) > $per_page;
+		if ( $has_more ) {
+			array_pop( $rows );
+		}
+
+		$last = end( $rows );
+
+		return array(
+			'rows'          => array_map( array( self::class, 'hit_row' ), $rows ),
+			'total'         => $total,
+			'perPage'       => $per_page,
+			'cursor'        => $has_more && $last ? (int) $last['id'] : null,
+			'hasMore'       => $has_more,
+			// So the UI can say what it cannot show. `autoPrune` decides whether
+			// `retentionDays` is a deletion horizon at all, or merely the setting's value.
+			'retentionDays' => $days,
+			'autoPrune'     => self::auto_prune(),
+			'maxRows'       => self::max_rows(),
 		);
 	}
 
@@ -392,7 +622,13 @@ final class Repository {
 		global $wpdb;
 		$table = Table::name();
 		$now   = time();
-		$since = gmdate( 'Y-m-d H:i:s', $now - self::WINDOW_DAYS * DAY_IN_SECONDS );
+		// The REPORTED span, not the retained one. HEAVY_MIN_HITS is documented as a total
+		// "over the whole window", and the window a viewer sees is report_days() — so the
+		// queue counts exactly the hits the dashboard is showing. Reading WINDOW_DAYS raw was
+		// wrong for a shorter retention (queue looked back 30 days into data kept for 7);
+		// reading retention_days() would be wrong for a longer one (queue counts 90 days
+		// while every card on the dashboard shows 30).
+		$since = gmdate( 'Y-m-d H:i:s', $now - self::report_days() * DAY_IN_SECONDS );
 		$hour  = gmdate( 'Y-m-d H:i:s', $now - HOUR_IN_SECONDS );
 
 		// One row per distinct UA over the window. MAX(agent) is unambiguous: the
@@ -922,10 +1158,23 @@ final class Repository {
 	 * Delete rows older than the (filterable) retention window. Scheduled daily.
 	 */
 	public static function prune() {
-		global $wpdb;
-		$table  = Table::name();
-		$cutoff = gmdate( 'Y-m-d H:i:s', time() - self::retention_days() * DAY_IN_SECONDS );
-		$wpdb->query( $wpdb->prepare( "DELETE FROM $table WHERE hit_at < %s", $cutoff ) ); // phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is our own prefix-derived table name; the value is bound via prepare().
+		// With auto-delete off, records age indefinitely — but only until trim_to_cap() drops
+		// the oldest at the row ceiling. Nothing here grows without bound.
+		if ( self::auto_prune() ) {
+			global $wpdb;
+			$table  = Table::name();
+			$cutoff = gmdate( 'Y-m-d H:i:s', time() - self::retention_days() * DAY_IN_SECONDS );
+			$wpdb->query( $wpdb->prepare( "DELETE FROM $table WHERE hit_at < %s", $cutoff ) ); // phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is our own prefix-derived table name; the value is bound via prepare().
+		}
+		// Guarantee the row cap at least daily, independent of the sampled insert path
+		// (Recorder trims on ~1 insert in CAP_CHECK_ODDS). Without this, lowering the cap on a
+		// quiet site does nothing until traffic returns, and with auto-delete off — where the
+		// cap is the ONLY thing that collects — a table that stops receiving hits stays over
+		// its ceiling indefinitely. Referrals::prune() has always done this; this one hadn't.
+		self::trim_to_cap();
+
+		// These two are bounded option maps, not the log: they expire on their own schedule
+		// and must be tidied whether or not age-based pruning is on.
 		self::prune_dismissed();
 		self::prune_reverified();
 	}
@@ -938,9 +1187,9 @@ final class Repository {
 	 * disables it.
 	 */
 	public static function trim_to_cap() {
-		$max = (int) apply_filters( 'agentimus_activity_max_rows', self::MAX_ROWS );
+		$max = self::max_rows();
 		if ( $max < 1 ) {
-			return; // Cap disabled.
+			return; // Cap disabled (filter-only; the UI never offers it).
 		}
 		global $wpdb;
 		$table = Table::name();

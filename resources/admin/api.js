@@ -52,6 +52,27 @@ export function createApi(boot) {
     getDiscoveryHub: () => request('/discovery/hub'),
     getActivity: () => request('/activity'),
     getActivityDay: (date) => request(`/activity/day?date=${encodeURIComponent(date)}`),
+    // The AI-traffic screen's own report: a day range (bounded by retention, not the
+    // dashboard's 30-day window), optionally narrowed to one assistant and/or a path prefix.
+    getAiTraffic: (params = {}) => request(`/activity/ai-traffic?${new URLSearchParams(params)}`),
+    getAiTrafficFacets: () => request('/activity/ai-traffic/facets'),
+    // One day of AI-referral drill-down (source → page). Fetched on expand, never bundled
+    // into the main /activity payload — a busy day holds far more pairings than are shown.
+    getAiTrafficDay: (date, params = {}) =>
+      request(`/activity/ai-day?${new URLSearchParams({ date, ...params })}`),
+    // Filtered, keyset-paged request log. Empty filters are omitted rather than sent
+    // blank — the server treats an absent param and an empty one alike, but a clean
+    // query string keeps the request readable in the browser's network panel.
+    getActivityLog: (params = {}) => {
+      const qs = Object.entries(params)
+        .filter(([, v]) => v !== '' && v !== null && v !== undefined)
+        .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+        .join('&');
+      return request(`/activity/log${qs ? `?${qs}` : ''}`);
+    },
+    // The distinct clients / endpoints / networks seen in the retained window, so the
+    // filters can be dropdowns rather than "type the crawler's exact name".
+    getActivityLogFacets: () => request('/activity/log/facets'),
     clearActivity: () => request('/activity', { method: 'DELETE' }),
     blockAgent: (payload) =>
       request('/activity/block', { method: 'POST', body: JSON.stringify(payload) }),

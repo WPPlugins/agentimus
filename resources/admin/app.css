@@ -196,7 +196,10 @@
    takes the space left of the brand and scrolls horizontally when it can't fit,
    so no tab is ever clipped on narrow screens. */
 .ar__tabs {
-  flex: 1 1 auto; min-width: 0;
+  /* `0 1 auto`, not `1 1 auto`: the nav no longer absorbs the bar's free space, so the
+     More menu can sit immediately after Discovery instead of being pushed to the far
+     right. .ar__review takes the slack with margin-left:auto. */
+  flex: 0 1 auto; min-width: 0;
   display: flex; align-items: stretch; gap: 24px;
   overflow-x: auto; scrollbar-width: none; -ms-overflow-style: none;
 }
@@ -214,7 +217,7 @@
 .ar__tab.is-active { color: var(--ar-ink); border-bottom-color: var(--ar-accent); }
 
 /* ---- Nav "Activity to review" badge + dropdown ------------------------- */
-.ar__review { flex: 0 0 auto; align-self: center; position: relative; }
+.ar__review { flex: 0 0 auto; align-self: center; position: relative; margin-left: auto; }
 .ar__review-btn {
   appearance: none; cursor: pointer;
   display: inline-flex; align-items: center; gap: 6px;
@@ -809,9 +812,12 @@
 .ar-toggle {
   display: flex; align-items: flex-start; gap: 14px;
   padding: 13px 0; border-top: 1px solid var(--ar-line);
-  /* Only the switch toggles: the row/label ignores pointer clicks, so clicking the
-     text does nothing. Keyboard focus/activation and the label→input association (the
-     screen-reader name) are unaffected — pointer-events is mouse/touch only. */
+  /* The switch and its NAME toggle the setting; the rest of the row does not. The row is a
+     <label>, so natively every pixel of it flips the checkbox — including the hint, which
+     runs to two lines and which you may well be trying to select or to click a link inside.
+     So the row opts out of pointer events and the two parts that should respond opt back in.
+     Keyboard focus/activation and the label→input association (the screen-reader name) are
+     unaffected: pointer-events is mouse/touch only. */
   cursor: default; pointer-events: none;
 }
 .ar-toggle:first-of-type { border-top: 0; padding-top: 2px; }
@@ -831,9 +837,17 @@
 .ar-toggle input:focus-visible + .ar-toggle__track { outline: 2px solid var(--ar-accent); outline-offset: 2px; }
 /* Links inside a hint stay clickable; the busy-lock still disables the switch mid-save. */
 .ar-toggle a { pointer-events: auto; }
-.ar-toggle[data-busy] .ar-toggle__track { pointer-events: none; }
+.ar-toggle[data-busy] .ar-toggle__track,
+.ar-toggle[data-busy] .ar-toggle__text strong { pointer-events: none; }
 .ar-toggle__text { display: flex; flex-direction: column; gap: 1px; }
-.ar-toggle__text strong { font-size: 14px; font-weight: 600; }
+/* The setting's name is a second hit target for the switch beside it — a small control
+   deserves a big label. The hint below stays inert, so selecting it or following a link in
+   it can't flip the setting by accident. */
+.ar-toggle__text strong {
+  font-size: 14px; font-weight: 600;
+  pointer-events: auto; cursor: pointer;
+  align-self: flex-start; /* don't stretch the hit area across the row's full width. */
+}
 .ar-toggle__text small { color: var(--ar-ink-soft); font-size: 12px; }
 
 /* "Check an IP" tool (AI Access) — a quiet inset utility below the verification toggles. */
@@ -1429,7 +1443,7 @@ select.ar-input {
    "open a view/test" buttons so it's never mistaken for a live check. Reuses ar-spin. */
 .ar-card__titlewrap { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .ar-card__titlewrap .ar-card__title { margin-bottom: 0; }
-.ar-readiness__refresh {
+.ar-readiness__refresh, .ar-log__refresh {
   flex: 0 0 auto;
   display: inline-flex; align-items: center; justify-content: center;
   width: 30px; height: 30px; padding: 0;
@@ -1437,12 +1451,12 @@ select.ar-input {
   background: transparent; color: var(--ar-ink-soft);
   cursor: pointer;
 }
-.ar-readiness__refresh:hover:not(:disabled) { background: var(--ar-surface-2); color: var(--ar-ink); }
-.ar-readiness__refresh:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; }
-.ar-readiness__refresh:disabled { cursor: default; opacity: 0.65; }
-.ar-readiness__refresh.is-busy svg { animation: ar-spin 0.8s linear infinite; }
+.ar-readiness__refresh:hover:not(:disabled), .ar-log__refresh:hover:not(:disabled) { background: var(--ar-surface-2); color: var(--ar-ink); }
+.ar-readiness__refresh:focus-visible, .ar-log__refresh:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; }
+.ar-readiness__refresh:disabled, .ar-log__refresh:disabled { cursor: default; opacity: 0.65; }
+.ar-readiness__refresh.is-busy svg, .ar-log__refresh.is-busy svg { animation: ar-spin 0.8s linear infinite; }
 @media (prefers-reduced-motion: reduce) {
-  .ar-readiness__refresh.is-busy svg { animation: none; }
+  .ar-readiness__refresh.is-busy svg, .ar-log__refresh.is-busy svg { animation: none; }
 }
 
 /* Live self-check results — "what agents actually receive". */
@@ -2005,27 +2019,86 @@ button.ar-act-more:hover { color: var(--ar-ink); }
 }
 .ar-ai__byday { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--ar-line); }
 
+/* Dashboard summary: a read-only sparkline of AI-referred visits per day. Deliberately
+   NOT the interactive .ar-act-spark (whose bars are buttons that open a day report) —
+   this one only shows the shape of the month, and the drill-down lives on its own screen. */
+.ar-refspark { display: flex; align-items: flex-end; gap: 3px; height: 52px; margin: 20px 0 6px; }
+.ar-refspark__bar {
+  flex: 1 1 0; min-height: 2px; border-radius: 2px 2px 0 0; background: var(--ar-accent);
+  transition: height 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ar-refspark__bar.is-zero { background: var(--ar-line); height: 2px !important; }
+
+/* The link at the foot of a dashboard summary card, through to the screen that holds the
+   same data in full. Shared by "Traffic from AI" → AI traffic and "Recent requests" →
+   Request log: one pattern, because it is one relationship. */
+.ar-card__more {
+  display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
+  margin: 22px 0 0; padding-top: 16px; border-top: 1px solid var(--ar-line);
+}
+.ar-card__more .ar-linkbtn { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
+.ar-card__more .ar-linkbtn svg { transition: transform 0.18s ease; }
+.ar-card__more .ar-linkbtn:hover svg { transform: translateX(2px); }
+@media (prefers-reduced-motion: reduce) { .ar-card__more .ar-linkbtn svg { transition: none; } }
+.ar-card__morenote { font-size: 12px; color: var(--ar-ink-faint); }
+
+/* AI traffic screen: the cards stack, and the report card's title carries a refresh. */
+.ar-aitraffic { display: grid; gap: 20px; }
+/* The filters sit inside the card, not above it, so they read as narrowing THIS report. */
+.ar-aitraffic .ar-log__filters { margin: 18px 0 4px; }
+/* This row has four controls, not the request log's seven, so it wraps to two lines rather
+   than three or four — and a wrapped line holding only "To" would let that date field grow
+   to the full card width. The shared wrap rule zeroes the date basis along with everything
+   else; here it must not. A date input has one right size, whatever room is going spare. */
+/* Between the wrap breakpoint and the phone one, the shared bases are cut for seven fields
+   and a full User-Agent. Four fields and a short path prefix fit one line at bases this
+   size, so the row stays a row until the card is genuinely too narrow for it. */
+@media (max-width: 1200px) and (min-width: 783px) {
+  .ar-aitraffic .ar-log__field { flex: 1 1 130px; }
+  .ar-aitraffic .ar-log__field--ua { flex: 1 1 170px; }
+}
+/* AFTER the rules above, and matching their specificity, so it wins on source order: a date
+   input has one right size, whatever room is going spare. Otherwise a wrapped line holding
+   only "To" lets it grow to the full card width. */
+.ar-aitraffic .ar-log__field--date { flex: 0 1 150px; }
+/* Says out loud what the numbers below are a slice of — a filtered card that looks exactly
+   like an unfiltered one is how a reader mistakes a subset for the whole. */
+.ar-ai__filternote {
+  margin: 14px 0 0; font-size: 12.5px; color: var(--ar-ink-soft);
+}
+.ar-ai__filternote strong { color: var(--ar-ink); }
+
 /* ---- Traffic from AI: per-day drill-down -------------------------------- */
 .ar-aiday { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
 .ar-aiday__row {
   display: grid; grid-template-columns: minmax(0, 1fr) 90px auto auto; align-items: center; gap: 12px;
-  width: 100%; margin: 0; padding: 6px 0; border: 0; background: transparent;
+  /* Bleed 8px each side (width + negative margin) so the hover highlight has breathing
+     room past the content, while the padding keeps the resting content aligned as before. */
+  width: calc(100% + 16px); margin: 0 -8px; padding: 6px 8px; border: 0; background: transparent;
   cursor: pointer; text-align: left; color: inherit;
+  border-radius: 6px; transition: background-color 0.12s ease;
 }
-.ar-aiday__row:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; border-radius: 4px; }
+.ar-aiday__row:hover { background: #f4f0e6; }
+.ar-aiday__row:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; border-radius: 6px; }
 .ar-aiday__date { font-size: 13px; color: var(--ar-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ar-aiday__n { font-family: var(--ar-mono); font-size: 12px; color: var(--ar-ink-soft); text-align: right; min-width: 24px; }
 .ar-aiday__chev { color: var(--ar-ink-faint); opacity: 0.7; transition: transform 0.2s ease, opacity 0.15s ease; }
 .ar-aiday__row:hover .ar-aiday__chev { opacity: 1; color: var(--ar-ink-soft); }
 .ar-aiday__chev.is-open { transform: rotate(180deg); }
+/* min-width:0 at BOTH list levels. A grid item's default is min-width:auto — its
+   min-content width — and here that is the un-wrappable <code> path, so the row simply
+   refused to shrink: on a narrow card the path ran past the edge and pushed the hit count
+   clean out of view. The path's own ellipsis can only bite once its ancestors may shrink. */
+.ar-aiday__item { min-width: 0; }
 .ar-aiday__detail {
   margin: 0 0 8px 2px; padding: 6px 0 2px 12px; list-style: none; display: grid; gap: 7px;
   border-left: 2px solid var(--ar-line);
+  min-width: 0;
 }
 /* Flex (not grid): a grid item defaults to justify-self:stretch, which made the
    <code> path fill its column — and wp-admin's global code background then painted
    a full-width bar. Flex items size to content, so the path stays a small chip. */
-.ar-aivis { display: flex; align-items: center; gap: 8px; font-size: 12.5px; padding: 1px 0; }
+.ar-aivis { display: flex; align-items: center; gap: 8px; font-size: 12.5px; padding: 1px 0; min-width: 0; }
 .ar-aivis__src { flex: 0 0 auto; font-weight: 600; color: var(--ar-ink); white-space: nowrap; }
 .ar-aivis__arr { flex: 0 0 auto; color: var(--ar-ink-faint); }
 .ar-aivis__path {
@@ -2033,6 +2106,10 @@ button.ar-act-more:hover { color: var(--ar-ink); }
   background: var(--ar-surface-2); border: 1px solid var(--ar-line); padding: 1px 6px; border-radius: 3px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+/* The loading / error line inside an opened day, before its rows arrive. */
+.ar-aivis--muted { color: var(--ar-ink-faint); font-size: 12px; gap: 10px; }
+.ar-aivis__path.is-copyable { cursor: pointer; transition: background-color 0.12s ease; }
+.ar-aivis__path.is-copyable:hover { background: #e6e4dd; }
 .ar-aivis__n { margin-left: auto; flex: 0 0 auto; font-family: var(--ar-mono); font-size: 12px; color: var(--ar-ink-soft); }
 @media (prefers-reduced-motion: reduce) { .ar-aiday__chev { transition: opacity 0.15s ease; } }
 
@@ -2651,3 +2728,222 @@ a.ar-about-proto__v:hover { text-decoration: underline; }
   line-height: 1.55;
   letter-spacing: 0.09em;
 }
+
+/* ---- Request log ---------------------------------------------------------
+   The per-request view. Reuses .ar-act-table/.ar-act-reqs from the activity
+   feed so a row looks identical in both places; only the filter bar, the
+   pivot affordance and the pager are new. */
+
+/* A grid item's default min-width:auto is its CONTENT's minimum, so a wide table
+   of nowrap User-Agents blows the column open and slides under the rail. .ar__main
+   already sets min-width:0 on itself; each child has to opt in too (see .ar-act). */
+.ar-log { min-width: 0; }
+.ar-log .ar-card__head { margin-bottom: 18px; }
+
+/* The activity feed caps its table at 340px because it's one card among many. This is a
+   page whose whole job is the table: let it run its full height and scroll the page. */
+.ar-log .ar-act-reqs { max-height: none; }
+
+/* A full User-Agent is ~120 chars and pushes the table past the column, which shoves
+   "Seen" — the column you actually scan — off the right edge behind a horizontal
+   scrollbar. Truncate it; the full string stays in the title attribute. */
+.ar-log .ar-act-feed__ua {
+  display: inline-block; max-width: 46ch; vertical-align: middle;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ar-log .ar-act-table { min-width: 0; }
+.ar-log .ar-act-table td:last-child, .ar-log .ar-act-table th:last-child { text-align: right; padding-right: 2px; }
+
+.ar-log__filters {
+  padding: 14px 16px; margin-bottom: 18px;
+  background: var(--ar-surface-2); border: 1px solid var(--ar-line); border-radius: var(--ar-radius);
+}
+/* One line of controls. Every field is flex:1 with min-width:0 so they compress together
+   rather than the last one wrapping alone; the User-Agent box takes the slack because it
+   holds the longest value, and the two dates size to their own picker. */
+.ar-log__row { display: flex; flex-wrap: nowrap; gap: 10px; align-items: flex-end; }
+.ar-log__field { display: flex; flex-direction: column; gap: 5px; flex: 1 1 0; min-width: 0; }
+.ar-log__field--ua { flex: 1.5 1 0; }
+/* `0 1 138px` not `0 0 auto`: a rigid basis leaves sub-pixel flex remainders nowhere to go
+   and the row overflows its container by a pixel. */
+.ar-log__field--date { flex: 0 1 138px; }
+.ar-log__label {
+  font-family: var(--ar-mono); font-size: 9px; letter-spacing: 0.09em;
+  text-transform: uppercase; color: var(--ar-ink-faint); white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+}
+/* A SelectMenu trigger is a button (it grows for its caret); the others are inputs. Pin one
+   height so the row's bottoms — and therefore its labels — line up. */
+/* WP admin's forms.css pins `min-height: 40px` on inputs, which outranks any height we set
+   on them — so the SelectMenu's <button> trigger was 38px and the inputs 40px, and the
+   labels above drifted 2px out of line. Adopt core's 40 rather than fight it. */
+.ar-log__field .ar-input { box-sizing: border-box; height: 40px; padding: 0 10px; font-size: 13px; }
+.ar-log__field--date .ar-input { font-family: var(--ar-mono); font-size: 12px; }
+
+/* A dropdown's trigger is as wide as its longest option ("Bytespider (ByteDance)") because
+   the value is nowrap. In a flex row that intrinsic minimum props every other control open
+   and the line overflows. Let the trigger shrink and ellipsis its own label instead. */
+.ar-log__field .ar-select, .ar-log__field .ar-select__btn { min-width: 0; }
+.ar-log__field .ar-select__value {
+  display: block; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+.ar-log__actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 14px; }
+.ar-log__actions .ar-btn { padding: 9px 22px; }
+
+/* A cell that filters the log onto its own value. Styled as text, not a button —
+   the affordance is the underline on hover, so the table stays a table. */
+.ar-log__pivot {
+  appearance: none; background: none; border: 0; padding: 0; cursor: pointer;
+  font: inherit; color: inherit; text-align: left;
+  border-bottom: 1px solid transparent;
+}
+.ar-log__pivot:hover { border-bottom-color: var(--ar-accent); }
+.ar-log__pivot:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; }
+
+.ar-log__verdict {
+  margin-left: 8px; padding: 1px 6px; border-radius: 3px;
+  font-family: var(--ar-mono); font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase;
+}
+.ar-log__verdict.is-verified { color: var(--ar-good); border: 1px solid currentColor; }
+.ar-log__verdict.is-spoofed  { color: var(--ar-bad);  border: 1px solid currentColor; }
+.ar-act-table tr.is-spoofed td { background: color-mix(in srgb, var(--ar-bad) 5%, transparent); }
+
+.ar-log__seen { color: var(--ar-ink-faint); font-family: var(--ar-mono); font-size: 11px; }
+
+.ar-log__empty, .ar-log__error {
+  padding: 28px 0; color: var(--ar-ink-soft); font-size: 13px; text-align: center;
+}
+.ar-log__error { color: var(--ar-bad); text-align: left; }
+
+.ar-log__foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  flex-wrap: wrap; margin-top: 16px;
+}
+.ar-log__count { margin: 0; font-size: 13px; color: var(--ar-ink-soft); }
+.ar-log__pager { display: flex; gap: 10px; }
+.ar-log__pager .ar-btn { padding: 9px 18px; }
+
+/* The rule spans the card; only the prose is measured. `max-width` on the <p> itself would
+   shorten the border with it, leaving it stopping short of the right edge. */
+.ar-log__note {
+  margin: 14px 0 0; padding-top: 14px; border-top: 1px solid var(--ar-line);
+  font-size: 12px; line-height: 1.6; color: var(--ar-ink-faint);
+}
+.ar-log__note > span { display: block; max-width: 90ch; }
+
+/* Seven controls stop being readable well before the phone breakpoint — let them wrap
+   into rows as soon as each would be squeezed under ~120px. */
+@media (max-width: 1200px) {
+  .ar-log__row { flex-wrap: wrap; gap: 12px 14px; }
+  .ar-log__field { flex: 1 1 150px; }
+  .ar-log__field--ua { flex: 1 1 220px; }
+}
+@media (max-width: 782px) {
+  .ar-log__field, .ar-log__field--ua { flex: 1 1 100%; }
+  .ar-log__field--date { width: 100%; }
+  .ar-log__actions .ar-btn { flex: 1 1 auto; }
+}
+
+/* ---- "More" nav menu -----------------------------------------------------
+   Holds the occasional screens (Request log, AI Visibility, About). A sibling of
+   .ar__tabs rather than a child, because that nav is an overflow-x scroller and
+   would clip this menu. */
+.ar__more { flex: 0 0 auto; position: relative; display: flex; align-items: stretch; }
+.ar__more-btn { gap: 6px; }
+.ar__more-caret { display: inline-flex; align-items: center; transition: transform 0.15s; }
+.ar__more.is-open .ar__more-caret { transform: rotate(180deg); }
+
+/* The panel floats ABOVE the bar, so it sits on --ar-surface (the lightest paper), not on
+   --ar-paper — which is the page background and made the menu read as a sunken box rather
+   than a sheet lifted off the page. Two shadows: a tight contact edge, and a long soft cast. */
+.ar__more-menu {
+  /* `left` is set inline by positionMore(), which slides the panel inward when the trigger
+     sits near the window edge. The value here is only the pre-measurement default. */
+  position: absolute; top: calc(100% + 5px); left: -6px; z-index: 30;
+  min-width: 208px; max-width: calc(100vw - 24px); padding: 5px;
+  display: flex; flex-direction: column;
+  background: var(--ar-surface);
+  border: 1px solid var(--ar-line-strong);
+  /* One step up from --ar-radius (4px): a lifted sheet is softer than a flush card. */
+  border-radius: 7px;
+  box-shadow: 0 1px 2px rgba(27, 25, 19, 0.05), 0 18px 36px -20px rgba(27, 25, 19, 0.5);
+  animation: ar-more-in 0.13s cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: top left;
+}
+@keyframes ar-more-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to   { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) { .ar__more-menu { animation: none; } }
+
+/* Sentence-case SANS, not the bar's mono eyebrow. Uppercase mono gives every row the same
+   rectangular silhouette, so a stacked column of them has no word-shape to scan and reads
+   as a pile of tags. In this design system sans is what a human reads; mono-uppercase is
+   metadata. A destination name is the former. */
+.ar__more-item {
+  appearance: none; background: none; border: 0; cursor: pointer;
+  display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: center;
+  column-gap: 10px; width: 100%;
+  text-align: left; white-space: nowrap;
+  padding: 8px 10px; border-radius: var(--ar-radius);
+  font-family: var(--ar-sans); font-size: 13.5px; font-weight: 500; letter-spacing: 0;
+  text-transform: none; line-height: 1.25;
+  color: var(--ar-ink-soft);
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+@media (prefers-reduced-motion: reduce) { .ar__more-item { transition: none; } }
+.ar__more-icon { grid-column: 1; color: var(--ar-ink-faint); transition: color 0.12s ease; }
+.ar__more-item-label { grid-column: 2; }
+
+.ar__more-item:hover:not(:disabled) { background: var(--ar-surface-2); color: var(--ar-ink); }
+.ar__more-item:hover:not(:disabled) .ar__more-icon { color: var(--ar-ink-soft); }
+.ar__more-item:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: -2px; }
+
+/* The screen you're on. A wash of the accent at 8% plus an accent icon — no inset rail,
+   which is the tab bar's idiom and the very thing that made this feel like tabs. */
+.ar__more-item.is-active { background: rgba(20, 107, 100, 0.08); color: var(--ar-ink); }
+.ar__more-item.is-active .ar__more-icon { color: var(--ar-accent); }
+
+/* Listed but unreachable: the feature exists, it's just switched off. Greying it out
+   teaches where the feature lives; hiding it leaves a hole nobody discovers. */
+.ar__more-item.is-disabled { cursor: default; color: var(--ar-ink-faint); }
+.ar__more-item.is-disabled .ar__more-icon { opacity: 0.55; }
+.ar__more-item-note {
+  grid-column: 2; margin-top: 2px;
+  font-family: var(--ar-sans); font-size: 11px; font-weight: 400; letter-spacing: 0;
+  color: var(--ar-ink-faint);
+}
+
+/* About is reference material, not a working screen. Full-bleed through the panel padding:
+   an inset rule reads as decoration, a rule that touches both walls reads as a division. */
+.ar__more-sep { height: 1px; margin: 5px -5px; background: var(--ar-line); }
+
+/* On a narrow admin the bar gets tight: shrink the gap before anything scrolls. */
+@media (max-width: 960px) {
+  .ar__bar { gap: 16px; }
+  .ar__tabs { gap: 16px; }
+}
+
+/* A feature named for the screen it unlocks, with the literal mechanism in a quieter
+   aside beside it: "AI Visibility (Track AI citations)". */
+.ar-toggle__sub {
+  margin-left: 7px;
+  font-weight: 400; font-size: 11px;
+  color: var(--ar-ink-faint);
+}
+
+/* The Visit-log retention note: says what the Dashboard shows vs what the log keeps, and
+   which data this setting deliberately does NOT govern (flagged IPs). */
+.ar-log-note {
+  margin: 18px 0 0; padding-top: 14px; border-top: 1px solid var(--ar-line);
+  font-size: 12px; line-height: 1.65; color: var(--ar-ink-soft); max-width: 78ch;
+}
+.ar-log-note strong { color: var(--ar-ink); font-weight: 600; }
+/* The two dropdowns sit in .ar-field--inline rows; give the control a sane width so the
+   "50,000 rows · ≈ 14–33 MB" label isn't crushed. */
+.ar-field--inline .ar-select { flex: 0 1 320px; min-width: 0; }
+/* "Keep records for" is twice the width of "Size cap", so without a reserved label column
+   the two dropdowns start at different x. Fixed basis, no shrink: one column, aligned. */
+.ar-field--log > label { flex: 0 0 132px; }
