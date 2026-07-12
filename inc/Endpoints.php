@@ -92,7 +92,8 @@ final class Endpoints {
 			return;
 		}
 
-		$path = Request::path();
+		$uri  = isset( $_SERVER['REQUEST_URI'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ) ) : '/';
+		$path = '/' . ltrim( (string) wp_parse_url( $uri, PHP_URL_PATH ), '/' );
 
 		// Guarantee a 200 robots.txt. WordPress's virtual robots.txt can come back 404
 		// on some hosts — the body is served but the status is wrong, which a strict
@@ -115,13 +116,6 @@ final class Endpoints {
 			$this->send( $this->llms->llms_full_txt(), 'text/plain', 'llms-full.txt' );
 		}
 
-		// /auth.md — how agents authenticate here, generated from the live OAuth/MCP
-		// config. Always served (public reading has an auth story too: "none needed"),
-		// but a real file on disk wins, same as robots.txt.
-		if ( '/auth.md' === $path && ! $this->yields( 'auth_md' ) && ! file_exists( Paths::site_root() . 'auth.md' ) ) {
-			$this->send( ( new AuthMd( $this->settings ) )->markdown(), 'text/markdown', 'auth.md' );
-		}
-
 		// The change feed: recently added/updated content as JSON, with a `?since=`
 		// delta filter. Freshness is the point, so it gets a short edge max-age.
 		if ( '/agentimus-changes.json' === $path && $this->settings->enabled( 'enable_changes' ) && ! $this->yields( 'changes' ) ) {
@@ -131,30 +125,9 @@ final class Endpoints {
 			$this->send( Changes::document( $this->settings, $since ), 'application/json', 'changes', 300 );
 		}
 
-		// The PROMOTED sitemap lives at core's own /wp-sitemap.xml — the address
-		// the world registers in search consoles — and every other sitemap door
-		// answers with a permanent redirect instead of a 404, so a registration
-		// made years ago (or under an earlier Agentimus, whose takeover briefly
-		// 404'd this path) heals on the crawler's next retry. Promotion-only:
-		// route_for() passes everything through when core or a suite owns these
-		// addresses. Runs at template_redirect 0, ahead of core's own renderer.
-		$sitemap_route = Sitemap::route_for( $path );
-		if ( 'index' === $sitemap_route ) {
-			$body = Sitemap::body( Sitemap::PATH );
-			if ( '' !== $body ) {
-				$this->send( $body, 'application/xml', 'sitemap' );
-			}
-		}
-		if ( 'redirect' === $sitemap_route ) {
-			wp_safe_redirect( home_url( Sitemap::INDEX_PATH ), 301 );
-			exit;
-		}
-
 		// The opt-in fallback sitemap (index + paginated sub-sitemaps) — served
 		// only while Agentimus actually owns the sitemap (core/SEO absent), so we
-		// never shadow another plugin's file. Under promotion the index request
-		// never reaches here (redirected above); sub-sitemaps still serve from
-		// this prefix in both modes.
+		// never shadow another plugin's file.
 		if ( 0 === strpos( $path, '/agentimus-sitemap' ) && '.xml' === substr( $path, -4 ) ) {
 			if ( 'agentimus' === Sitemap::detect()['source'] ) {
 				$body = Sitemap::body( $path );
@@ -182,38 +155,20 @@ final class Endpoints {
 				$post_id = url_to_postid( home_url( $clean ) );
 			}
 			if ( $post_id && $this->post_in_scope( $post_id ) ) {
-				$post = get_post( $post_id );
-				// Mirror Markdown::post()'s own gate: only a published, unprotected
-				// post may answer. Otherwise fall through to WordPress's real 404
-				// rather than send a cacheable 200 body of "# Not found" — a soft-404
-				// and a weak existence oracle for private / scheduled slugs.
-				if ( $post && 'publish' === $post->post_status && '' === (string) $post->post_password ) {
-					$this->send( MarkdownCache::post( $post_id ), 'text/markdown', 'markdown', 3600, $post_id );
-				}
+				$this->send( MarkdownCache::post( $post_id ), 'text/markdown', 'markdown' );
 			}
-			return; // Unknown / out-of-scope / non-public .md path: let WordPress 404 normally.
+			return; // Unknown / out-of-scope .md path: let WordPress 404 normally.
 		}
 
-		// Content negotiation on the resolved view — OFF by default; see
-		// {@see negotiates_markdown()} for why.
-		if ( ! self::negotiates_markdown() ) {
-			return;
-		}
+		// Content negotiation on the resolved view.
 		$accept = isset( $_SERVER['HTTP_ACCEPT'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_ACCEPT'] ) ) : '';
-		if ( ! self::prefers_markdown( $accept ) ) {
-			// The HTML variant of a negotiable URL must declare that it varies by
-			// Accept — send() already does for the markdown variant — or a shared
-			// cache that stored the HTML hands it to an agent asking for markdown
-			// (and the markdown to humans, whichever landed in cache first).
-			if ( ! headers_sent() ) {
-				header( 'Vary: Accept', false );
-			}
+		if ( false === stripos( $accept, 'text/markdown' ) ) {
 			return;
 		}
 		if ( is_singular() ) {
 			$id = get_queried_object_id();
 			if ( $id && $this->post_in_scope( $id ) ) {
-				$this->send( MarkdownCache::post( $id ), 'text/markdown', 'markdown', 3600, $id );
+				$this->send( MarkdownCache::post( $id ), 'text/markdown', 'markdown' );
 			}
 		}
 		if ( is_front_page() || is_home() || is_archive() || is_search() ) {
@@ -271,7 +226,8 @@ final class Endpoints {
 			header( 'X-Content-Type-Options: nosniff' );
 			CacheHeaders::send( HOUR_IN_SECONDS );
 		}
-		if ( ! Request::is_head() ) {
+		$is_head = isset( $_SERVER['REQUEST_METHOD'] ) && 'HEAD' === strtoupper( sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) );
+		if ( ! $is_head ) {
 			echo $body; // phpcs:ignore WordPress.Security.EscapeOutput -- plain-text robots.txt payload.
 		}
 		exit;
@@ -298,139 +254,13 @@ final class Endpoints {
 	 * @param int    $max_age      Cache-Control max-age (seconds) for cacheable
 	 *                             (non-markdown) bodies. Defaults to one hour.
 	 */
-	/**
-	 * Whether a PAGE URL may answer with its markdown twin for a client that asks
-	 * for it (`Accept: text/markdown`). **Off by default since 1.21.2.**
-	 *
-	 * One URL answering with two different bodies is safe only if every cache in
-	 * front of the site honours the "never store this" instruction the markdown
-	 * answer carries — `Cache-Control`, `CDN-Cache-Control`, Cloudflare's own
-	 * vendor header and nginx's `X-Accel-Expires`, all saying "don't store"
-	 * (see {@see markdown_no_store_headers()}).
-	 *
-	 * Real CDNs don't. A Cloudflare "Cache Everything" rule with an Edge TTL
-	 * overrides *every* cache directive an origin can send, and no mainstream CDN
-	 * varies its cache key on `Vary: Accept`. The failure this caused in the wild:
-	 * an AI crawler — which finds a new post through the change feed within seconds
-	 * of publication, so it is often the FIRST client to fetch it — asked a fresh
-	 * post for markdown, the edge stored that answer under the post's own URL, and
-	 * every human visitor was served raw markdown until the cache expired.
-	 *
-	 * There is no header that fixes that from the origin, and the site owner is not
-	 * the one who finds out — their readers are. So the convenience is off unless
-	 * asked for, and the safe route is the default: the `.md` twin is a DISTINCT URL,
-	 * cache-safe by construction, advertised in the page's `Link` header, in llms.txt
-	 * and in the discovery documents. Agents lose nothing.
-	 *
-	 * Turn it back on where you know the caching is sound (no CDN, or one that
-	 * honours `no-store`):
-	 *
-	 *     add_filter( 'agentimus_negotiate_markdown', '__return_true' );
-	 *
-	 * @return bool
-	 */
-	public static function negotiates_markdown() {
-		/**
-		 * Whether a page URL may answer with markdown for a client that asks for it.
-		 *
-		 * @param bool $enabled Default false — see the method docblock for the CDN
-		 *                      cache-poisoning failure this default prevents.
-		 */
-		return (bool) apply_filters( 'agentimus_negotiate_markdown', false );
-	}
-
-	/**
-	 * Whether an Accept header asks for markdown IN PREFERENCE TO HTML.
-	 *
-	 * The old test was `stripos( $accept, 'text/markdown' )`, which ignored quality
-	 * values entirely: `Accept: text/html;q=0.9, text/markdown;q=0.8` — a client that
-	 * plainly prefers HTML — was answered with markdown. RFC 9110 §12.5.1 says the
-	 * client's preference IS the q value, so honour it: markdown must be listed, and
-	 * must outrank HTML strictly. A tie goes to HTML, because the page URL's own
-	 * media type is HTML and a caller that wants markdown badly enough can say so
-	 * (or fetch the `.md` twin).
-	 *
-	 * A wildcard (`*\/*`) never grants markdown — it says "anything", not "markdown" —
-	 * so curl's default Accept, and every browser's, leave the page as HTML. That
-	 * matters beyond correctness: the fewer clients that can be answered with markdown
-	 * at a page URL, the fewer that can poison a shared cache with it.
-	 *
-	 * @param string $accept Raw Accept header.
-	 * @return bool
-	 */
-	public static function prefers_markdown( $accept ) {
-		$accept = strtolower( trim( (string) $accept ) );
-		if ( '' === $accept || false === strpos( $accept, 'text/markdown' ) ) {
-			return false;
-		}
-
-		$q = array();
-		foreach ( explode( ',', $accept ) as $part ) {
-			$bits = explode( ';', trim( $part ) );
-			$type = trim( array_shift( $bits ) );
-			if ( '' === $type ) {
-				continue;
-			}
-			$weight = 1.0;
-			foreach ( $bits as $param ) {
-				$param = trim( $param );
-				if ( 0 === strpos( $param, 'q=' ) ) {
-					$weight = (float) substr( $param, 2 );
-				}
-			}
-			// A repeated type keeps its highest weight.
-			if ( ! isset( $q[ $type ] ) || $weight > $q[ $type ] ) {
-				$q[ $type ] = $weight;
-			}
-		}
-
-		$markdown = isset( $q['text/markdown'] ) ? $q['text/markdown'] : 0.0;
-		$html     = max(
-			isset( $q['text/html'] ) ? $q['text/html'] : 0.0,
-			isset( $q['application/xhtml+xml'] ) ? $q['application/xhtml+xml'] : 0.0
-		);
-
-		return $markdown > 0.0 && $markdown > $html;
-	}
-
-	/**
-	 * The "never store this" instruction for a markdown body, in every dialect a
-	 * cache in front of the site reads. Markdown can share a URL with the HTML
-	 * page (content negotiation), so a shared cache that stored it would hand raw
-	 * markdown to human visitors — `Cache-Control` alone is not enough:
-	 *
-	 * - A CDN configured to override origin headers (Cloudflare "Cache Everything"
-	 *   with an Edge TTL, and the equivalent on other edges) rewrites it and caches
-	 *   the body anyway; `CDN-Cache-Control` takes precedence over `Cache-Control`
-	 *   at the edge, and Cloudflare's own vendor header outranks both.
-	 * - An origin-side nginx FastCGI/proxy cache is commonly configured to ignore
-	 *   `Cache-Control` outright (`fastcgi_ignore_headers`) — but nginx's own
-	 *   `X-Accel-Expires: 0` is still honoured unless it too is explicitly listed,
-	 *   and nginx consumes the header rather than forwarding it to clients.
-	 *
-	 * Pure so the full dialect set is pinned by a test and never silently narrows.
-	 *
-	 * @return string[] Header lines, ready for header().
-	 */
-	public static function markdown_no_store_headers() {
-		return array(
-			'Cache-Control: no-store, max-age=0',
-			'CDN-Cache-Control: no-store',
-			'Cloudflare-CDN-Cache-Control: no-store',
-			'X-Accel-Expires: 0',
-		);
-	}
-
-	private function send( $body, $content_type, $label = '', $max_age = 3600, $post_id = 0 ) {
+	private function send( $body, $content_type, $label = '', $max_age = 3600 ) {
 		// Optional hard enforcement (opt-in): deny denylisted/spoofed agents before
 		// we serve — and before we record a hit, so a blocked request never appears
 		// in the log as though it were served.
-		// The label rides along so a PROVEN-IMPOSTOR refusal can be recorded as
-		// refused (never as a read) — see Guard::maybe_block().
-		Guard::maybe_block( $label );
+		Guard::maybe_block();
 		if ( '' !== $label ) {
-			// A post's .md twin is a read of that post, counted against it like its HTML.
-			\Agentimus\Activity\Recorder::record( $label, false, '', (int) $post_id );
+			\Agentimus\Activity\Recorder::record( $label );
 		}
 		if ( ! headers_sent() ) {
 			status_header( 200 );
@@ -442,9 +272,8 @@ final class Endpoints {
 			header( 'Vary: Accept', false );
 
 			if ( 'text/markdown' === $content_type ) {
-				foreach ( self::markdown_no_store_headers() as $line ) {
-					header( $line );
-				}
+				// Negotiated markdown shares a URL with HTML; never let it be cached.
+				header( 'Cache-Control: no-store, max-age=0' );
 			} else {
 				// Stable URLs (llms.txt, the sitemap) are safe to cache; the change
 				// feed passes a shorter max-age since freshness is its whole point.
@@ -454,7 +283,8 @@ final class Endpoints {
 			}
 		}
 
-		if ( ! Request::is_head() ) {
+		$is_head = isset( $_SERVER['REQUEST_METHOD'] ) && 'HEAD' === strtoupper( sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) );
+		if ( ! $is_head ) {
 			echo $body; // phpcs:ignore WordPress.Security.EscapeOutput -- plain-text/markdown payload.
 		}
 		exit;
@@ -508,10 +338,7 @@ final class Endpoints {
 	 * entirely when the `link_headers` surface is ceded.
 	 */
 	public function link_headers() {
-		// headers_sent(): as ai_signal_headers() below. Nothing can be added to a
-		// response that has already begun, and trying only logs a warning over
-		// whatever emitted early.
-		if ( is_admin() || headers_sent() || $this->yields( 'link_headers' ) ) {
+		if ( is_admin() || $this->yields( 'link_headers' ) ) {
 			return;
 		}
 		if ( ! $this->link_present( 'api-catalog' ) ) {
@@ -573,34 +400,8 @@ final class Endpoints {
 		if ( ! $id || ! $this->post_in_scope( $id ) ) {
 			return '';
 		}
-		return self::markdown_url( (string) get_permalink( $id ) );
-	}
-
-	/**
-	 * The .md twin of a permalink, or '' when it has none. route() answers only a
-	 * PATH ending in .md, so a query-string permalink (plain permalinks' "?p=123",
-	 * or a post type without rewrites) has no twin — "?p=123.md" would be a dead
-	 * address. Every surface that advertises a twin builds it here.
-	 *
-	 * @param string $permalink The page's permalink.
-	 * @return string
-	 */
-	public static function markdown_url( $permalink ) {
-		$permalink = (string) $permalink;
-		if ( '' === $permalink || '' !== (string) wp_parse_url( $permalink, PHP_URL_QUERY ) ) {
-			return '';
-		}
-		return untrailingslashit( $permalink ) . '.md';
-	}
-
-	/**
-	 * Whether pages have .md twins at all: not on plain permalinks, where every
-	 * link is "?p=123". Gates the sentences that tell agents to append .md.
-	 *
-	 * @return bool
-	 */
-	public static function markdown_urls_work() {
-		return '' !== (string) get_option( 'permalink_structure', '' );
+		$permalink = get_permalink( $id );
+		return $permalink ? untrailingslashit( $permalink ) . '.md' : '';
 	}
 
 	/**
@@ -671,25 +472,9 @@ final class Endpoints {
 			$output = rtrim( $output ) . "\n\n" . implode( "\n", $new ) . "\nDisallow: /\n";
 		}
 
-		// 2b. The owner's own rules (Settings → Crawler Policy), appended exactly
-		// as written. APPEND-ONLY by design: the box can add to the generated file
-		// but never rewrite it, so an edit cannot break the Content-Signal or the
-		// trainer blocks above — and clearing the box is the whole reset. Placed
-		// before the sitemap guard so an owner writing their own Sitemap: line
-		// suppresses ours instead of duplicating it.
-		$extra = trim( (string) $this->settings->get( 'robots_extra', '' ) );
-		if ( '' !== $extra ) {
-			$output = rtrim( $output ) . "\n\n" . $extra . "\n";
-		}
-
-		// 3. Advertise a sitemap only if nobody else has — and never on an SEO
-		// suite's behalf: an active suite owns its own robots advertising (Yoast
-		// hooks this same filter at 99,999, far after us, so the stripos guard
-		// can't see its line yet — appending the suite's URL here would print it
-		// twice). With no suite, the detected sitemap is core's or our own, and
-		// neither advertises itself.
+		// 3. Advertise a sitemap only if nobody else has.
 		$sitemap = $this->sitemap_url();
-		if ( $sitemap && null === SeoContext::detected() && false === stripos( $output, 'sitemap:' ) ) {
+		if ( $sitemap && false === stripos( $output, 'sitemap:' ) ) {
 			$output = rtrim( $output ) . "\n\nSitemap: " . esc_url_raw( $sitemap ) . "\n";
 		}
 
@@ -761,7 +546,8 @@ final class Endpoints {
 			return;
 		}
 
-		$path = strtolower( Request::path() );
+		$uri  = isset( $_SERVER['REQUEST_URI'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ) ) : '/';
+		$path = strtolower( (string) wp_parse_url( $uri, PHP_URL_PATH ) );
 		if ( '/llms.txt' === $path || '/llms-full.txt' === $path || '/robots.txt' === $path
 			|| '.md' === substr( $path, -3 ) || 0 === strpos( $path, '/.well-known/' )
 			|| false !== strpos( $path, '/feed' ) ) {

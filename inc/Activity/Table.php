@@ -15,7 +15,7 @@ defined( 'ABSPATH' ) || exit;
 final class Table {
 
 	/** Bump when the schema changes to trigger a dbDelta upgrade. */
-	const VERSION        = '8';
+	const VERSION        = '4';
 	const VERSION_OPTION = 'agentimus_activity_db_version';
 
 	/**
@@ -63,17 +63,12 @@ final class Table {
   ua varchar(255) NOT NULL DEFAULT '',
   verdict tinyint(1) NOT NULL DEFAULT 0,
   network varchar(128) NOT NULL DEFAULT '',
-  signer varchar(64) NOT NULL DEFAULT '',
-  refused tinyint(1) NOT NULL DEFAULT 0,
-  path varchar(255) NOT NULL DEFAULT '',
-  post_id bigint(20) unsigned NOT NULL DEFAULT 0,
   hit_at datetime NOT NULL,
   PRIMARY KEY  (id),
   KEY hit_at (hit_at),
   KEY endpoint (endpoint),
   KEY agent (agent),
-  KEY ua (ua(191)),
-  KEY post_hit (post_id,hit_at)
+  KEY ua (ua(191))
 ) $collate;";
 
 		dbDelta( $sql );
@@ -85,11 +80,6 @@ final class Table {
 		// exist BEFORE recording the version.
 		self::ensure_column( 'verdict', 'tinyint(1) NOT NULL DEFAULT 0' );
 		self::ensure_column( 'network', "varchar(128) NOT NULL DEFAULT ''" );
-		self::ensure_column( 'signer', "varchar(64) NOT NULL DEFAULT ''" );
-		self::ensure_column( 'refused', 'tinyint(1) NOT NULL DEFAULT 0' ); // 1 = turned away at the door, never served. Excluded from every "what was read" total.
-		self::ensure_column( 'path', "varchar(255) NOT NULL DEFAULT ''" ); // WHICH page a `page` row read. '' on every other surface, and on rows older than the column.
-		self::ensure_column( 'post_id', 'bigint(20) unsigned NOT NULL DEFAULT 0' ); // WHICH POST a `page` or `markdown` row read. 0 = not a post, or a row older than the column {@see \Agentimus\PostTraffic::backfill()}.
-		self::ensure_index( 'post_hit', '(post_id,hit_at)' );
 
 		update_option( self::VERSION_OPTION, self::VERSION ); // Autoloaded: read on every boot by maybe_install(), so it belongs in the single alloptions load.
 	}
@@ -114,21 +104,12 @@ final class Table {
 	}
 
 	/**
-	 * Add an index when it is missing — the same guard as {@see ensure_column()}, for the
-	 * same reason: a per-post read without it scans every row in the log.
-	 *
-	 * @param string $name    Index name.
-	 * @param string $columns Parenthesised column list.
-	 * @return void
+	 * Drop the table and forget the version (used by uninstall).
 	 */
-	private static function ensure_index( $name, $columns ) {
+	public static function drop() {
 		global $wpdb;
-		$table  = self::name();
-		$exists = $wpdb->get_var( $wpdb->prepare( "SHOW INDEX FROM $table WHERE Key_name = %s", $name ) ); // phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is our own prefix-derived name; the name is bound.
-		if ( $exists ) {
-			return;
-		}
-		$wpdb->query( "ALTER TABLE $table ADD KEY $name $columns" ); // phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- our own literals, not user input.
+		$table = self::name();
+		$wpdb->query( "DROP TABLE IF EXISTS $table" ); // phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- schema teardown; $table is our own prefix-derived name, not user input.
+		delete_option( self::VERSION_OPTION );
 	}
-
 }

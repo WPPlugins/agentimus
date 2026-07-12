@@ -4,12 +4,10 @@
  * surfaces (JSON-LD `description`, the per-page markdown lead) and, as a gap-only
  * fallback, the HTML `<meta name="description">`.
  *
- * The description is first an AEO/GEO signal: it tells an answer engine in one
- * sentence what a page is so it can be summarised and cited correctly. It is no
- * longer Agentimus's only search-facing field, though: in solo mode
- * ({@see SeoContext}) the {@see Seo} class covers titles — with Open Graph/X
- * cards and canonicals landing there too — while an installed SEO suite still
- * owns all of that in coexist mode.
+ * The description is an AEO/GEO signal, not an SEO field: it tells an answer engine
+ * in one sentence what a page is so it can be summarised and cited correctly. It is
+ * deliberately scoped to a single field — Agentimus is not an SEO plugin and does not
+ * manage titles, canonicals, robots or Open Graph.
  *
  * This class is the SINGLE SOURCE OF TRUTH, exactly like {@see Topics}: Schema,
  * Markdown and the meta-tag emitter all call {@see for_post()} and emit whatever it
@@ -92,9 +90,7 @@ final class Description {
 		add_action( 'wp_head', array( $this, 'buffer_end' ), self::HEAD_BUFFER_CLOSE );
 
 		if ( is_admin() ) {
-			// No meta box of its own: the description renders as the top section of
-			// the shared "AI Description & Topics" box — {@see Topics::add_meta_box()}
-			// registers it and calls {@see render_meta_box()} for this half.
+			add_action( 'add_meta_boxes', array( $this, 'add_meta_box' ) );
 			add_action( 'save_post', array( $this, 'save' ), 10, 2 );
 			add_action( 'admin_enqueue_scripts', array( $this, 'assets' ) );
 		}
@@ -201,9 +197,7 @@ final class Description {
 	/**
 	 * The post's excerpt for the fallback: its MANUAL excerpt when set, otherwise a short
 	 * summary derived from the body. The derivation strips block delimiters, shortcodes and
-	 * tags off the RAW content, budgets {@see SUMMARY_WORDS}, then finishes at an honest
-	 * boundary ({@see finish_cut()}) — whole sentences when it can, an ellipsis-marked
-	 * clause or word cut when it can't. Deliberately NOT via
+	 * tags off the RAW content and trims to {@see SUMMARY_WORDS} — deliberately NOT via
 	 * get_the_excerpt()/`the_content`, whose off-loop run can blank the body on some sites
 	 * (see {@see Content::markdown_source()}), so the fallback stays robust where rendering
 	 * is not. Returns '' only when there is no manual excerpt and no body text at all.
@@ -222,74 +216,22 @@ final class Description {
 			return $manual;
 		}
 
-		// On a page a builder owns, post_content is the one place the body ISN'T
-		// (stale on Beaver Builder, a between-saves copy on Elementor) — a summary
-		// derived from it puts words in the meta description no visitor ever sees.
-		// PageBuilders keeps a cached plain-text render of the real body.
-		$content = PageBuilders::summary_text( $post );
-		if ( null === $content ) {
-			$content = (string) ( $post->post_content ?? '' );
-			if ( function_exists( 'excerpt_remove_blocks' ) ) {
-				$content = excerpt_remove_blocks( $content ); // Drop block delimiters, keep inner HTML.
-			}
-			$content = strip_shortcodes( $content );
-			$content = wp_strip_all_tags( $content );
-			$content = trim( (string) preg_replace( '/\s+/', ' ', $content ) );
+		$content = (string) ( $post->post_content ?? '' );
+		if ( function_exists( 'excerpt_remove_blocks' ) ) {
+			$content = excerpt_remove_blocks( $content ); // Drop block delimiters, keep inner HTML.
 		}
+		$content = strip_shortcodes( $content );
+		$content = wp_strip_all_tags( $content );
+		$content = trim( (string) preg_replace( '/\s+/', ' ', $content ) );
 		if ( '' === $content ) {
 			return '';
 		}
 
-		$window = wp_trim_words( $content, self::SUMMARY_WORDS, '' );
-		if ( $window === $content ) {
-			return $content; // Nothing was cut — the summary ends where the author ended it.
-		}
-		return self::finish_cut( $window );
-	}
-
-	/**
-	 * Finish a truncated prefix at an honest boundary. A blind word-count cut ends
-	 * mid-clause, and this line is SERVED — the meta description, the JSON-LD
-	 * description and the .md twin's opening blockquote all carry it — so it bit as
-	 * "a description nobody would quote" while every check passed. The ladder:
-	 *
-	 *   1. whole sentences — pull back to the last sentence end inside the cut
-	 *      (a complete sentence needs no continuation mark);
-	 *   2. a clause boundary, with an ellipsis saying honestly that the text goes on;
-	 *   3. a word boundary: strip dangling separators (Unicode-aware — a byte-wise
-	 *      rtrim would corrupt a multibyte dash), then the same honest ellipsis.
-	 *
-	 * Steps 1–2 hold out for a boundary past a third of the prefix, so a tiny first
-	 * sentence ("Yes.") can't shrink the whole summary to it. Offsets from
-	 * PREG_OFFSET_CAPTURE are bytes; every cut lands on a matched boundary, so the
-	 * byte substr can never split a multibyte character.
-	 *
-	 * @param string $prefix Text known to have been cut off a longer original.
-	 * @return string
-	 */
-	private static function finish_cut( $prefix ) {
-		$prefix = rtrim( (string) $prefix );
-		if ( '' === $prefix ) {
-			return '';
-		}
-
-		if ( preg_match_all( '/[.!?\x{2026}][)\]"\x{201D}\x{2019}\']*(?=\s|$)/u', $prefix, $m, PREG_OFFSET_CAPTURE ) ) {
-			$last = end( $m[0] );
-			$end  = $last[1] + strlen( $last[0] );
-			if ( $end >= strlen( $prefix ) / 3 ) {
-				return substr( $prefix, 0, $end );
-			}
-		}
-
-		if ( preg_match_all( '/[,;:\x{2014}\x{2013}\x{2012}\-·|](?=\s)/u', $prefix, $m, PREG_OFFSET_CAPTURE ) ) {
-			$last = end( $m[0] );
-			if ( $last[1] >= strlen( $prefix ) / 3 ) {
-				return rtrim( substr( $prefix, 0, $last[1] ) ) . '…';
-			}
-		}
-
-		$out = (string) preg_replace( '/[\s\x{2014}\x{2013}\x{2012}\-:;,|·]+$/u', '', $prefix );
-		return '' === $out ? '' : $out . '…';
+		$summary = wp_trim_words( $content, self::SUMMARY_WORDS, '' );
+		// Don't leave the summary dangling on a separator — a trailing em/en-dash, colon or
+		// comma from a mid-sentence cut reads as broken in a meta description. Unicode-aware
+		// (byte-wise rtrim would corrupt a multibyte dash); sentence punctuation is kept.
+		return (string) preg_replace( '/[\s\x{2014}\x{2013}\x{2012}\-:;,|·]+$/u', '', $summary );
 	}
 
 	/**
@@ -306,32 +248,16 @@ final class Description {
 	}
 
 	/**
-	 * Clip a string to a character length, multibyte-aware when the extension is present.
-	 * A value over the cap is cut at an honest boundary ({@see finish_cut()}) rather than
-	 * mid-word — this gate serves every surface, so a long manual excerpt or a
-	 * filter-supplied description must not leave the cap as a mid-clause chop either.
+	 * Clip a string to a character length, multibyte-aware when the extension is present,
+	 * trimming any trailing partial-word whitespace.
 	 *
 	 * @param string $value Value.
 	 * @param int    $len   Max characters.
 	 * @return string
 	 */
 	private static function clip( $value, $len ) {
-		$chars = function_exists( 'mb_strlen' ) ? mb_strlen( $value ) : strlen( $value );
-		if ( $chars <= $len ) {
-			return rtrim( $value );
-		}
-		// One character of head-room for the ellipsis a mid-text cut earns, so the
-		// result can never bust the cap.
-		$window = function_exists( 'mb_substr' ) ? mb_substr( $value, 0, $len - 1 ) : substr( $value, 0, $len - 1 );
-		// If the cap split a token (the next character is not a space), drop the
-		// partial token — finish_cut() can then treat the tail as whole words. Unless
-		// the window is ONE unbroken token (a long URL): a shortened token then beats
-		// an empty description.
-		$next = function_exists( 'mb_substr' ) ? mb_substr( $value, $len - 1, 1 ) : substr( $value, $len - 1, 1 );
-		if ( '' !== $next && ! preg_match( '/\s/u', $next ) && preg_match( '/\s/u', $window ) ) {
-			$window = (string) preg_replace( '/\S+$/u', '', $window );
-		}
-		return self::finish_cut( $window );
+		$out = function_exists( 'mb_substr' ) ? mb_substr( $value, 0, $len ) : substr( $value, 0, $len );
+		return rtrim( $out );
 	}
 
 	/**
@@ -495,6 +421,40 @@ final class Description {
 	}
 
 	/**
+	 * Add the "AI description" meta box to every agent-visible post type. Skipped when
+	 * the feature is off.
+	 */
+	public function add_meta_box() {
+		if ( ! self::enabled() ) {
+			return;
+		}
+		foreach ( Content::post_types() as $type ) {
+			add_meta_box(
+				'agentimus-description',
+				self::meta_box_title( __( 'AI description', 'agentimus' ) ),
+				array( $this, 'render_meta_box' ),
+				$type,
+				'side',
+				'default'
+			);
+		}
+	}
+
+	/**
+	 * A meta-box title prefixed with the Agentimus "A" mark (same mark as {@see Topics}),
+	 * so an owner sees at a glance which plugin owns the box. WordPress echoes meta-box
+	 * titles as raw HTML, so the inline SVG renders in the handle; it's decorative.
+	 *
+	 * @param string $text The plain-text title (already translated).
+	 * @return string
+	 */
+	private static function meta_box_title( $text ) {
+		$icon = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#146b64" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" style="flex:none">'
+			. '<rect x="2.6" y="2.6" width="18.8" height="18.8" rx="5.4"/><path d="M8.4 16.6 12 8 15.6 16.6"/><path d="M9.9 13.6H14.1"/></svg>';
+		return '<span style="display:inline-flex;align-items:center;gap:5px;white-space:nowrap">' . $icon . esc_html( $text ) . '</span>';
+	}
+
+	/**
 	 * Render the meta box: a one-line description field, a live character count, and a
 	 * preview of what agents will actually get — the typed value, or (when blank) the
 	 * excerpt fallback, so the author can see there is never a truly empty description.
@@ -523,15 +483,13 @@ final class Description {
 		// Mention the meta-description role only when the sub-option is actually on, so the
 		// box never promises something the settings have turned off.
 		/* translators: %s: the content type in lowercase, e.g. "post", "page", "product". */
-		$with_meta = __( 'One short sentence saying what this %s is about. AI assistants read it, and it becomes the page’s meta description unless an SEO plugin handles that.', 'agentimus' );
+		$with_meta = __( 'A one-line summary of this %s for AI assistants — feeds its structured data and plain-text version, and becomes the page meta description unless a dedicated SEO plugin manages it.', 'agentimus' );
 		/* translators: %s: the content type in lowercase, e.g. "post", "page", "product". */
-		$ai_only   = __( 'One short sentence saying what this %s is about, written for AI assistants.', 'agentimus' );
+		$ai_only   = __( 'A one-line summary of this %s for AI assistants — feeds its structured data and plain-text version.', 'agentimus' );
 
-		echo '<p class="agentimus-fieldhead"><label for="agentimus-description-input">'
-			. esc_html__( 'AI description', 'agentimus' ) . '</label></p>';
-		echo '<p class="agentimus-fieldhint">'
+		echo '<p><label for="agentimus-description-input">'
 			. esc_html( sprintf( self::meta_tag_enabled() ? $with_meta : $ai_only, $noun ) )
-			. '</p>';
+			. '</label></p>';
 
 		echo '<textarea id="agentimus-description-input" name="agentimus_description" class="widefat agentimus-desc__input" rows="3" maxlength="' . esc_attr( (string) self::MAX_LEN ) . '" placeholder="'
 			. esc_attr__( 'e.g. A plain-language guide to why the HTTP QUERY method exists and when to use it.', 'agentimus' ) . '">'
@@ -542,7 +500,7 @@ final class Description {
 		// Fallback hint: when the field is blank, show the excerpt-derived summary the
 		// surfaces will use instead, so "empty" never reads as "no description".
 		echo '<p class="agentimus-desc__fallback"' . ( '' === $fallback ? ' style="display:none"' : '' ) . '>'
-			. '<span class="agentimus-desc__fallback-label">' . esc_html__( 'If left blank, AI assistants will use:', 'agentimus' ) . '</span> '
+			. '<span class="agentimus-desc__fallback-label">' . esc_html__( 'If left blank, agents will use:', 'agentimus' ) . '</span> '
 			. '<span class="agentimus-desc__fallback-text">' . esc_html( $fallback ) . '</span></p>';
 
 		echo '</div>';
@@ -616,9 +574,8 @@ JS;
 	 * @return string
 	 */
 	private static function inline_css() {
-		// (No own-box .hndle rule anymore — the shared box's handle styling
-		// lives with Topics, which registers the container.)
-		return '.agentimus-desc__count{margin:4px 0 0;color:#646970;font-size:12px}'
+		return '#agentimus-description .hndle{white-space:nowrap}'
+			. '.agentimus-desc__count{margin:4px 0 0;color:#646970;font-size:12px}'
 			. '.agentimus-desc__count.is-over{color:#bd8600}'
 			. '.agentimus-desc__fallback{margin:8px 0 0;padding:6px 8px;background:#f0f6fc;border-left:3px solid #72aee6;border-radius:2px;font-size:12px;color:#2c3338;line-height:1.5}'
 			. '.agentimus-desc__fallback-label{font-weight:600;color:#1d2327}';
@@ -633,7 +590,19 @@ JS;
 	 * @param \WP_Post $post    Post — unused (kept for the save_post signature).
 	 */
 	public function save( $post_id, $post ) {
-		if ( ! MetaSave::verified( $post_id, self::NONCE ) ) {
+		if ( ! isset( $_POST[ self::NONCE ] ) ) {
+			return; // Not our form (quick-edit, REST, autosave-only, …).
+		}
+		if ( ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST[ self::NONCE ] ) ), self::NONCE ) ) {
+			return;
+		}
+		if ( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE ) {
+			return;
+		}
+		if ( wp_is_post_revision( $post_id ) ) {
+			return;
+		}
+		if ( ! current_user_can( 'edit_post', $post_id ) ) {
 			return;
 		}
 
@@ -646,4 +615,38 @@ JS;
 		}
 	}
 
+	/**
+	 * Description coverage across published, agent-visible content, for the Readiness
+	 * report: how many such posts have their own description (explicit meta or a manual
+	 * excerpt that the resolver will use). Cheap — counts, no per-post render.
+	 *
+	 * @return array{total:int,with_description:int}
+	 */
+	public static function coverage() {
+		$types = Content::post_types();
+
+		$total = 0;
+		foreach ( $types as $type ) {
+			$counts = wp_count_posts( $type );
+			if ( is_object( $counts ) && isset( $counts->publish ) ) {
+				$total += (int) $counts->publish;
+			}
+		}
+
+		$with = 0;
+		global $wpdb;
+		if ( ! empty( $types ) && isset( $wpdb ) && is_object( $wpdb ) ) {
+			$placeholders = implode( ', ', array_fill( 0, count( $types ), '%s' ) );
+			// A page "has" a description if it carries our meta OR a manual excerpt — both
+			// resolve to a non-empty description without an author writing one here.
+			$args = array_merge( array( self::META ), $types );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			$with = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(DISTINCT p.ID) FROM {$wpdb->posts} p LEFT JOIN {$wpdb->postmeta} m ON ( m.post_id = p.ID AND m.meta_key = %s ) WHERE p.post_status = 'publish' AND p.post_type IN ($placeholders) AND ( ( m.meta_value IS NOT NULL AND m.meta_value <> '' ) OR ( p.post_excerpt <> '' ) )", $args ) );
+		}
+
+		return array(
+			'total'            => $total,
+			'with_description' => $with,
+		);
+	}
 }

@@ -2,8 +2,8 @@
 /**
  * Plugin Name:       Agentimus
  * Plugin URI:        https://github.com/heera/agentimus
- * Description:       Make your site agent-ready (llms.txt, markdown, JSON-LD, a /.well-known discovery document, AI-crawl controls, agent-activity log) AND let the AI tools you use operate it over MCP — read your data and, opt-in, draft/edit/publish posts. Lightweight, no SEO bloat.
- * Version:           1.57.1
+ * Description:       An AI-discovery layer for your site: a /.well-known discovery document, machine-readable pages (llms.txt, markdown, JSON-LD), AI-crawl controls, and a first-party agent-activity log. Lightweight, no SEO bloat.
+ * Version:           1.20.1
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * Author:            Sheikh Heera
@@ -19,7 +19,7 @@ namespace Agentimus;
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'AGENTIMUS_VERSION', '1.57.1' );
+define( 'AGENTIMUS_VERSION', '1.20.1' );
 define( 'AGENTIMUS_FILE', __FILE__ );
 define( 'AGENTIMUS_DIR', plugin_dir_path( __FILE__ ) );
 define( 'AGENTIMUS_URL', plugin_dir_url( __FILE__ ) );
@@ -55,10 +55,6 @@ spl_autoload_register(
 // The discovery facade is a global (un-namespaced) class, so it can't go through
 // the autoloader above — load it eagerly for third-party plugins.
 require AGENTIMUS_DIR . 'inc/discovery-api.php';
-
-// Theme-facing template tags. Global functions, so they bypass the autoloader
-// too — and eager, so a theme may call them at any point in the load order.
-require AGENTIMUS_DIR . 'inc/template-tags.php';
 
 add_action(
 	'plugins_loaded',
@@ -97,7 +93,7 @@ add_filter(
 	static function ( $tables, $blog_id ) {
 		global $wpdb;
 		$prefix = $wpdb->get_blog_prefix( (int) $blog_id );
-		foreach ( array( 'agentimus_agent_hits', 'agentimus_ai_referrals', 'agentimus_flagged_ips', 'agentimus_unknown_sources', 'agentimus_agent_events', 'agentimus_visibility', 'agentimus_edge_hourly', 'agentimus_bing_daily', 'agentimus_search_queries' ) as $agentimus_table ) {
+		foreach ( array( 'agentimus_agent_hits', 'agentimus_ai_referrals', 'agentimus_flagged_ips', 'agentimus_unknown_sources', 'agentimus_agent_events', 'agentimus_visibility' ) as $agentimus_table ) {
 			$tables[] = $prefix . $agentimus_table;
 		}
 		return $tables;

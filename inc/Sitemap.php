@@ -1,27 +1,11 @@
 <?php
 /**
  * Sitemap detection — the single source of truth for *which* XML sitemap this
- * site serves and *who* owns it, linked from robots.txt, llms.txt and the
- * discovery document.
+ * site serves and *who* owns it. Agentimus never generates a competing sitemap;
+ * it detects the existing one (WordPress core or a major SEO plugin) and links
+ * it from robots.txt, llms.txt and the discovery document.
  *
- * Two postures, decided by the mode ({@see SeoContext}):
- *   - solo (no SEO suite): Agentimus's own sitemap is promoted to THE sitemap —
- *     it carries per-URL lastmod dates, which core's wp-sitemap leaves out —
- *     and core's duplicate is switched off ({@see register()}). The promoted
- *     index is served AT core's own address, /wp-sitemap.xml: that path is
- *     what the world registers in search consoles, so taking over the sitemap
- *     must never move it. The other doors — /sitemap.xml (the de-facto web
- *     convention crawlers guess blind) and the legacy /agentimus-sitemap.xml —
- *     answer with a permanent redirect, so a registration made years ago, or
- *     under an earlier Agentimus, keeps working ({@see route_for()}).
- *   - coexist: Agentimus never competes. It detects the existing sitemap
- *     (core's or the suite's) and links that; its own generator is only the
- *     opt-in fallback when nobody else provides one — served at the legacy
- *     path, with no redirects, so it never shadows an address another plugin
- *     might claim tomorrow.
- *
- * Suite detection is read from {@see SeoContext} — the same table Schema and the
- * mode resolver use, so all three stay in lockstep by construction.
+ * Detection mirrors Schema::seo_plugin_active() so the two stay in lockstep.
  *
  * @package Agentimus
  */
@@ -32,77 +16,15 @@ defined( 'ABSPATH' ) || exit;
 
 final class Sitemap {
 
-	/** The legacy Agentimus index path — still the fallback-mode address, and a
-	 * permanent redirect to INDEX_PATH while promoted. Sub-sitemaps keep this
-	 * prefix in both modes (only the index is an address anyone registers). */
+	/** Where the Agentimus-generated fallback sitemap is served. */
 	const PATH = '/agentimus-sitemap.xml';
-
-	/** Where the PROMOTED index is served: core's canonical path since WP 5.5.
-	 * Search consoles, tutorials and muscle memory all point here — a sitemap
-	 * that moves off this address silently kills every registration of it. */
-	const INDEX_PATH = '/wp-sitemap.xml';
-
-	/**
-	 * Register the runtime hook: while the solo-mode promotion is on, core's
-	 * sitemap is switched off so the site serves ONE sitemap, not a promoted one
-	 * plus core's lastmod-less duplicate. Runtime like every mode decision —
-	 * deactivating the last SEO suite promotes on the next request, activating
-	 * one un-promotes it, no setting saved either way.
-	 */
-	public static function register() {
-		add_filter( 'wp_sitemaps_enabled', array( __CLASS__, 'filter_core_sitemaps' ) );
-	}
-
-	/**
-	 * `wp_sitemaps_enabled` callback — never turns core ON, only off during promotion.
-	 *
-	 * @param bool $enabled Core's current verdict.
-	 * @return bool
-	 */
-	public static function filter_core_sitemaps( $enabled ) {
-		return (bool) $enabled && ! self::promoted();
-	}
-
-	/**
-	 * Whether the solo-mode promotion is on: the sitemap feature is enabled and
-	 * no SEO suite is installed ({@see SeoContext::solo()}, filter included).
-	 *
-	 * @return bool
-	 */
-	public static function promoted() {
-		return ( new Settings() )->enabled( 'enable_sitemap' ) && SeoContext::solo();
-	}
-
-	/**
-	 * Routing verdict for a request path, promotion-only. Outside promotion
-	 * every path passes through untouched: core or a suite owns these
-	 * addresses then, and the coexist fallback keeps its legacy serving with
-	 * no redirects.
-	 *
-	 * @param string $path Request path, e.g. '/wp-sitemap.xml'.
-	 * @return string 'index' (serve the promoted index here), 'redirect'
-	 *                (301 to INDEX_PATH), or '' (not ours to answer).
-	 */
-	public static function route_for( $path ) {
-		if ( ! self::promoted() ) {
-			return '';
-		}
-		if ( self::INDEX_PATH === $path ) {
-			return 'index';
-		}
-		if ( '/sitemap.xml' === $path || self::PATH === $path ) {
-			return 'redirect';
-		}
-		return '';
-	}
 
 	/**
 	 * Resolve the live sitemap, in priority order:
-	 *   0. The solo-mode promotion — Agentimus's own sitemap wins outright.
 	 *   1. WordPress core sitemaps (on by default since 5.5).
 	 *   2. A known SEO plugin (which would have disabled core).
-	 *   3. Agentimus's own generator as opt-in fallback — ONLY if neither of the
-	 *      above provides one, so coexist mode never emits a duplicate.
+	 *   3. Agentimus's own generator — but ONLY if the owner opted in AND neither
+	 *      of the above provides one, so we never emit a duplicate.
 	 *
 	 * When nothing provides one, `url` is an empty string — callers must treat
 	 * that as "no sitemap to advertise" rather than guessing a URL that may 404.
@@ -110,18 +32,6 @@ final class Sitemap {
 	 * @return array{url:string,source:string,label:string}
 	 */
 	public static function detect() {
-		// 0. Solo-mode promotion (the wp_sitemaps_enabled filter above keeps
-		// core's duplicate off for exactly the requests this branch wins on).
-		// Advertised at the canonical address — robots.txt, llms.txt and the
-		// discovery document all name the URL that never moves.
-		if ( self::promoted() ) {
-			return array(
-				'url'    => home_url( self::INDEX_PATH ),
-				'source' => 'agentimus',
-				'label'  => __( 'Agentimus', 'agentimus' ),
-			);
-		}
-
 		// 1. WordPress core sitemaps.
 		if ( function_exists( 'wp_sitemaps_get_server' ) ) {
 			$server = wp_sitemaps_get_server();
@@ -135,13 +45,14 @@ final class Sitemap {
 		}
 
 		// 2. A known SEO plugin owns the sitemap — link its real location.
-		$suite = SeoContext::detected();
-		if ( null !== $suite ) {
-			return array(
-				'url'    => home_url( $suite['sitemap_path'] ),
-				'source' => $suite['id'],
-				'label'  => $suite['label'],
-			);
+		foreach ( self::providers() as $p ) {
+			if ( $p['active'] ) {
+				return array(
+					'url'    => home_url( $p['path'] ),
+					'source' => $p['source'],
+					'label'  => $p['label'],
+				);
+			}
 		}
 
 		// 3. Agentimus's opt-in fallback — fills the gap when nobody else does.
@@ -448,38 +359,6 @@ final class Sitemap {
 	}
 
 	/**
-	 * Every sitemap address this site actually serves — the index plus, when
-	 * the promotion is on, the sub-sitemaps behind it.
-	 *
-	 * For a CDN, not for advertising: these files are rebuilt on every publish
-	 * and a CDN caches them like any other page, so an edge that is never told
-	 * keeps handing search engines yesterday's list. {@see \Agentimus\CachePurge}.
-	 *
-	 * ⛔ Sub-sitemaps are listed only when WE generate them. Under core or an
-	 * SEO suite the index address is knowable and its children are not ours to
-	 * enumerate — the index is the file that carries every lastmod, so purging
-	 * it is the part that matters either way.
-	 *
-	 * @return string[] Absolute URLs; empty when no sitemap is detectable.
-	 */
-	public static function public_urls() {
-		$index = self::url();
-		if ( '' === $index ) {
-			return array();
-		}
-		$urls = array( $index );
-		if ( self::promoted() ) {
-			foreach ( Content::post_types() as $type ) {
-				$pages = self::page_count( $type );
-				for ( $page = 1; $page <= $pages; $page++ ) {
-					$urls[] = home_url( self::sub_path( $type, $page ) );
-				}
-			}
-		}
-		return array_values( array_unique( $urls ) );
-	}
-
-	/**
 	 * Best-effort sitemap URL, or '' when none is detectable.
 	 *
 	 * @return string
@@ -489,4 +368,45 @@ final class Sitemap {
 		return isset( $detected['url'] ) ? (string) $detected['url'] : '';
 	}
 
+	/**
+	 * Known SEO sitemap providers in priority order, each with the path it
+	 * serves. Yoast/Rank Math expose `/sitemap_index.xml`; AIOSEO, SEOPress and
+	 * The SEO Framework expose `/sitemap.xml`.
+	 *
+	 * @return array<int,array{active:bool,source:string,label:string,path:string}>
+	 */
+	private static function providers() {
+		return array(
+			array(
+				'active' => defined( 'WPSEO_VERSION' ),
+				'source' => 'yoast',
+				'label'  => __( 'Yoast SEO', 'agentimus' ),
+				'path'   => '/sitemap_index.xml',
+			),
+			array(
+				'active' => class_exists( 'RankMath' ),
+				'source' => 'rankmath',
+				'label'  => __( 'Rank Math', 'agentimus' ),
+				'path'   => '/sitemap_index.xml',
+			),
+			array(
+				'active' => defined( 'AIOSEO_VERSION' ),
+				'source' => 'aioseo',
+				'label'  => __( 'All in One SEO', 'agentimus' ),
+				'path'   => '/sitemap.xml',
+			),
+			array(
+				'active' => defined( 'SEOPRESS_VERSION' ),
+				'source' => 'seopress',
+				'label'  => __( 'SEOPress', 'agentimus' ),
+				'path'   => '/sitemap.xml',
+			),
+			array(
+				'active' => class_exists( '\\The_SEO_Framework\\Load' ),
+				'source' => 'seoframework',
+				'label'  => __( 'The SEO Framework', 'agentimus' ),
+				'path'   => '/sitemap.xml',
+			),
+		);
+	}
 }

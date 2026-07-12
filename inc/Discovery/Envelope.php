@@ -22,15 +22,13 @@ defined( 'ABSPATH' ) || exit;
 final class Envelope {
 
 	/**
-	 * Wire-format version of the Discovery Document — major.minor, NOT semver. A
-	 * consumer selects its parser on this exact string (spec §02). "1.1" is the
-	 * additive minor that specified the optional identity fields this envelope
-	 * already sends (not_description, audience, projects); the spec's versioning
-	 * rule makes every new optional field a minor bump, and each version keeps
-	 * its own immutable schema URL. The plugin's own release version is separate
-	 * (see the header in agentimus.php).
+	 * Frozen wire-format version of the Discovery Document — major.minor, NOT
+	 * semver. A consumer selects its parser on this exact string (spec §02), so it
+	 * stays "1.0" for the life of the 1.x wire format; additive, backward-compatible
+	 * changes do not bump it. The plugin's own release version is separate (see the
+	 * header in agentimus.php).
 	 */
-	const SPEC_VERSION = '1.1';
+	const SPEC_VERSION = '1.0';
 
 	/**
 	 * Home of the JSON Schema. A `$schema` is fundamentally an identifier, so it
@@ -211,84 +209,21 @@ final class Envelope {
 
 		$suppressed = $this->suppressed_ids();
 
-		$kept = array();
-		foreach ( $resources as $resource ) {
-			// The OWNER's decision.
-			if ( in_array( $resource['id'], $suppressed, true ) ) {
-				continue;
-			}
-			// The PROVIDER's decision: a resource nobody anonymous could ever use. See
-			// Resource::normalize()'s `public` field, and AbilitiesApi, which sets it false for
-			// abilities that all require sign-in.
-			if ( isset( $resource['public'] ) && ! (bool) $resource['public'] ) {
-				continue;
-			}
-
-			// THE SITE'S OWN ANSWER, and the newest of the three. An endpoint published
-			// as needing no sign-in is a claim about somebody else's door; this drops
-			// the ones a real anonymous request could not open. Nothing is fetched
-			// here — {@see Reachability} decides in the background and this reads its
-			// verdict.
-			$had_addresses = ! empty( $resource['endpoints'] );
-			$resource      = self::proved_endpoints( $resource );
-			if ( $had_addresses && self::says_nothing( $resource ) ) {
-				continue;
-			}
-
-			$kept[] = $resource;
-		}
-
-		return $kept;
-	}
-
-	/**
-	 * The same resource with any address we could not prove open struck out.
-	 *
-	 * ⭐ Per ENDPOINT, not per resource: a plugin naming two addresses, one open
-	 * and one locked down after an update, keeps the one that still answers.
-	 *
-	 * @param array $resource One collected resource.
-	 * @return array
-	 */
-	private static function proved_endpoints( array $resource ) {
-		if ( empty( $resource['endpoints'] ) || ! is_array( $resource['endpoints'] ) ) {
-			return $resource;
-		}
-
-		$resource['endpoints'] = array_values(
+		return array_values(
 			array_filter(
-				$resource['endpoints'],
-				static function ( $endpoint ) use ( $resource ) {
-					if ( ! Reachability::claims_to_be_open( $endpoint, $resource ) ) {
-						return true; // We are not claiming it is open, so there is nothing to prove.
+				$resources,
+				static function ( $r ) use ( $suppressed ) {
+					// The OWNER's decision.
+					if ( in_array( $r['id'], $suppressed, true ) ) {
+						return false;
 					}
-					return Reachability::may_advertise( isset( $endpoint['url'] ) ? $endpoint['url'] : '' );
+					// The PROVIDER's decision: a resource nobody anonymous could ever use. See
+					// Resource::normalize()'s `public` field, and AbilitiesApi, which sets it false for
+					// abilities that all require sign-in.
+					return ! isset( $r['public'] ) || (bool) $r['public'];
 				}
 			)
 		);
-
-		return $resource;
-	}
-
-	/**
-	 * Whether a resource has anything left worth publishing.
-	 *
-	 * ⚠️ Asked ONLY of a resource that arrived with addresses, so a group that
-	 * never had one — every abilities group is exactly that — is never dropped by
-	 * it. A plugin that describes itself without naming a door made that choice
-	 * itself, and it is not ours to overrule.
-	 *
-	 * @param array $resource One collected resource, after {@see proved_endpoints()}.
-	 * @return bool
-	 */
-	private static function says_nothing( array $resource ) {
-		if ( ! empty( $resource['endpoints'] ) ) {
-			return false;
-		}
-		if ( ! empty( $resource['tools'] ) || ! empty( $resource['abilities'] ) ) {
-			return false;
-		}
-		return empty( $resource['agent']['skills'] );
 	}
 
 	/**
@@ -382,7 +317,7 @@ final class Envelope {
 	 */
 	public function site() {
 		return array(
-			'name'        => $this->clean( $this->settings->display_name() ),
+			'name'        => $this->clean( $this->settings->identity( 'name', get_bloginfo( 'name' ) ) ),
 			'url'         => home_url( '/' ),
 			'description' => $this->clean( get_bloginfo( 'description' ) ),
 			'lang'        => get_bloginfo( 'language' ),
@@ -413,7 +348,7 @@ final class Envelope {
 		}
 		$identity = array(
 			'type'         => 'Person' === $type ? 'person' : 'organization',
-			'name'         => $this->settings->display_name(),
+			'name'         => $this->settings->identity( 'name', get_bloginfo( 'name' ) ),
 			'role'         => (string) $this->settings->identity( 'role', '' ),
 			'about'        => (string) $this->settings->identity( 'about', '' ),
 			'url'          => home_url( '/' ),
@@ -430,43 +365,7 @@ final class Envelope {
 		if ( '' !== $audience ) {
 			$identity['audience'] = $audience;
 		}
-		$projects = $this->projects();
-		if ( ! empty( $projects ) ) {
-			$identity['projects'] = $projects;
-		}
 		return $identity;
-	}
-
-	/**
-	 * The software the owner listed as theirs, each row with only the fields they
-	 * filled. Additive like `not_description`: a site that lists none keeps the
-	 * document it had.
-	 *
-	 * @return array[]
-	 */
-	private function projects() {
-		$out = array();
-		foreach ( (array) $this->settings->identity( 'projects', array() ) as $project ) {
-			$name = is_array( $project ) && isset( $project['name'] ) ? $this->clean( $project['name'] ) : '';
-			if ( '' === $name ) {
-				continue;
-			}
-			$row = array( 'name' => $name );
-			foreach ( array( 'description', 'version' ) as $field ) {
-				$value = isset( $project[ $field ] ) ? $this->clean( $project[ $field ] ) : '';
-				if ( '' !== $value ) {
-					$row[ $field ] = $value;
-				}
-			}
-			foreach ( array( 'url', 'repo', 'download' ) as $field ) {
-				$link = isset( $project[ $field ] ) ? esc_url_raw( (string) $project[ $field ] ) : '';
-				if ( '' !== $link ) {
-					$row[ $field ] = $link;
-				}
-			}
-			$out[] = $row;
-		}
-		return $out;
 	}
 
 	/**
@@ -485,8 +384,6 @@ final class Envelope {
 			'feed'    => get_feed_link(),
 			// OpenAPI 3.1 description of the existing public REST read API (always served).
 			'openapi' => home_url( '/.well-known/openapi.json' ),
-			// How agents authenticate here — generated from live config (always served).
-			'auth'    => home_url( '/auth.md' ),
 		);
 		if ( $this->settings->enabled( 'enable_llms_txt' ) ) {
 			$docs['llms'] = home_url( '/llms.txt' );
@@ -533,7 +430,7 @@ final class Envelope {
 		$index = array();
 
 		// 1. Generated by this plugin.
-		foreach ( array( 'discovery.json', 'agent-card.json', 'agent.json', 'mcp.json', 'openapi.json', 'api-catalog', 'agent-skills' ) as $name ) {
+		foreach ( array( 'discovery.json', 'agent-card.json', 'agent.json', 'mcp.json', 'openapi.json', 'api-catalog' ) as $name ) {
 			$index[ $name ] = array( 'name' => $name, 'url' => home_url( '/.well-known/' . $name ), 'source' => 'generated' );
 		}
 
@@ -543,10 +440,8 @@ final class Envelope {
 			$index[ Signer::DIRECTORY ] = array( 'name' => Signer::DIRECTORY, 'url' => home_url( '/.well-known/' . Signer::DIRECTORY ), 'source' => 'generated' );
 		}
 
-		// RFC 9728 protected-resource metadata is listed when any auth server backs
-		// it — the owner-declared external one, or the built-in OAuth server that
-		// ships with the MCP server (the flat doc serves either; see WellKnownDocs).
-		if ( '' !== trim( (string) $this->settings->get( 'oauth_auth_server', '' ) ) || $this->settings->enabled( 'enable_mcp_server' ) ) {
+		// RFC 9728 protected-resource metadata is listed only when an auth server is set.
+		if ( '' !== trim( (string) $this->settings->get( 'oauth_auth_server', '' ) ) ) {
 			$index['oauth-protected-resource'] = array( 'name' => 'oauth-protected-resource', 'url' => home_url( '/.well-known/oauth-protected-resource' ), 'source' => 'generated' );
 		}
 
@@ -595,9 +490,6 @@ final class Envelope {
 			'agent.json'                 => 'A2A (legacy)',
 			'mcp.json'                   => 'MCP (experimental)',
 			'mcp/server-card.json'       => 'MCP Server Card',
-			// Same label WellKnownDocs uses when it links this document.
-			'openapi.json'               => 'OpenAPI 3.1',
-			'agent-skills'               => 'Agent Skills (agentskills.io)',
 			'agent-skills/index.json'    => 'Agent Skills',
 			'api-catalog'                => 'RFC 9727',
 			'http-message-signatures-directory' => 'Web Bot Auth (HTTP Message Signatures)',
@@ -704,32 +596,15 @@ final class Envelope {
 	}
 
 	/**
-	 * The Agent Skills index at /.well-known/agent-skills/index.json, in the
-	 * agentskills.io discovery format — lists the site's own SKILL.md.
+	 * The Agent Skills index at /.well-known/agent-skills/index.json — the executable
+	 * skills agents can invoke, projected from the per-namespace `agent.skills[]` the
+	 * Abilities adapter already builds (respecting owner suppression). Served ONLY
+	 * when real skills exist; otherwise '' → a clean 404.
 	 *
-	 * @return string JSON.
+	 * @return string JSON, or '' when no skills are exposed.
 	 */
 	public function agent_skills_index_json() {
 		return $this->docs_builder()->agent_skills_index_json();
-	}
-
-	/**
-	 * The site packaged as an agentskills.io Agent Skill, at
-	 * /.well-known/agent-skills/{name}/SKILL.md.
-	 *
-	 * @return string Markdown.
-	 */
-	public function skill_md() {
-		return ( new SkillMd( $this->settings, $this ) )->markdown();
-	}
-
-	/**
-	 * The markdown listing at the bare /.well-known/agent-skills path.
-	 *
-	 * @return string Markdown.
-	 */
-	public function skill_directory_md() {
-		return ( new SkillMd( $this->settings, $this ) )->directory_markdown();
 	}
 
 	/**
@@ -739,24 +614,6 @@ final class Envelope {
 	 */
 	public function oauth_protected_resource_json() {
 		return $this->docs_builder()->oauth_protected_resource_json();
-	}
-
-	/**
-	 * RFC 9728 metadata for the MCP endpoint under the built-in auth server.
-	 *
-	 * @return string JSON, or '' when the MCP server is off.
-	 */
-	public function oauth_mcp_protected_resource_json() {
-		return $this->docs_builder()->oauth_mcp_protected_resource_json();
-	}
-
-	/**
-	 * RFC 8414 metadata for the built-in auth server.
-	 *
-	 * @return string JSON, or '' when the MCP server is off.
-	 */
-	public function oauth_authorization_server_json() {
-		return $this->docs_builder()->oauth_authorization_server_json();
 	}
 
 	/** @return array Minimal trust surface (v2: jwks_uri, signed cards, DID). */
@@ -819,44 +676,6 @@ final class Envelope {
 	private function wire_resource( $resource ) {
 		$resource = $this->absolutize_resource( $resource );
 		unset( $resource['public'] );
-		// `agent` is optional and, when present, an object (an AgentCard). A
-		// resource with no agent carries an empty PHP array, which encodes as
-		// `[]` and fails the schema — so it leaves the document instead.
-		if ( empty( $resource['agent'] ) ) {
-			unset( $resource['agent'] );
-		}
-		// Each tool's `kind` (the admin's tool/document split) and `uri` (the
-		// admin's link to a document) are internal for the same reason `public`
-		// is, so they come off here rather than in normalize().
-		if ( isset( $resource['tools'] ) && is_array( $resource['tools'] ) ) {
-			// A tool the vendor never advertised does not reach the served document
-			// — the same publication boundary `public` draws around a whole
-			// resource, drawn around one tool. The admin path keeps them, so the
-			// owner still sees everything their site holds.
-			$advertised = array_filter(
-				(array) $resource['tools'],
-				static function ( $tool ) {
-					return ! isset( $tool['public'] ) || (bool) $tool['public'];
-				}
-			);
-			$resource['tools'] = array_values(
-				array_map(
-					static function ( $tool ) {
-						unset( $tool['kind'], $tool['uri'], $tool['public'] );
-						// Objects on the wire, even when empty: a tool that takes no
-						// input has an empty PHP array here, which encodes as `[]`
-						// and fails the schema. Cast, as the envelope does for trust.
-						foreach ( array( 'inputSchema', 'outputSchema', 'annotations' ) as $key ) {
-							if ( isset( $tool[ $key ] ) && array() === $tool[ $key ] ) {
-								$tool[ $key ] = (object) array();
-							}
-						}
-						return $tool;
-					},
-					$advertised
-				)
-			);
-		}
 		return $resource;
 	}
 

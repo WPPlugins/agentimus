@@ -87,29 +87,14 @@ final class Classifier {
 		if ( self::is_spoof( $ua ) ) {
 			return 'Likely spoof/scanner';
 		}
-		// A self-declared crawler we don't have a friendly name for: prefer the
-		// product token it declares for itself ("ethicrawl/0.1 …" → "ethicrawl"),
-		// so the activity feed and the review queue (which already titles the row
-		// by that token) agree on who a client is. Only when the UA carries no
-		// parseable token does it fall back to the generic bucket.
+		// A self-declared crawler we don't have a friendly name for.
 		if ( preg_match( '/bot|crawler|spider|crawl/', $ua ) ) {
-			$declared = Catalog::self_declared( $raw );
-			if ( '' !== $declared['name'] ) {
-				return $declared['name'];
-			}
 			return 'Other bot';
 		}
 		// HTTP client libraries / command-line tools — scripts, not agents
-		// (curl, wget, Python requests, Node/Bun/Deno fetch, Go, Java, Postman, …).
-		if ( preg_match( '#curl|wget|python|node-fetch|\bnode\b|\bbun/|\bdeno/|undici|go-http|okhttp|libwww|postman|httpie|axios|guzzle|java/|ruby|^php#', $ua ) ) {
+		// (curl, wget, Python requests, Node fetch, Go, Java, Postman, …).
+		if ( preg_match( '#curl|wget|python|node-fetch|\bnode\b|go-http|okhttp|libwww|postman|httpie|axios|guzzle|java/|ruby|^php#', $ua ) ) {
 			return 'Script/tool';
-		}
-		// A "+https://…" contact link is a crawler's signature — no browser sends one.
-		// "Mozilla/5.0 (compatible; INITE-AtlasSweep/1.0; +https://inite.ai)" read
-		// "Browser" in the review queue (heera.it 10-27).
-		if ( false !== strpos( $ua, '+http' ) ) {
-			$declared = Catalog::self_declared( $raw );
-			return '' !== $declared['name'] ? $declared['name'] : 'Other bot';
 		}
 		if ( false !== strpos( $ua, 'mozilla' ) ) {
 			return 'Browser';

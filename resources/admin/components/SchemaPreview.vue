@@ -14,9 +14,6 @@
  * Reuses the app's .ar-modal shell (the same one as the Verify-live dialog) and
  * ar-btn / ar-input chrome; only the picker, code block and banners are custom.
  */
-import { bindDocEsc } from '../js/docEsc.js';
-import { copyText } from '../js/clipboard.js';
-
 export default {
   name: 'SchemaPreview',
   props: {
@@ -80,8 +77,8 @@ export default {
         return {
           tone: 'warn',
           text: md
-            ? 'Plain-text versions are turned off — the switch lives under Settings → Discovery. This is a preview of what would be served if you turn it on.'
-            : '“Rich data for search” is turned off — the switch lives under Settings → Discovery. This is a preview of what would ship if you turn it on.',
+            ? 'Markdown delivery is turned off in Settings → Features. This is a preview of what would be served if you switch it on.'
+            : 'JSON-LD output is turned off in Settings → Features. This is a preview of what would ship if you switch it on.',
         };
       }
       if (this.res.reason === 'seo_plugin') {
@@ -96,11 +93,6 @@ export default {
       // postNote carries the explanation instead.
       if (md && !this.res.postIncluded) return null;
       if (!md && !this.res.livePublic) return null;
-      // ⛔ AND NOTHING IS SERVED WHEN THERE IS NOTHING TO SERVE. A published page
-      // with an empty body is postIncluded and livePublic and still produces no
-      // output, so this banner sat directly above "No Markdown is served for this
-      // page" saying the opposite. Caught by rendering that state on purpose.
-      if (this.isEmpty) return null;
       // The site target's markdown is the index served at the home URL and /llms.txt,
       // not a single page's .md — so its "served" line names where it actually lives.
       const isSite = !!(this.res.target && this.res.target.type === 'site');
@@ -147,10 +139,6 @@ export default {
   },
   watch: {
     open(on) {
-      // Esc must close the dialog even after focus leaves the panel (backdrop
-      // click) — bind at the document for exactly as long as it is open.
-      if (this._unEsc) this._unEsc();
-      this._unEsc = on ? bindDocEsc(() => this.close()) : null;
       if (!on) return;
       // Always open FRESH — a reopen must never inherit the last pick, format,
       // search or expanded groups. Reset the chrome, reload the list (groups
@@ -174,7 +162,6 @@ export default {
   },
   beforeUnmount() {
     this.teardownMedia();
-    if (this._unEsc) this._unEsc();
   },
   methods: {
     // Track the narrow breakpoint reactively so the layout follows a window resize
@@ -218,25 +205,17 @@ export default {
       if (this.format === 'markdown' && this.mdResult) return;
       this.busy = true;
       this.error = '';
-      // Capture the target this fetch is FOR. Two quick picks race: a slower
-      // response must not overwrite the newer selection's data (or clear its busy
-      // state, or show its error). Only a response still matching the live
-      // selection wins.
-      const id = this.selected.id || 0;
-      const fmt = this.format;
-      const current = () => (this.selected.id || 0) === id && this.format === fmt;
       try {
-        if (fmt === 'markdown') {
-          const res = await this.api.getMarkdownPreview(id);
-          if (current()) this.mdResult = res;
+        const id = this.selected.id || 0;
+        if (this.format === 'markdown') {
+          this.mdResult = await this.api.getMarkdownPreview(id);
         } else {
-          const res = await this.api.getSchemaPreview(id);
-          if (current()) this.result = res;
+          this.result = await this.api.getSchemaPreview(id);
         }
       } catch (e) {
-        if (current()) this.error = (e && e.message) || 'Could not build the preview.';
+        this.error = (e && e.message) || 'Could not build the preview.';
       } finally {
-        if (current()) this.busy = false;
+        this.busy = false;
       }
     },
     setFormat(fmt) {
@@ -341,13 +320,41 @@ export default {
         ? ((this.mdResult && this.mdResult.markdown) || '')
         : ((this.result && this.result.json) || '');
       if (!text) return;
-      const ok = await copyText(text);
+      let ok = false;
+      // navigator.clipboard needs a secure context (HTTPS or localhost); on plain
+      // HTTP it's absent or throws, so fall back to the legacy execCommand path.
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+          ok = true;
+        }
+      } catch (e) { /* fall through */ }
+      if (!ok) ok = this.legacyCopy(text);
       if (ok) {
         this.copied = true;
         clearTimeout(this._copyTimer);
         this._copyTimer = setTimeout(() => { this.copied = false; }, 2000);
       } else {
         this.$emit('flash', 'error', 'Could not copy to the clipboard — select the code and copy manually.');
+      }
+    },
+    // Copy via a throwaway off-screen textarea — works on HTTP where the async
+    // Clipboard API is unavailable.
+    legacyCopy(text) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-1000px';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        return ok;
+      } catch (e) {
+        return false;
       }
     },
   },
@@ -369,14 +376,14 @@ export default {
           tabindex="-1"
           @keydown.esc="close"
         >
-          <button type="button" class="agentimus-jsonld__close" @click="close" aria-label="Close preview" v-tip="`Close`">
+          <button type="button" class="agentimus-jsonld__close" @click="close" aria-label="Close preview" title="Close">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6 18 18M18 6 6 18" /></svg>
           </button>
 
           <div class="ar-modal__head">
-            <h2 id="ar-jsonld-title" class="ar-modal__title">Agent Preview</h2>
+            <h2 id="ar-jsonld-title" class="ar-modal__title">Agent preview</h2>
             <p class="ar-modal__lead">
-              Exactly what an AI assistant receives for a page — its JSON-LD structured data and its
+              Exactly what an AI agent receives for a page — its JSON-LD structured data and its
               Markdown twin. Pick the whole site, or any page or post; it matches what ships.
             </p>
           </div>
@@ -501,14 +508,14 @@ export default {
                       <!-- The "Open live" links sit top-right, where they're seen on load.
                            Copy moved into the code block's corner (below). -->
                       <div v-if="hasPublicUrl" class="agentimus-jsonld__actions">
-                        <a :href="liveUrl" target="_blank" rel="noopener" class="agentimus-jsonld__tool">Open live page</a>
+                        <a :href="liveUrl" target="_blank" rel="noopener" class="agentimus-jsonld__tool">Open live page ↗</a>
                         <a
                           v-if="format === 'markdown' && mdResult && mdResult.mdUrl"
                           :href="mdResult.mdUrl"
                           target="_blank"
                           rel="noopener"
                           class="agentimus-jsonld__tool"
-                        >Open live .md</a>
+                        >Open live .md ↗</a>
                       </div>
                     </div>
 
@@ -516,20 +523,9 @@ export default {
 
                     <!-- JSON-LD body -->
                     <template v-if="format === 'jsonld'">
-                      <!-- ⭐ The bare fact was a dead end. Every OTHER reason for an
-                           empty preview already speaks for itself — the switch being
-                           off, an SEO plugin owning schema, a draft, a password —
-                           through the banner or postNote above. What is left when all
-                           of those are silent is a page the builder found nothing to
-                           describe, so this names what the answer is built from
-                           instead of asserting a cause it cannot know. -->
-                      <p v-if="isEmpty && !res.postNote" class="agentimus-jsonld__empty">
-                        Nothing would be added to this page. This is built from your site identity and the
-                        page’s own content — check that who the site represents is filled in under
-                        <strong>Settings → Identity</strong>.
-                      </p>
+                      <p v-if="isEmpty && !res.postNote" class="agentimus-jsonld__empty">Nothing would be emitted for this target.</p>
                       <div v-else-if="!isEmpty" class="agentimus-jsonld__codewrap">
-                        <button type="button" class="agentimus-jsonld__codecopy" :class="{ 'is-copied': copied }" @click="copy" :aria-label="copyLabel" v-tip="copyLabel">
+                        <button type="button" class="agentimus-jsonld__codecopy" :class="{ 'is-copied': copied }" @click="copy" :aria-label="copyLabel" :title="copyLabel">
                           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M6 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1" /></svg>
                           <span>{{ copied ? 'Copied' : 'Copy' }}</span>
                         </button>
@@ -538,16 +534,9 @@ export default {
                     </template>
                     <!-- Markdown body -->
                     <template v-else>
-                      <!-- Same reasoning as the JSON-LD twin above. By the time this
-                           line shows, the page IS published, IS unprotected and IS a
-                           type Agentimus describes — those three each carry their own
-                           note — so the only thing left is a body with nothing in it. -->
-                      <p v-if="isEmpty && !res.postNote" class="agentimus-jsonld__empty">
-                        No Markdown is served for this page — there’s no body text to convert.
-                        Add some content and its <code>.md</code> twin appears with it.
-                      </p>
+                      <p v-if="isEmpty && !res.postNote" class="agentimus-jsonld__empty">No Markdown is served for this target.</p>
                       <div v-else-if="!isEmpty" class="agentimus-jsonld__codewrap">
-                        <button type="button" class="agentimus-jsonld__codecopy" :class="{ 'is-copied': copied }" @click="copy" :aria-label="copyLabel" v-tip="copyLabel">
+                        <button type="button" class="agentimus-jsonld__codecopy" :class="{ 'is-copied': copied }" @click="copy" :aria-label="copyLabel" :title="copyLabel">
                           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M6 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1" /></svg>
                           <span>{{ copied ? 'Copied' : 'Copy' }}</span>
                         </button>
@@ -560,9 +549,11 @@ export default {
                     <div v-if="format === 'jsonld' && !isEmpty" class="agentimus-jsonld__tools">
                       <template v-if="canTestLiveUrl">
                         <a :href="googleUrl" target="_blank" rel="noopener" class="agentimus-jsonld__tool">
-                          Google Rich Results test</a>
+                          Google Rich Results test ↗
+                        </a>
                         <a :href="schemaOrgUrl" target="_blank" rel="noopener" class="agentimus-jsonld__tool">
-                          Schema.org validator</a>
+                          Schema.org validator ↗
+                        </a>
                       </template>
                       <span v-else class="agentimus-jsonld__hint">
                         To validate, copy the JSON and paste it into the Schema.org validator’s "Code" tab.
@@ -870,7 +861,6 @@ export default {
 .agentimus-jsonld__viewtitle h3 {
   margin: 0 0 6px;
   font-size: 15px;
-  color: var(--ar-ink);
 }
 /* The "Open live" links cluster, top-right of the header (Copy moved to the code
    block's corner). Wraps under the title on narrow screens. */

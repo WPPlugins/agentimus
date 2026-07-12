@@ -18,7 +18,6 @@
 
 namespace Agentimus\Activity;
 
-use Agentimus\Activity\Repository;
 use Agentimus\Settings;
 
 defined( 'ABSPATH' ) || exit;
@@ -26,7 +25,7 @@ defined( 'ABSPATH' ) || exit;
 final class Referrals {
 
 	/** Bump when the schema changes to trigger a dbDelta upgrade. */
-	const VERSION        = '2';
+	const VERSION        = '1';
 	const VERSION_OPTION = 'agentimus_referrals_db_version';
 
 	/** @var bool|null Per-request cache of the enable flag. */
@@ -223,7 +222,7 @@ final class Referrals {
 		}
 
 		$uri = isset( $_SERVER['REQUEST_URI'] ) ? wp_unslash( $_SERVER['REQUEST_URI'] ) : '/'; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- path is parsed out by clean_path(); query (UTM) is discarded.
-		self::count_hit( (string) $referer, (string) $utm, (string) $uri, PageViews::post_id() );
+		self::count_hit( (string) $referer, (string) $utm, (string) $uri );
 	}
 
 	/**
@@ -243,9 +242,7 @@ final class Referrals {
 		if ( ! self::beacon_enabled() ) {
 			return false;
 		}
-		// The browser names a path, not a post: resolve it here, once per counted visit
-		// (rare by nature — a reader an assistant sent), never per page view.
-		return self::count_hit( (string) $referer, (string) $utm, (string) $path, null );
+		return self::count_hit( (string) $referer, (string) $utm, (string) $path );
 	}
 
 	/**
@@ -257,11 +254,10 @@ final class Referrals {
 	 *
 	 * @param string $referer Navigation referrer.
 	 * @param string $utm     utm_source value.
-	 * @param string   $uri     Raw landing URL/URI (its query string is stripped before storing).
-	 * @param int|null $post_id The post landed on; null to resolve it from the path.
+	 * @param string $uri     Raw landing URL/URI (its query string is stripped before storing).
 	 * @return bool Whether a hit was counted.
 	 */
-	private static function count_hit( $referer, $utm, $uri, $post_id ) {
+	private static function count_hit( $referer, $utm, $uri ) {
 		// Skip the owner browsing their own site (shares the hit log's rule). Reads the
 		// cookie rather than the current user: the beacon posts to a nonce-less REST route,
 		// where WordPress has already reset the owner to "logged out". {@see Owner::skip()}.
@@ -283,11 +279,7 @@ final class Referrals {
 			UnknownSources::note( $referer, $utm );
 			return false;
 		}
-		$path = self::clean_path( $uri );
-		if ( null === $post_id ) {
-			$post_id = \Agentimus\PostTraffic::post_for_path( $path );
-		}
-		self::increment( $source, $path, (int) $post_id );
+		self::increment( $source, self::clean_path( $uri ) );
 		return true;
 	}
 
@@ -311,21 +303,18 @@ final class Referrals {
 	 * Increment the daily counter for (today UTC, source, path).
 	 *
 	 * @param string $source Canonical AI source label.
-	 * @param string $path    Landing path.
-	 * @param int    $post_id The post landed on, or 0.
+	 * @param string $path   Landing path.
 	 */
-	private static function increment( $source, $path, $post_id = 0 ) {
+	private static function increment( $source, $path ) {
 		global $wpdb;
 		$table = self::name();
 		// phpcs:disable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is our own prefix-derived name; values are bound via prepare().
 		$wpdb->query(
 			$wpdb->prepare(
-				// A row counted before its post was known keeps the post once one visit names it.
-				"INSERT INTO $table (day, source, path, post_id, hits) VALUES (%s, %s, %s, %d, 1) ON DUPLICATE KEY UPDATE hits = hits + 1, post_id = IF(post_id = 0, VALUES(post_id), post_id)",
+				"INSERT INTO $table (day, source, path, hits) VALUES (%s, %s, %s, 1) ON DUPLICATE KEY UPDATE hits = hits + 1",
 				gmdate( 'Y-m-d' ),
 				substr( $source, 0, 40 ),
-				$path,
-				max( 0, (int) $post_id )
+				$path
 			)
 		);
 		// phpcs:enable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter
@@ -481,9 +470,7 @@ final class Referrals {
 	 */
 	public static function report( array $args = array() ) {
 		$range  = self::clamp_range( $args );
-		// ⛔ Passed through RAW: source_sql() sanitises and clamps each entry, and
-		// pre-flattening a list to one string here is how the second filter was lost.
-		$source = isset( $args['source'] ) ? $args['source'] : '';
+		$source = isset( $args['source'] ) ? substr( sanitize_text_field( (string) $args['source'] ), 0, 40 ) : '';
 		$path   = isset( $args['path'] ) ? substr( (string) $args['path'], 0, 190 ) : '';
 		$path   = '' === $path ? '' : self::clean_path( '/' === substr( $path, 0, 1 ) ? $path : '/' . $path );
 
@@ -604,73 +591,16 @@ final class Referrals {
 	 * @param string $path   Landing-path prefix, or ''.
 	 * @return array{daily:array,bySource:array,topPages:array,total:int}
 	 */
-	/**
-	 * Visits in the window immediately BEFORE the current one — the number the
-	 * headline's "more than last month" is measured against.
-	 *
-	 * Same length, ending the day before the current window opens, so the two
-	 * spans never overlap: an overlapping comparison would count the same days
-	 * on both sides and flatten every trend it was meant to show.
-	 *
-	 * @param int $window Days in the current window.
-	 * @return int
-	 */
-	public static function previous_window_total( $window ) {
-		global $wpdb;
-		if ( ! is_object( $wpdb ) ) {
-			return 0; // No database to ask — a comparison nobody can make is 0, not a fatal.
-		}
-		$window = max( 1, (int) $window );
-		$table  = self::name();
-
-		$cur_start  = gmdate( 'Y-m-d', time() - ( $window - 1 ) * DAY_IN_SECONDS );
-		$prev_end   = gmdate( 'Y-m-d', strtotime( $cur_start . ' -1 day' ) );
-		$prev_start = gmdate( 'Y-m-d', strtotime( $prev_end . ' -' . ( $window - 1 ) . ' days' ) );
-
-		return (int) $wpdb->get_var( $wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- our own table.
-			"SELECT COALESCE(SUM(hits),0) FROM $table WHERE day >= %s AND day <= %s",
-			$prev_start,
-			$prev_end
-		) );
-	}
-
-	/**
-	 * The `source` filter, as a WHERE fragment — one assistant, or several.
-	 *
-	 * ⭐ REUSED, NOT REWRITTEN: the request log's multi-pick landed first, so the
-	 * meaning of "several" comes from {@see Repository::as_list()} and is pinned
-	 * by its tests. Both callers below share this, so the report and the day
-	 * drill-down can never disagree about what a list of assistants means.
-	 * ⛔ An empty list adds NOTHING — never `IN ()`, which is a syntax error.
-	 *
-	 * @param mixed $value  Array or comma-separated string from the request.
-	 * @param array $params Bound parameters, appended to in place.
-	 * @return string SQL fragment beginning with ' AND ', or ''.
-	 */
-	private static function source_sql( $value, array &$params ) {
-		$sources = array();
-		foreach ( Repository::as_list( $value ) as $one ) {
-			// Same clamp the single-value path always used: the column is varchar(40).
-			$sources[] = substr( sanitize_text_field( $one ), 0, 40 );
-		}
-		if ( ! $sources ) {
-			return '';
-		}
-		if ( 1 === count( $sources ) ) {
-			$params[] = $sources[0];
-			return ' AND source = %s';
-		}
-		$params = array_merge( $params, $sources );
-		return ' AND source IN (' . implode( ', ', array_fill( 0, count( $sources ), '%s' ) ) . ')';
-	}
-
 	private static function aggregate( $from, $to, $source, $path ) {
 		global $wpdb;
 		$table = self::name();
 
 		$where  = 'day >= %s AND day <= %s';
 		$params = array( $from, $to );
-		$where .= self::source_sql( $source, $params );
+		if ( '' !== $source ) {
+			$where   .= ' AND source = %s';
+			$params[] = $source;
+		}
 		if ( '' !== $path ) {
 			// A PREFIX match, like the request log's User-Agent filter: `LIKE 'x%'` can use
 			// the index, `'%x%'` cannot, and a landing path is read left-to-right anyway.
@@ -753,15 +683,16 @@ final class Referrals {
 		global $wpdb;
 		$table = self::name();
 
-		// ⛔ Passed through RAW: source_sql() sanitises and clamps each entry, and
-		// pre-flattening a list to one string here is how the second filter was lost.
-		$source = isset( $args['source'] ) ? $args['source'] : '';
+		$source = isset( $args['source'] ) ? substr( sanitize_text_field( (string) $args['source'] ), 0, 40 ) : '';
 		$path   = isset( $args['path'] ) ? substr( (string) $args['path'], 0, 190 ) : '';
 		$limit  = empty( $args['full'] ) ? self::DAY_TOP : self::DAY_MAX;
 
 		$where  = 'day = %s';
 		$params = array( $date );
-		$where .= self::source_sql( $source, $params );
+		if ( '' !== $source ) {
+			$where   .= ' AND source = %s';
+			$params[] = $source;
+		}
 		if ( '' !== $path ) {
 			$where   .= ' AND path LIKE %s';
 			$params[] = $wpdb->esc_like( $path ) . '%';
@@ -855,27 +786,23 @@ final class Referrals {
   day date NOT NULL,
   source varchar(40) NOT NULL DEFAULT '',
   path varchar(190) NOT NULL DEFAULT '',
-  post_id bigint(20) unsigned NOT NULL DEFAULT 0,
   hits int(10) unsigned NOT NULL DEFAULT 0,
   PRIMARY KEY  (id),
   UNIQUE KEY uniq (day,source,path(150)),
-  KEY day (day),
-  KEY post_day (post_id,day)
+  KEY day (day)
 ) $collate;";
 
 		dbDelta( $sql );
-		// The same guard the hit log keeps {@see Table::ensure_column()}: dbDelta can skip an
-		// ADD COLUMN on a drifted table, and stamping the version anyway would leave every
-		// per-post read failing with no retry.
-		// phpcs:disable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is our own prefix-derived name; the rest are literals.
-		if ( ! $wpdb->get_var( "SHOW COLUMNS FROM $table LIKE 'post_id'" ) ) {
-			$wpdb->query( "ALTER TABLE $table ADD COLUMN post_id bigint(20) unsigned NOT NULL DEFAULT 0" );
-		}
-		if ( ! $wpdb->get_var( "SHOW INDEX FROM $table WHERE Key_name = 'post_day'" ) ) {
-			$wpdb->query( "ALTER TABLE $table ADD KEY post_day (post_id,day)" );
-		}
-		// phpcs:enable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter
 		update_option( self::VERSION_OPTION, self::VERSION ); // Autoloaded: read on every boot by maybe_install(), so it belongs in the single alloptions load.
 	}
 
+	/**
+	 * Drop the table and forget the version (used by uninstall).
+	 */
+	public static function drop() {
+		global $wpdb;
+		$table = self::name();
+		$wpdb->query( "DROP TABLE IF EXISTS $table" ); // phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- schema teardown; $table is our own prefix-derived name, not user input.
+		delete_option( self::VERSION_OPTION );
+	}
 }

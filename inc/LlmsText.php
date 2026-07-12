@@ -36,29 +36,17 @@ final class LlmsText {
 			return $cached;
 		}
 
-		$name    = $this->text( $this->settings->display_name() );
+		$name    = $this->text( $this->settings->identity( 'name', get_bloginfo( 'name' ) ) );
 		$tagline = $this->text( get_bloginfo( 'description' ) );
 
 		$out = '# ' . ( '' !== $name ? $name : home_url( '/' ) ) . "\n\n";
 		if ( '' !== $tagline ) {
 			$out .= '> ' . $tagline . "\n\n";
 		}
-		// Only promise the Accept route when it is actually on (it is off by default —
-		// see Endpoints::negotiates_markdown). Advertising it otherwise would send agents
-		// to a page URL asking for markdown, which is both a dead end and, on a CDN that
-		// force-caches page URLs, the request that poisons the cache for human readers.
-		// The .md route needs pretty permalinks: on plain ones ("?p=123") there is
-		// no path to append it to, so the sentence names only what works.
-		$routes = array();
-		if ( Endpoints::markdown_urls_work() ) {
-			$routes[] = 'by appending `.md` to its URL';
-		}
-		if ( Endpoints::negotiates_markdown() ) {
-			$routes[] = 'by requesting it with `Accept: text/markdown`';
-		}
-		$out .= ( '' !== $tagline ? $tagline : 'A WordPress site' ) . '.'
-			. ( $routes ? ' Plain-text and markdown versions of any page are available ' . implode( ', or ', $routes ) . '.' : '' )
-			. "\n";
+		$out .= sprintf(
+			"%s. Plain-text and markdown versions of any page are available by appending `.md` to its URL, or by requesting it with `Accept: text/markdown`.\n",
+			'' !== $tagline ? $tagline : 'A WordPress site'
+		);
 
 		// Bridge agents that enter via llms.txt to the structured manifest. The
 		// manifest is the single source of truth for this site's machine surfaces
@@ -73,7 +61,6 @@ final class LlmsText {
 		);
 
 		$out .= $this->about_block();
-		$out .= $this->projects_block();
 
 		// A section per agent-visible post type (pages, posts, products, CPTs…).
 		foreach ( Content::index_sections() as $post_type ) {
@@ -97,10 +84,6 @@ final class LlmsText {
 		if ( $this->settings->enabled( 'enable_llms_full' ) ) {
 			$out .= '- [Full text](' . esc_url_raw( home_url( '/llms-full.txt' ) ) . "): every page and recent post concatenated into one document\n";
 		}
-		// The site as an installable Agent Skill (agentskills.io): what this site
-		// offers an agent and when to use it — the agent-instruction companion to
-		// the discovery manifest linked above.
-		$out .= '- [Agent skill](' . esc_url_raw( \Agentimus\Discovery\SkillMd::url() ) . "): this site packaged as a SKILL.md — capabilities and when to use them\n";
 		$out .= '- [Feed](' . esc_url_raw( get_feed_link() ) . "): RSS of recent posts\n";
 		$sitemap = $this->sitemap_url();
 		if ( $sitemap ) {
@@ -149,7 +132,7 @@ final class LlmsText {
 	 * @return string
 	 */
 	private function build_llms_full() {
-		$name    = $this->text( $this->settings->display_name() );
+		$name    = $this->text( $this->settings->identity( 'name', get_bloginfo( 'name' ) ) );
 		$tagline = $this->text( get_bloginfo( 'description' ) );
 
 		$out = '# ' . ( '' !== $name ? $name : home_url( '/' ) ) . "\n\n";
@@ -159,7 +142,6 @@ final class LlmsText {
 		$out .= "Full-text edition: the profile below, then the complete content of each page and recent article, concatenated for ingestion in a single pass. The link-only index is at /llms.txt.\n";
 
 		$out .= $this->about_block();
-		$out .= $this->projects_block();
 
 		// Bounded generation. This runs synchronously on a PUBLIC request (a
 		// crawler can trigger a cold-cache build), so on a large site — many post
@@ -264,10 +246,7 @@ final class LlmsText {
 	private function truncation_note() {
 		return "\n---\n\n> Note: this full-text edition was truncated to stay within a size limit, so not every page is included above. "
 			. 'For the complete list of pages see the index at ' . esc_url_raw( home_url( '/llms.txt' ) )
-			. ( Endpoints::markdown_urls_work()
-				? ', and append `.md` to any page URL' . ( Endpoints::negotiates_markdown() ? ' (or send `Accept: text/markdown`)' : '' ) . ' to fetch that page in full.'
-				: ( Endpoints::negotiates_markdown() ? ', and request any page with `Accept: text/markdown` to fetch it in full.' : '.' ) )
-			. "\n";
+			. ', and append `.md` to any page URL (or send `Accept: text/markdown`) to fetch that page in full.' . "\n";
 	}
 
 	/**
@@ -311,35 +290,6 @@ final class LlmsText {
 			}
 		}
 		return $out;
-	}
-
-	/**
-	 * The `## Projects` block: one line per project the owner listed, so an agent
-	 * reading llms.txt learns what this person or company made and where its
-	 * source and download live. Empty when the owner listed none.
-	 *
-	 * @return string
-	 */
-	private function projects_block() {
-		$lines = '';
-		foreach ( (array) $this->settings->identity( 'projects', array() ) as $project ) {
-			$name = is_array( $project ) && isset( $project['name'] ) ? $this->text( $project['name'] ) : '';
-			if ( '' === $name ) {
-				continue;
-			}
-			$url     = isset( $project['url'] ) ? esc_url_raw( (string) $project['url'] ) : '';
-			$details = array_filter(
-				array(
-					isset( $project['description'] ) ? $this->text( $project['description'] ) : '',
-					! empty( $project['version'] ) ? 'Version ' . $this->text( $project['version'] ) : '',
-					! empty( $project['repo'] ) ? 'Source: ' . esc_url_raw( (string) $project['repo'] ) : '',
-					! empty( $project['download'] ) ? 'Download: ' . esc_url_raw( (string) $project['download'] ) : '',
-				)
-			);
-			$lines .= '- ' . ( '' !== $url ? '[' . $name . '](' . $url . ')' : $name )
-				. ( $details ? ': ' . implode( ' · ', $details ) : '' ) . "\n";
-		}
-		return '' !== $lines ? "\n## Projects\n\n" . $lines : '';
 	}
 
 	/**

@@ -22,8 +22,7 @@ final class Analyzer {
 	 * its website cited, where does it rank against its competitors, and which of
 	 * those competitors showed up.
 	 *
-	 * @param array    $result      Provider result { text, citations, error }; each
-	 *                              citation is a { url, label } record or a bare URL.
+	 * @param array    $result      Provider result { text, citations, error }.
 	 * @param string   $name        The product/brand name to look for.
 	 * @param string   $domain      The product's bare host (for citation detection).
 	 * @param string[] $competitors The product's competitor names.
@@ -69,16 +68,10 @@ final class Analyzer {
 	}
 
 	/**
-	 * Whether the site's domain appears among the answer's cited sources.
+	 * Whether the site's domain appears among the answer's cited source URLs.
 	 *
-	 * ⭐ Every host a source could stand for is tested, not just its URL's:
-	 * a grounded Gemini citation's URL is Google's redirector on every single
-	 * chunk, and the site that was actually read is named only in the label. A
-	 * URL-only test could never match this site there, which made "0% linked"
-	 * an outcome of the code rather than a reading of the answer.
-	 *
-	 * @param string $domain    Bare host.
-	 * @param array  $citations Cited sources (URL strings and/or { url, label } records).
+	 * @param string   $domain    Bare host.
+	 * @param string[] $citations Source URLs.
 	 * @return bool
 	 */
 	private static function domain_in_citations( $domain, array $citations ) {
@@ -86,16 +79,11 @@ final class Analyzer {
 		if ( '' === $domain ) {
 			return false;
 		}
-		$domain = preg_replace( '~^www\.~', '', $domain );
-		$suffix = '.' . $domain;
-		foreach ( $citations as $citation ) {
-			foreach ( Sources::hosts( $citation ) as $host ) {
-				// The exact host or a subdomain of it — never a look-alike. A bare
-				// substring test would count "notmyexample.com" or "myexample.com.evil.net"
-				// as citing "myexample.com".
-				if ( $host === $domain || ( strlen( $host ) > strlen( $suffix ) && substr( $host, -strlen( $suffix ) ) === $suffix ) ) {
-					return true;
-				}
+		foreach ( $citations as $url ) {
+			$host = wp_parse_url( (string) $url, PHP_URL_HOST );
+			$host = is_string( $host ) ? strtolower( $host ) : (string) $url;
+			if ( false !== strpos( $host, $domain ) ) {
+				return true;
 			}
 		}
 		return false;

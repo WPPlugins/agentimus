@@ -1,16 +1,7 @@
 <?php
 /**
  * Readiness report — a list of pass/warn/fail checks that the admin "Readiness"
- * panel renders, plus a fourth, neutral status: 'off'. An 'off' row is the
- * shadow of a switched-off feature — "the map is off, so there is nothing to
- * measure". It used to say 'pass', which handed a green tick and a full score
- * point to a feature that isn't running; 100 is earned, never rounded into.
- * 'off' rows are informational only: Score leaves them out of every tally
- * (the feature's own warn row already carries the cost of the switch).
- *
- * Each check is cheap and never fetches; the rows that need the
- * site's real served output read RouteProbe's stored summary, and report()
- * queues that probe's async refresh when the summary is stale.
+ * panel renders. Each check is cheap and side-effect free.
  *
  * @package Agentimus
  */
@@ -43,7 +34,6 @@ final class Readiness {
 	 * @return array<int,array<string,string>> List of { id, label, status, detail }.
 	 */
 	public function report() {
-		RouteProbe::maybe_schedule(); // Queue the async self-check when stale; rows read stored data only.
 		$checks = array(
 			$this->check_site_public(),
 			$this->check_permalinks(),
@@ -60,8 +50,6 @@ final class Readiness {
 			$this->check_entity_role(),
 			$this->check_security_txt(),
 			$this->check_schema_conflict(),
-			$this->check_head_conflict(),
-			$this->check_seo_coverage(),
 			$this->check_static_robots(),
 			$this->check_ai_usage_policy(),
 			$this->check_sitemap(),
@@ -89,7 +77,7 @@ final class Readiness {
 	 * @return array<int,array<string,mixed>>
 	 */
 	private function normalize( $checks ) {
-		$valid = array( 'pass', 'warn', 'fail', 'off' );
+		$valid = array( 'pass', 'warn', 'fail' );
 		$out   = array();
 		foreach ( (array) $checks as $c ) {
 			if ( ! is_array( $c ) ) {
@@ -125,41 +113,15 @@ final class Readiness {
 	 *
 	 * @param string     $id     Identifier.
 	 * @param string     $label  Human label.
-	 * @param string     $status pass|warn|fail, or 'off' — the feature this row
-	 *                           measures is switched off, so there is nothing to
-	 *                           grade. Excluded from the score either way.
+	 * @param string     $status pass|warn|fail.
 	 * @param string     $detail What the check found (the current state).
 	 * @param string     $fix    What to do about it — shown for warn/fail. Empty for a clean pass.
 	 * @param array|null $action Optional call-to-action: an in-app jump
 	 *                           { label, tab, anchor } or an external { label, href }.
 	 * @return array
 	 */
-	/**
-	 * AgentReady v1.0.0 (agentready.org) stable requirement IDs, attached to the
-	 * checks that evidence them. Only protocol-backed rows are tagged — a
-	 * content-quality grade is this plugin's own bar, not a spec citation, and
-	 * an over-tagged report would claim more than the spec says.
-	 */
-	const AR_MAP = array(
-		'ai_usage'       => 'AR-DISC-01',
-		'robots'         => 'AR-DISC-01',
-		'sitemap'        => 'AR-DISC-02',
-		'robots_sitemap' => 'AR-DISC-02',
-		'llms'           => 'AR-DISC-03',
-		'llms_words'     => 'AR-DISC-03',
-		'llms_full'      => 'AR-DISC-04',
-		'llms_full_size' => 'AR-DISC-04',
-		'schema'         => 'AR-CONT-01',
-		'about'          => 'AR-CONT-01',
-		'entity_role'    => 'AR-CONT-01',
-		'entity_image'   => 'AR-CONT-01',
-		'same_as'        => 'AR-CONT-01',
-	);
-
-	private function row( $id, $label, $status, $detail, $fix = '', $action = null, array $links = array() ) {
-		$row       = compact( 'id', 'label', 'status', 'detail', 'fix', 'action', 'links' );
-		$row['ar'] = isset( self::AR_MAP[ $id ] ) ? self::AR_MAP[ $id ] : '';
-		return $row;
+	private function row( $id, $label, $status, $detail, $fix = '', $action = null ) {
+		return compact( 'id', 'label', 'status', 'detail', 'fix', 'action' );
 	}
 
 	/**
@@ -208,141 +170,28 @@ final class Readiness {
 	private function check_permalinks() {
 		$pretty = (bool) get_option( 'permalink_structure' );
 		return $pretty
-			? $this->row( 'permalinks', __( 'Pretty permalinks', 'agentimus' ), 'pass', __( 'Your links are readable words, and each page’s .md twin — the plain-text copy made for AI — works.', 'agentimus' ) )
+			? $this->row( 'permalinks', __( 'Pretty permalinks', 'agentimus' ), 'pass', __( 'Markdown URLs like /post-slug.md resolve cleanly.', 'agentimus' ) )
 			: $this->row(
 				'permalinks',
 				__( 'Pretty permalinks', 'agentimus' ),
 				'warn',
-				__( 'Your links are the plain “?p=123” kind, so pages can’t get their .md twin — the plain-text copy made for AI.', 'agentimus' ),
-				__( 'In Settings → Permalinks choose “Post name” (or any structure that isn’t Plain). Readable links also give every page a /slug.md address AI assistants can read.', 'agentimus' ),
+				__( 'Plain permalinks are active. Switch to a pretty structure for tidy .md URLs.', 'agentimus' ),
+				__( 'In Settings → Permalinks choose “Post name” (or any non-plain structure). With plain links, the /slug.md markdown URLs agents prefer can’t resolve.', 'agentimus' ),
 				$this->link( __( 'Open Permalinks', 'agentimus' ), admin_url( 'options-permalink.php' ) )
 			);
 	}
 
-	/**
-	 * The setting alone is not the truth: a static file at the web root, or
-	 * another plugin on the same route, can serve its own /llms.txt while this
-	 * one says "on". The static file is checked directly; the route itself is
-	 * judged from RouteProbe's stored self-check, and when that data is absent
-	 * the row stays a plain pass — never a failure built on a missing probe.
-	 */
 	private function check_llms_txt() {
-		$label = __( '/llms.txt index', 'agentimus' );
-		if ( ! $this->settings->enabled( 'enable_llms_txt' ) ) {
-			return $this->row(
+		return $this->settings->enabled( 'enable_llms_txt' )
+			? $this->row( 'llms', __( '/llms.txt index', 'agentimus' ), 'pass', sprintf( /* translators: %s: URL. */ __( 'Served at %s.', 'agentimus' ), home_url( '/llms.txt' ) ) )
+			: $this->row(
 				'llms',
-				$label,
+				__( '/llms.txt index', 'agentimus' ),
 				'warn',
-				__( 'Off. llms.txt is a map of your site that AI assistants check first — without it they have to guess.', 'agentimus' ),
-				__( 'Turn on “/llms.txt index” under Settings → Features. It publishes a single map of your site that crawlers and assistants check first.', 'agentimus' ),
-				$this->nav( __( 'Turn on llms.txt', 'agentimus' ), 'ar-feat-enable_llms_txt' )
+				__( 'Disabled. Enable it so agents can discover your content map.', 'agentimus' ),
+				__( 'Turn on “/llms.txt index” under Settings → Features. It publishes a single map of your site that crawlers and agents check first.', 'agentimus' ),
+				$this->nav( __( 'Enable in Features', 'agentimus' ), 'ar-feat-enable_llms_txt' )
 			);
-		}
-
-		if ( file_exists( Paths::site_root() . 'llms.txt' ) ) {
-			return $this->row(
-				'llms',
-				$label,
-				'warn',
-				__( 'A file named llms.txt exists in the site root folder. Visitors and agents get that file, not the map this plugin builds.', 'agentimus' ),
-				__( 'Delete that file to let Agentimus serve its generated index — or keep the file and turn this feature off here.', 'agentimus' ),
-				$this->link( __( 'View llms.txt', 'agentimus' ), home_url( '/llms.txt' ) )
-			);
-		}
-
-		$probe = RouteProbe::data();
-		$llms  = ( is_array( $probe ) && isset( $probe['llms'] ) && is_array( $probe['llms'] ) ) ? $probe['llms'] : null;
-
-		if ( null !== $llms && 200 !== (int) $llms['http'] ) {
-			return $this->row(
-				'llms',
-				$label,
-				'fail',
-				sprintf(
-					/* translators: %d: HTTP status code. */
-					__( 'The setting is on, but the last self-check could not load /llms.txt (HTTP %d).', 'agentimus' ),
-					(int) $llms['http']
-				),
-				__( 'Open /llms.txt in your browser. If it does not load, save Settings → Permalinks once and check again.', 'agentimus' ),
-				$this->link( __( 'View llms.txt', 'agentimus' ), home_url( '/llms.txt' ) )
-			);
-		}
-
-		if ( null !== $llms && empty( $llms['ours'] ) ) {
-			return $this->row(
-				'llms',
-				$label,
-				'fail',
-				__( 'The setting is on, but something else answers /llms.txt on this site. Agents get that file, not the index this plugin builds.', 'agentimus' ),
-				__( 'Another plugin probably has its own llms.txt feature. Turn it off there, or turn it off here, so the site serves one index.', 'agentimus' ),
-				$this->link( __( 'View llms.txt', 'agentimus' ), home_url( '/llms.txt' ) )
-			);
-		}
-
-		$detail = null !== $llms
-			? sprintf( /* translators: %s: URL. */ __( 'Served at %s. A self-check confirmed this plugin’s index is what visitors get.', 'agentimus' ), home_url( '/llms.txt' ) )
-			: sprintf( /* translators: %s: URL. */ __( 'Served at %s.', 'agentimus' ), home_url( '/llms.txt' ) );
-		return $this->row( 'llms', $label, 'pass', $detail );
-	}
-
-	/**
-	 * Duplicate head output — two meta descriptions or two social card blocks
-	 * on the home page mean two plugins (or a theme and a plugin) print the
-	 * same tags, and engines pick one on their own. Reads RouteProbe's stored
-	 * summary; before the first probe lands the row is simply absent (report()
-	 * drops the null), because a verdict without data would be a guess.
-	 */
-	private function check_head_conflict() {
-		$probe = RouteProbe::data();
-		$head  = ( is_array( $probe ) && isset( $probe['head'] ) && is_array( $probe['head'] ) ) ? $probe['head'] : null;
-		if ( null === $head ) {
-			return null;
-		}
-
-		$label        = __( 'Duplicate meta tags', 'agentimus' );
-		$descriptions = (int) $head['descriptions'];
-		$og_titles    = (int) $head['og_titles'];
-
-		if ( $descriptions <= 1 && $og_titles <= 1 ) {
-			return $this->row(
-				'head_dupes',
-				$label,
-				'pass',
-				__( 'The home page has one description tag and one set of social card tags.', 'agentimus' )
-			);
-		}
-
-		$repeated = array();
-		if ( $descriptions > 1 ) {
-			/* translators: %d: number of meta description tags (always 2 or more). */
-			$repeated[] = sprintf( __( '%d description tags', 'agentimus' ), $descriptions );
-		}
-		if ( $og_titles > 1 ) {
-			/* translators: %d: number of og:title tags (always 2 or more). */
-			$repeated[] = sprintf( __( '%d social card titles', 'agentimus' ), $og_titles );
-		}
-		$detail = sprintf(
-			/* translators: %s: the repeated tag kinds with counts, e.g. "2 description tags and 2 social card titles". */
-			__( 'The home page has %s. One of each is correct: when two plugins print the same tag, engines pick one on their own.', 'agentimus' ),
-			implode( __( ' and ', 'agentimus' ), $repeated )
-		);
-		$others = isset( $head['others'] ) ? array_filter( array_map( 'strval', (array) $head['others'] ) ) : array();
-		if ( ! empty( $others ) ) {
-			$detail .= ' ' . sprintf(
-				/* translators: %s: comma-separated list of other tools that mark the page, e.g. "ThinkRank 1.22.0". */
-				__( 'Also printing tags here: %s.', 'agentimus' ),
-				implode( ', ', $others )
-			);
-		}
-
-		return $this->row(
-			'head_dupes',
-			$label,
-			'warn',
-			$detail,
-			__( 'Keep one source for these tags. Turn off the duplicate output in the other plugin or in the theme. When Agentimus sees a known SEO plugin, it steps back by itself.', 'agentimus' ),
-			$this->link( __( 'View home page', 'agentimus' ), home_url( '/' ) )
-		);
 	}
 
 	/**
@@ -354,11 +203,8 @@ final class Readiness {
 	 */
 	private function check_llms_words() {
 		// When the index is off, check_llms_txt() already warns — don't double-flag.
-		// 'off', not 'pass': a tick here claimed a full score point for a feature
-		// that isn't running. The neutral row neither rewards nor penalises —
-		// the warn above already carries the whole cost of the switch.
 		if ( ! $this->settings->enabled( 'enable_llms_txt' ) ) {
-			return $this->row( 'llms_words', __( '/llms.txt substance', 'agentimus' ), 'off', __( 'The /llms.txt map is off, so there is nothing to measure — the row above covers turning it on.', 'agentimus' ) );
+			return $this->row( 'llms_words', __( '/llms.txt substance', 'agentimus' ), 'pass', __( 'The /llms.txt index is off, so there is nothing to measure.', 'agentimus' ) );
 		}
 
 		// Cache the word count so a repeat admin load (report() runs on every settings
@@ -397,34 +243,16 @@ final class Readiness {
 			);
 		}
 
-		$detail = sprintf(
-			/* translators: 1: word count; 2: the minimum, e.g. 200. */
-			__( 'Your /llms.txt is thin — about %1$s words, under the %2$s-word minimum an agent expects. A sparse index gives it little to read or cite.', 'agentimus' ),
-			number_format_i18n( $words ),
-			number_format_i18n( self::MIN_LLMS_WORDS )
-		);
-
-		// State-aware advice: never send an owner back to redo what they've done.
-		// With the profile already in the file, the only real lever left is
-		// published content — say so, and point at the editor, not at Settings.
-		$has_profile = '' !== trim( (string) $this->settings->identity( 'about', '' ) );
-
-		if ( $has_profile ) {
-			return $this->row(
-				'llms_words',
-				__( '/llms.txt substance', 'agentimus' ),
-				'warn',
-				$detail,
-				__( 'Your profile is already in the file — it’s thin because the site has little published content yet. Publish a few pages or posts; each flows into llms.txt and lifts it over the minimum.', 'agentimus' ),
-				$this->link( __( 'Write a post', 'agentimus' ), admin_url( 'post-new.php' ) )
-			);
-		}
-
 		return $this->row(
 			'llms_words',
 			__( '/llms.txt substance', 'agentimus' ),
 			'warn',
-			$detail,
+			sprintf(
+				/* translators: 1: word count; 2: the minimum, e.g. 200. */
+				__( 'Your /llms.txt is thin — about %1$s words, under the %2$s-word minimum an agent expects. A sparse index gives it little to read or cite.', 'agentimus' ),
+				number_format_i18n( $words ),
+				number_format_i18n( self::MIN_LLMS_WORDS )
+			),
 			__( 'Flesh it out with real content, not filler: add a profile sentence and 3–5 expertise topics under Settings → Identity, and publish a few pages or posts. Each flows into llms.txt and lifts it over the minimum.', 'agentimus' ),
 			$this->nav( __( 'Edit Identity', 'agentimus' ), 'ar-about' )
 		);
@@ -450,18 +278,17 @@ final class Readiness {
 				'llms_full',
 				__( '/llms-full.txt full text', 'agentimus' ),
 				'warn',
-				__( 'Off. The full-text file gives an AI your whole site’s writing in one download.', 'agentimus' ),
-				__( 'Enable “/llms-full.txt full text” under Settings → Features so an assistant can read your whole site in one download instead of crawling page by page.', 'agentimus' ),
-				$this->nav( __( 'Turn on full-text file', 'agentimus' ), 'ar-feat-enable_llms_full' )
+				__( 'Disabled. The full-text edition lets agents ingest everything in one request.', 'agentimus' ),
+				__( 'Enable “/llms-full.txt full text” under Settings → Features so an agent can pull your whole corpus in one fetch instead of crawling page by page.', 'agentimus' ),
+				$this->nav( __( 'Enable in Features', 'agentimus' ), 'ar-feat-enable_llms_full' )
 			);
 	}
 
 	private function check_llms_full_size() {
 		// Only meaningful when the full-text edition is on; when off, check_llms_full()
-		// already covers it — don't double-warn. 'off', not 'pass': nothing was
-		// measured here, so no point may be earned (see check_llms_words()).
+		// already covers it — don't double-warn.
 		if ( ! $this->settings->enabled( 'enable_llms_full' ) ) {
-			return $this->row( 'llms_full_size', __( 'Full-text file size', 'agentimus' ), 'off', __( 'The full-text file is off, so there is nothing to size — the row above covers turning it on.', 'agentimus' ) );
+			return $this->row( 'llms_full_size', __( 'Full-text file size', 'agentimus' ), 'pass', __( 'The full-text edition is off, so there is nothing to size.', 'agentimus' ) );
 		}
 
 		$est       = Content::estimate_full_size( $this->settings );
@@ -517,7 +344,7 @@ final class Readiness {
 			'pass',
 			sprintf(
 				/* translators: 1: number of content types, 2: comma-separated list. */
-				__( 'Included in the AI files: %2$s (%1$d kinds of content).', 'agentimus' ),
+				__( 'Indexing %1$d content type(s): %2$s.', 'agentimus' ),
 				count( $types ),
 				implode( ', ', $labels )
 			)
@@ -614,7 +441,7 @@ final class Readiness {
 
 	private function check_expertise() {
 		return ! empty( array_filter( (array) $this->settings->identity( 'expertise', array() ) ) )
-			? $this->row( 'expertise', __( 'Expertise topics', 'agentimus' ), 'pass', __( 'Your expertise topics are published where AI assistants read them.', 'agentimus' ) )
+			? $this->row( 'expertise', __( 'Expertise topics', 'agentimus' ), 'pass', __( 'Expertise is declared (feeds llms.txt and knowsAbout).', 'agentimus' ) )
 			: $this->row(
 				'expertise',
 				__( 'Expertise topics', 'agentimus' ),
@@ -627,13 +454,13 @@ final class Readiness {
 
 	private function check_same_as() {
 		return ! empty( array_filter( (array) $this->settings->identity( 'same_as', array() ) ) )
-			? $this->row( 'same_as', __( 'Your profiles elsewhere', 'agentimus' ), 'pass', __( 'Your other profiles are linked, so an AI can be sure who you are.', 'agentimus' ) )
+			? $this->row( 'same_as', __( 'sameAs profiles', 'agentimus' ), 'pass', __( 'Linked profiles help agents resolve your entity confidently.', 'agentimus' ) )
 			: $this->row(
 				'same_as',
-				__( 'Your profiles elsewhere', 'agentimus' ),
+				__( 'sameAs profiles', 'agentimus' ),
 				'warn',
-				__( 'No profile links yet (GitHub, LinkedIn, X…). Linking them lets an AI be sure who you are.', 'agentimus' ),
-				__( 'Add your GitHub, LinkedIn, or X profile URLs under Settings → Identity. They’re published as “sameAs” links — the standard way of saying “this site and that profile are the same person” — so an assistant matches you instead of guessing.', 'agentimus' ),
+				__( 'No sameAs links (GitHub, LinkedIn, X…). Add them to strengthen entity matching.', 'agentimus' ),
+				__( 'Add your GitHub, LinkedIn, or X profile URLs under Settings → Identity. These “sameAs” links let an agent tie this site to a known entity instead of guessing.', 'agentimus' ),
 				$this->nav( __( 'Add profiles', 'agentimus' ), 'ar-id-sameas' )
 			);
 	}
@@ -644,11 +471,8 @@ final class Readiness {
 	 * emits, and stands down when Agentimus isn't the one publishing the entity schema.
 	 */
 	private function check_entity_image() {
-		// Schema off → no image is published, and check_schema_conflict() already
-		// warns about the switch. 'off', not 'pass': nothing measured, nothing
-		// scored (see check_llms_words()).
 		if ( ! $this->settings->enabled( 'enable_schema' ) ) {
-			return $this->row( 'entity_image', __( 'Entity image', 'agentimus' ), 'off', __( 'Structured data is off, so no image is published here — the JSON-LD row covers turning it on.', 'agentimus' ) );
+			return $this->row( 'entity_image', __( 'Entity image', 'agentimus' ), 'pass', __( 'Schema output is off, so the entity image is handled elsewhere.', 'agentimus' ) );
 		}
 		$schema = new Schema( $this->settings );
 		if ( $schema->seo_plugin_active() ) {
@@ -687,7 +511,7 @@ final class Readiness {
 			return $this->row( 'entity_role', __( 'Role / title', 'agentimus' ), 'pass', __( 'Not applicable — this site’s entity is an organization, not a person.', 'agentimus' ) );
 		}
 		if ( '' !== trim( (string) $this->settings->identity( 'role', '' ) ) ) {
-			return $this->row( 'entity_role', __( 'Role / title', 'agentimus' ), 'pass', __( 'A role is set — it’s published with your identity, so an engine can say what you do, not just your name.', 'agentimus' ) );
+			return $this->row( 'entity_role', __( 'Role / title', 'agentimus' ), 'pass', __( 'A role is set — it becomes your schema jobTitle, establishing who you are.', 'agentimus' ) );
 		}
 		return $this->row(
 			'entity_role',
@@ -695,9 +519,7 @@ final class Readiness {
 			'warn',
 			__( 'No role or title set. An engine can name you but not say what you do — a weaker author signal.', 'agentimus' ),
 			__( 'Add a short role under Settings → Identity (e.g. “WordPress developer”, “Nutrition researcher”). It becomes your schema jobTitle and sharpens your standing as an author.', 'agentimus' ),
-			// The ROLE input, not the about textarea — pointing "Add a role" at
-			// ar-about had owners typing their role into the wrong field.
-			$this->nav( __( 'Add a role', 'agentimus' ), 'ar-role' )
+			$this->nav( __( 'Add a role', 'agentimus' ), 'ar-about' )
 		);
 	}
 
@@ -725,8 +547,8 @@ final class Readiness {
 				'security_txt',
 				__( 'security.txt contact', 'agentimus' ),
 				'warn',
-				__( 'No security.txt — the small public file that tells security researchers where to report a problem with your site.', 'agentimus' ),
-				__( 'Turn on “Generate security.txt” under Settings → Security.txt and add a contact (your Identity email is reused automatically). It publishes the standard contact file researchers check.', 'agentimus' ),
+				__( 'No security.txt. Researchers and agents have no machine-readable way to report a vulnerability.', 'agentimus' ),
+				__( 'Turn on “Generate security.txt” under Settings → Security.txt and add a contact (your Identity email is reused automatically). It publishes an RFC 9116 disclosure contact at /.well-known/security.txt.', 'agentimus' ),
 				$this->nav( __( 'Enable security.txt', 'agentimus' ), 'ar-feat-enable_security_txt' )
 			);
 		}
@@ -738,7 +560,7 @@ final class Readiness {
 				'security_txt',
 				__( 'security.txt contact', 'agentimus' ),
 				'warn',
-				__( 'security.txt is on but has no contact line — the standard says that makes the file invalid, so nothing is actually served.', 'agentimus' ),
+				__( 'security.txt is enabled but has no contact, so RFC 9116 makes it invalid and nothing is served.', 'agentimus' ),
 				__( 'Add at least one Security contact (or a public contact email under Identity) in Settings → Security.txt. Without a Contact line the document can’t be published.', 'agentimus' ),
 				$this->nav( __( 'Add a contact', 'agentimus' ), 'ar-sec-security' )
 			);
@@ -767,70 +589,12 @@ final class Readiness {
 				'warn',
 				__( 'Schema output is disabled in settings.', 'agentimus' ),
 				__( 'Enable “JSON-LD structured data” under Settings → Features — unless an SEO plugin already emits schema, in which case leaving it off avoids duplicate markup.', 'agentimus' ),
-				$this->nav( __( 'Turn on structured data', 'agentimus' ), 'ar-feat-enable_schema' )
+				$this->nav( __( 'Enable in Features', 'agentimus' ), 'ar-feat-enable_schema' )
 			);
 		}
 		return $schema->seo_plugin_active()
 			? $this->row( 'schema', __( 'JSON-LD structured data', 'agentimus' ), 'pass', __( 'An SEO plugin owns schema; Agentimus is standing down to avoid duplicates.', 'agentimus' ) )
-			: $this->row( 'schema', __( 'JSON-LD structured data', 'agentimus' ), 'pass', __( 'Agentimus is publishing structured data — a machine-readable summary of your site, its owner and each article.', 'agentimus' ) );
-	}
-
-	/**
-	 * The mode surface ({@see SeoContext}): who covers search SEO on this site.
-	 * Coexist credits the named suite; solo states plainly that Agentimus has it
-	 * covered — or warns naming exactly which of the search basics are off.
-	 */
-	private function check_seo_coverage() {
-		$resolved = SeoContext::resolve();
-		$label    = __( 'Search SEO coverage', 'agentimus' );
-
-		if ( 'coexist' === $resolved['mode'] ) {
-			$plugin = $resolved['plugin'] ? $resolved['plugin']['label'] : __( 'Your SEO plugin', 'agentimus' );
-			return $this->row(
-				'seo_coverage',
-				$label,
-				'pass',
-				sprintf(
-					/* translators: %s: the active SEO plugin's name, e.g. "Yoast SEO". */
-					__( '%s handles search SEO — titles, social cards, canonicals. Agentimus stands aside there and adds only the AI-facing layer it doesn’t cover.', 'agentimus' ),
-					$plugin
-				)
-			);
-		}
-
-		$basics = array(
-			'enable_seo_titles'   => __( 'per-page SEO titles', 'agentimus' ),
-			'enable_social_cards' => __( 'social share cards', 'agentimus' ),
-			'enable_canonicals'   => __( 'canonical links', 'agentimus' ),
-		);
-		$off    = array();
-		foreach ( $basics as $flag => $name ) {
-			if ( ! $this->settings->enabled( $flag ) ) {
-				$off[] = $name;
-			}
-		}
-
-		if ( empty( $off ) ) {
-			return $this->row(
-				'seo_coverage',
-				$label,
-				'pass',
-				__( 'No SEO plugin installed — and none needed: Agentimus covers per-page SEO titles, social share cards, canonical links (the one true address each page declares) and the sitemap.', 'agentimus' )
-			);
-		}
-
-		return $this->row(
-			'seo_coverage',
-			$label,
-			'warn',
-			sprintf(
-				/* translators: %s: comma-separated list of the disabled features. */
-				__( 'No SEO plugin is installed, but some of the search basics are turned off: %s. Nothing else on this site provides them.', 'agentimus' ),
-				implode( ', ', $off )
-			),
-			__( 'Turn them on under Settings → Discovery → Search basics — or install an SEO plugin, and Agentimus will step aside automatically.', 'agentimus' ),
-			$this->nav( __( 'Open Search basics', 'agentimus' ), 'ar-sec-search-basics' )
-		);
+			: $this->row( 'schema', __( 'JSON-LD structured data', 'agentimus' ), 'pass', __( 'Agentimus is emitting WebSite + entity + article schema.', 'agentimus' ) );
 	}
 
 	private function check_static_robots() {
@@ -841,61 +605,10 @@ final class Readiness {
 				__( 'robots.txt control', 'agentimus' ),
 				'warn',
 				__( 'A static robots.txt exists at the web root and overrides this plugin. Remove it to let Agentimus manage robots rules, or edit it by hand.', 'agentimus' ),
-				__( 'Delete robots.txt from your site root to let Agentimus serve a managed virtual one — or, if you maintain it by hand, add your crawler and Sitemap directives there yourself.', 'agentimus' ),
-				// The fix lives on the server, not in wp-admin — the honest link is
-				// the file itself, so the owner sees exactly what's overriding us.
-				$this->link( __( 'View robots.txt', 'agentimus' ), home_url( '/robots.txt' ) ),
-				$this->robots_engine_links()
+				__( 'Delete robots.txt from your site root to let Agentimus serve a managed virtual one — or, if you maintain it by hand, add your crawler and Sitemap directives there yourself.', 'agentimus' )
 			)
-			: $this->row(
-				'robots',
-				__( 'robots.txt control', 'agentimus' ),
-				'pass',
-				__( 'WordPress serves a virtual robots.txt that this plugin manages.', 'agentimus' ),
-				'',
-				// The permanent home of the on-demand doors: your file, and the
-				// copy each connected engine last read — reachable any day, not
-				// only during the two weeks after a change.
-				$this->link( __( 'View robots.txt', 'agentimus' ), home_url( '/robots.txt' ) ),
-				$this->robots_engine_links()
-			);
+			: $this->row( 'robots', __( 'robots.txt control', 'agentimus' ), 'pass', __( 'WordPress serves a virtual robots.txt that this plugin manages.', 'agentimus' ) );
 	}
-
-	/**
-	 * The per-engine robots doors: what does Google/Bing actually read? One
-	 * door per CONNECTED source, never invented — Google's robots report shows
-	 * the file Google last fetched and when; Bing's tester does the same for
-	 * Bingbot. Each engine keeps fetching robots.txt on its own schedule, so
-	 * this is a different question from "what does my server serve?".
-	 *
-	 * @return array[] Zero or more links ({@see link()}).
-	 */
-	private function robots_engine_links() {
-		$links  = array();
-		$google = new Google\Settings();
-		if ( $google->connected() ) {
-			$links[] = $this->link(
-				__( 'See what Google reads', 'agentimus' ),
-				'https://search.google.com/search-console/settings/robots-txt?resource_id=' . rawurlencode( (string) $google->get( 'property' ) )
-			);
-		}
-		$bing = new Bing\Settings();
-		if ( $bing->connected() ) {
-			$links[] = $this->link(
-				__( 'See what Bing reads', 'agentimus' ),
-				'https://www.bing.com/webmasters/robotstxttester?siteUrl=' . rawurlencode( (string) $bing->get( 'site_url' ) )
-			);
-		}
-		return $links;
-	}
-
-	// NOTE deliberately absent: the transient "robots.txt changed" observation
-	// used to render here as a scoreless row, but a notice among checks read as
-	// a check — it breathed the report's denominator and painted a WARN over a
-	// healthy group (removed 1.34.0, the owner's call). The change still
-	// surfaces where a notice belongs: the weekly digest. The robots DOORS —
-	// the file, and what each engine last read — live on the permanent
-	// robots.txt-control row above, on demand.
 
 	private function check_ai_usage_policy() {
 		$signal   = (array) $this->settings->get( 'content_signal', array() );
@@ -917,18 +630,18 @@ final class Readiness {
 		if ( $header || $tdmrep ) {
 			$where = array();
 			if ( $header ) {
-				$where[] = __( 'a response header (tdm-reservation)', 'agentimus' );
+				$where[] = __( 'a tdm-reservation response header', 'agentimus' );
 			}
 			if ( $tdmrep ) {
-				$where[] = __( 'a small public file (tdmrep.json)', 'agentimus' );
+				$where[] = __( '/.well-known/tdmrep.json', 'agentimus' );
 			}
 			return $this->row(
 				'ai_usage',
 				__( 'AI usage policy', 'agentimus' ),
 				'pass',
 				sprintf(
-					/* translators: %s: human list of the published signals, e.g. "a response header (tdm-reservation) and a small public file (tdmrep.json)". */
-					__( 'Your “no AI training” choice is published as %s — standard signals a crawler can’t claim to have missed, not just the advisory robots.txt line.', 'agentimus' ),
+					/* translators: %s: human list of the published signals, e.g. "a tdm-reservation response header and /.well-known/tdmrep.json". */
+					__( 'Your no-AI-training preference is published as %s — standardized signals, not just an advisory robots.txt line.', 'agentimus' ),
 					implode( __( ' and ', 'agentimus' ), $where )
 				)
 			);
@@ -940,8 +653,8 @@ final class Readiness {
 			__( 'AI usage policy', 'agentimus' ),
 			'warn',
 			__( 'You ask AI not to train on your content, but only in robots.txt — which a crawler can ignore.', 'agentimus' ),
-			__( 'Turn on the two standard “no training” signals under Settings → Crawler policy — a response header and a small public file (tdmrep.json). They publish the same choice in forms a crawler can’t claim to have missed.', 'agentimus' ),
-			$this->nav( __( 'Publish the signals', 'agentimus' ), 'ar-feat-enable_ai_header' )
+			__( 'Turn on the tdm-reservation header and /.well-known/tdmrep.json under Settings → Crawler policy so your preference is published as standardized, harder-to-ignore signals.', 'agentimus' ),
+			$this->nav( __( 'Enable AI signals', 'agentimus' ), 'ar-feat-enable_ai_header' )
 		);
 	}
 
@@ -956,15 +669,9 @@ final class Readiness {
 				'warn',
 				__( 'No sitemap detected. Crawlers and agents have no single index of your URLs to start from.', 'agentimus' ),
 				__( 'Turn on “XML sitemap” under Settings → Features and Agentimus will generate one for you — no SEO plugin required. (Re-enabling WordPress core sitemaps, or any major SEO plugin, also satisfies this; Agentimus auto-detects and links whichever exists.)', 'agentimus' ),
-				$this->nav( __( 'Turn on the sitemap', 'agentimus' ), 'ar-feat-enable_sitemap' )
+				$this->nav( __( 'Enable in Features', 'agentimus' ), 'ar-feat-enable_sitemap' )
 			);
 		}
-
-		// Every serving branch names — and OPENS — the address actually served:
-		// detect() is the single truth (promoted = the standard /wp-sitemap.xml,
-		// coexist = the legacy path, core/SEO = theirs), so the row can never
-		// again tell an old story while robots.txt advertises the new one.
-		$view = $this->link( __( 'View sitemap', 'agentimus' ), $sitemap['url'] );
 
 		// WordPress core serves it.
 		if ( 'core' === $sitemap['source'] ) {
@@ -972,14 +679,11 @@ final class Readiness {
 				'sitemap',
 				__( 'XML sitemap', 'agentimus' ),
 				'pass',
-				__( 'WordPress core sitemap is live and advertised in robots.txt and llms.txt.', 'agentimus' ),
-				'',
-				$view
+				__( 'WordPress core sitemap is live and advertised in robots.txt and llms.txt.', 'agentimus' )
 			);
 		}
 
-		// Agentimus serves it — promoted to the standard address, or filling
-		// the gap at its own.
+		// Agentimus's own fallback generator is filling the gap.
 		if ( 'agentimus' === $sitemap['source'] ) {
 			return $this->row(
 				'sitemap',
@@ -988,10 +692,8 @@ final class Readiness {
 				sprintf(
 					/* translators: %s: sitemap URL. */
 					__( 'Agentimus is generating your sitemap at %s and advertising it in robots.txt and llms.txt.', 'agentimus' ),
-					$sitemap['url']
-				),
-				'',
-				$view
+					home_url( Sitemap::PATH )
+				)
 			);
 		}
 
@@ -1004,9 +706,7 @@ final class Readiness {
 				/* translators: %s: SEO plugin name, e.g. “Yoast SEO”. */
 				__( 'Provided by %s and advertised in robots.txt and llms.txt — Agentimus links it rather than emitting a duplicate.', 'agentimus' ),
 				$sitemap['label']
-			),
-			'',
-			$view
+			)
 		);
 	}
 
@@ -1033,10 +733,7 @@ final class Readiness {
 				__( 'Sitemap in robots.txt', 'agentimus' ),
 				'warn',
 				__( 'robots.txt currently blocks all crawlers, so it advertises no sitemap.', 'agentimus' ),
-				__( 'This follows from “Search engine visibility” being off — fix that check first and the Sitemap: line is emitted automatically.', 'agentimus' ),
-				// The same destination the "Search engine visibility" check points to:
-				// this row is downstream of that switch.
-				$this->link( __( 'Open Reading settings', 'agentimus' ), admin_url( 'options-reading.php' ) )
+				__( 'This follows from “Search engine visibility” being off — fix that check first and the Sitemap: line is emitted automatically.', 'agentimus' )
 			);
 		}
 
@@ -1048,7 +745,7 @@ final class Readiness {
 				'warn',
 				__( 'robots.txt has no Sitemap: line — there is no sitemap to point to yet.', 'agentimus' ),
 				__( 'Enable “XML sitemap” under Settings → Features: Agentimus then generates a sitemap and adds the Sitemap: line to robots.txt in one step. (Core or an SEO-plugin sitemap would be linked automatically too.)', 'agentimus' ),
-				$this->nav( __( 'Turn on the sitemap', 'agentimus' ), 'ar-feat-enable_sitemap' )
+				$this->nav( __( 'Enable in Features', 'agentimus' ), 'ar-feat-enable_sitemap' )
 			);
 		}
 
@@ -1061,9 +758,7 @@ final class Readiness {
 				/* translators: %s: sitemap URL. */
 				sprintf( __( 'A sitemap exists (%s) but your static robots.txt doesn’t link it, so crawlers may miss it.', 'agentimus' ), $sitemap['url'] ),
 				/* translators: %s: sitemap URL. */
-				sprintf( __( 'Add this line to the robots.txt file at your site root: “Sitemap: %s”. A static file overrides the one Agentimus manages, so the link has to be added by hand.', 'agentimus' ), $sitemap['url'] ),
-				// Hand-edit fix → show the hand-maintained file it goes into.
-				$this->link( __( 'View robots.txt', 'agentimus' ), home_url( '/robots.txt' ) )
+				sprintf( __( 'Add this line to the robots.txt file at your site root: “Sitemap: %s”. A static file overrides the one Agentimus manages, so the link has to be added by hand.', 'agentimus' ), $sitemap['url'] )
 			);
 		}
 
@@ -1076,7 +771,7 @@ final class Readiness {
 			/* translators: %s: sitemap URL. */
 			sprintf( __( 'A sitemap exists (%s) but isn’t advertised in robots.txt, so crawlers may not find it.', 'agentimus' ), $sitemap['url'] ),
 			__( 'Turn on “robots.txt rules” under Settings → Features so Agentimus advertises your sitemap to crawlers.', 'agentimus' ),
-			$this->nav( __( 'Turn on crawler rules', 'agentimus' ), 'ar-feat-enable_robots' )
+			$this->nav( __( 'Enable in Features', 'agentimus' ), 'ar-feat-enable_robots' )
 		);
 	}
 
@@ -1089,6 +784,23 @@ final class Readiness {
 	 * @return array{contents:string,static:bool}
 	 */
 	private function robots_txt_contents() {
-		return RobotsWatch::served(); // One reconstruction, shared with the change watch.
+		$file = \Agentimus\Paths::site_root() . 'robots.txt';
+		if ( file_exists( $file ) ) {
+			return array(
+				'contents' => (string) file_get_contents( $file ), // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- local read-only diagnostic.
+				'static'   => true,
+			);
+		}
+
+		$public   = get_option( 'blog_public' );
+		$contents = "User-agent: *\n";
+		$contents .= ( '0' === (string) $public )
+			? "Disallow: /\n"
+			: "Disallow: /wp-admin/\nAllow: /wp-admin/admin-ajax.php\n";
+
+		return array(
+			'contents' => (string) apply_filters( 'robots_txt', $contents, $public ), // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- invoking WordPress core's own robots_txt filter to reconstruct the served robots.txt (mirrors do_robots()), not declaring a new hook.
+			'static'   => false,
+		);
 	}
 }

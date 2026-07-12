@@ -119,6 +119,11 @@ final class Settings {
 		);
 	}
 
+	/** @return string[] The provider IDs, in display order. */
+	public static function provider_ids() {
+		return array_keys( self::catalog() );
+	}
+
 	/**
 	 * The factory defaults. Brand and domain are seeded from the site so a first
 	 * run is meaningful before the user has configured anything.
@@ -379,8 +384,7 @@ final class Settings {
 
 	/**
 	 * The browser-safe view of settings: real keys are replaced with a boolean
-	 * "hasKey" and the mask placeholder, so a stored secret never leaves in this view.
-	 * The one way out is the owner's own POST /visibility/reveal-key.
+	 * "hasKey" and the mask placeholder, so a stored secret never leaves the server.
 	 *
 	 * @return array
 	 */
