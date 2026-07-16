@@ -99,6 +99,17 @@
 /* No own margins — the parent .ar-act grid's 22px gap spaces it equally above and below
    (grid gaps DON'T collapse with margins, they add, so any margin here desyncs the two). */
 .ar-dash-note { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--ar-ink-faint); }
+/* Privacy-fact mark: a small shield-check opens an honesty footnote. One meaning
+   — "this data stays here" — and never interactive (small circles that LOOK
+   clickable are the ? explainer buttons; this is a mark, not a control).
+   Compose with the note's own class; the icon inherits its colour. */
+.ar-privnote::before {
+  content: ""; display: inline-block; width: 14px; height: 14px;
+  margin-right: 7px; vertical-align: -2.5px;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3l7 2.8v5.4c0 4.3-2.9 7.9-7 9.3-4.1-1.4-7-5-7-9.3V5.8z'/%3E%3Cpath d='M9 11.6l2.1 2.1 3.9-4.3'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3l7 2.8v5.4c0 4.3-2.9 7.9-7 9.3-4.1-1.4-7-5-7-9.3V5.8z'/%3E%3Cpath d='M9 11.6l2.1 2.1 3.9-4.3'/%3E%3C/svg%3E") center / contain no-repeat;
+}
 
 /* ---- Header bar (brand · tabs · gauge in one slim row) ------------------ */
 /* The nav bar + page-head travel together and STAY at the top on scroll — wrapped in one
@@ -363,7 +374,9 @@
   border-radius: 50%; border: 1.5px solid currentColor;
 }
 .ar-rung__name { flex: 1; min-width: 0; }
-.ar-rung__count { font-size: 11px; opacity: 0.85; }
+/* A fixed right-aligned slot ("100%" wide), so the percentages hold a perfect
+   column and the todo chips right-align against it without wobbling it. */
+.ar-rung__count { font-size: 11px; opacity: 0.85; flex: 0 0 auto; min-width: 4ch; text-align: right; }
 .ar-rung[data-state="done"] { color: #5cc08a; }
 .ar-rung[data-state="done"] .ar-rung__tick { background: currentColor; }
 .ar-rung[data-state="current"] { color: #e0b24c; }
@@ -472,7 +485,7 @@
 .ar__rail { position: sticky; top: calc(var(--ar-adminbar) + 2 * var(--ar-bar-h)); display: grid; gap: 11px; align-content: start; padding-bottom: 6px; }
 /* A grid item's min-width defaults to `auto`, so it refuses to shrink below its content's
    min-content width — and a <button> ignores its own `overflow: hidden` when contributing
-   to that minimum. So one long next-step label ("Next: AI Visibility checks are failing")
+   to that minimum. So one long next-step label ("Next: AI Visibility is failing")
    made the readiness card WIDER than the rail column it lives in, and the dark card bled
    out over the page. The ellipsis on .ar-rail-next never got a chance to do its job.
    Letting the cards shrink to their column is what lets the label clip as intended. */
@@ -685,6 +698,10 @@
 }
 .ar-card__note strong { color: var(--ar-ink-soft); font-weight: 600; }
 .ar-card__note code { font-size: 11px; }
+/* A note whose payload is a chip list needs the full card width, not the 88ch
+   reading measure — chips wrap far better across the whole row. */
+.ar-card__note--wide { max-width: none; }
+.ar-card__note--wide code { white-space: nowrap; }
 /* Grouped panel for the AI opt-out channels published beyond robots.txt:
    a quiet inset card so the eyebrow + explainer + channel toggles read as one
    intentional unit rather than loose lines on the card. */
@@ -812,6 +829,125 @@
 .ar-mcp-connect { margin-top: 4px; padding-top: 2px; border-top: 1px solid var(--ar-line); }
 .ar-mcp-connect__endpoint { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; flex-wrap: wrap; }
 .ar-mcp-connect__endpoint code { word-break: break-all; }
+
+/* The connect helper: status strip, numbered steps, client picker (borrows the
+   review-tabs look), the key row, and the ready-to-paste config. */
+
+/* Status: a quiet fact bar, not a dashboard hero. The dot is the state. */
+.ar-mcp-status {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 6px 16px;
+  flex-wrap: wrap; margin: 12px 0 0; padding: 9px 12px;
+  background: var(--ar-surface-2); border-radius: 9px;
+}
+.ar-mcp-status__state { margin: 0; font-size: 12.5px; color: var(--ar-ink-soft); display: flex; align-items: center; gap: 8px; }
+.ar-mcp-status__dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ar-ink-faint); flex: none; }
+.ar-mcp-status__state[data-state="running"] { color: var(--ar-ink); }
+.ar-mcp-status__state[data-state="running"] .ar-mcp-status__dot {
+  background: var(--ar-good);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ar-good) 18%, transparent);
+}
+.ar-mcp-status__state[data-state="unreachable"] .ar-mcp-status__dot { background: var(--ar-bad); }
+.ar-mcp-status__state[data-state="unsaved"] .ar-mcp-status__dot { background: var(--ar-warn); }
+.ar-mcp-status__last { margin: 0; font-size: 12px; color: var(--ar-ink-faint); }
+.ar-mcp-status__last a { color: var(--ar-accent); text-decoration: none; white-space: nowrap; }
+.ar-mcp-status__last a:hover { text-decoration: underline; }
+
+/* Numbered steps — small circled figures, distinct from the card counters. */
+.ar-mcp-step { margin-top: 18px; }
+.ar-mcp-step__head { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin: 0 0 9px; font-size: 12.5px; font-weight: 600; color: var(--ar-ink); }
+.ar-mcp-step__n {
+  width: 20px; height: 20px; flex: none; display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 50%; border: 1px solid var(--ar-line-strong);
+  font-family: var(--ar-mono); font-size: 11px; font-weight: 400; color: var(--ar-ink-soft);
+}
+.ar-mcp-step .ar-rev-tabs { margin-top: 0; }
+.ar-mcp-step .ar-mcp-key { margin-top: 0; }
+
+/* One primary action; the raw config a click away. */
+.ar-mcp-copyrow { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.ar-mcp-copybtn { padding-left: 22px; padding-right: 22px; }
+
+/* The live test: verdicts as a quiet list, colored marks only. */
+.ar-mcp-test { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ar-mcp-test__list { margin: 10px 0 0; padding: 0; list-style: none; display: grid; gap: 5px; }
+.ar-mcp-test__list li { font-size: 12.5px; color: var(--ar-ink-soft); display: flex; gap: 8px; align-items: baseline; }
+.ar-mcp-test__list li[data-state="fail"] { color: var(--ar-ink); }
+.ar-mcp-test__mark { font-weight: 700; flex: none; }
+.ar-mcp-test__list li[data-state="ok"] .ar-mcp-test__mark { color: var(--ar-good); }
+.ar-mcp-test__list li[data-state="fail"] .ar-mcp-test__mark { color: var(--ar-bad); }
+
+/* The raw facts, folded. */
+.ar-mcp-adv { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--ar-line); }
+.ar-mcp-adv summary { cursor: pointer; font-size: 12.5px; color: var(--ar-ink-soft); }
+.ar-mcp-adv summary:hover { color: var(--ar-ink); }
+
+.ar-mcp-tabs { margin: 8px 0 0; }
+.ar-mcp-key { margin-top: 10px; }
+/* Two labelled paths, side by side: the normal one (mint a key) and the rare
+   one (a password saved at creation). Separate columns, so the name field
+   visibly belongs to "create" and not to a pasted password. */
+.ar-mcp-key__paths { display: flex; gap: 14px 34px; flex-wrap: wrap; align-items: flex-start; }
+.ar-mcp-key__path { flex: 1 1 320px; min-width: 280px; }
+.ar-mcp-key__pathlabel {
+  display: flex; align-items: center; gap: 10px;
+  margin: 0 0 8px; font-family: var(--ar-mono); font-size: 10.5px; font-weight: 600;
+  letter-spacing: 0.08em; text-transform: uppercase; color: var(--ar-ink-faint);
+}
+.ar-mcp-key__row { display: flex; align-items: stretch; gap: 8px; flex-wrap: wrap; }
+/* .ar-input's width:100% (declared later) would blow each input onto its own
+   line inside the flex row, so the row pins its own widths. */
+.ar-mcp-key__row .ar-mcp-key__name { width: auto; flex: 1 1 170px; min-width: 140px; }
+/* The row stretches everything to the tallest item (the inputs), so the button
+   only needs its horizontal padding — height comes from the row. */
+.ar-mcp-key__create { padding-top: 0; padding-bottom: 0; padding-left: 18px; padding-right: 18px; }
+.ar-mcp-key__pastewrap { position: relative; display: inline-flex; flex: 1 1 220px; min-width: 200px; }
+.ar-mcp-key__pastewrap .ar-mcp-key__paste { width: 100%; padding-right: 40px; font-family: var(--ar-mono); font-size: 12px; }
+/* Icon-only copy, nested in the field's right edge; swaps to a check when done. */
+.ar-mcp-key__copy {
+  position: absolute; top: 50%; right: 5px; transform: translateY(-50%);
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; padding: 0; border: 0; border-radius: 7px;
+  background: transparent; color: var(--ar-ink-faint); cursor: pointer;
+}
+.ar-mcp-key__copy:hover { color: var(--ar-ink); background: var(--ar-surface-2); }
+.ar-mcp-key__copy:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 1px; }
+.ar-mcp-key__copy.is-copied { color: var(--ar-good); }
+.ar-mcp-key__err { color: var(--ar-bad); }
+/* The duplicate-name case: a compact amber flag beside the path label; the full
+   story (why, and what to do) lives one "?" away in a small dialog. */
+.ar-mcp-key__taken {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-family: var(--ar-sans); font-size: 12px; font-weight: 600;
+  letter-spacing: 0; text-transform: none; color: var(--ar-warn);
+}
+.ar-mcp-key__whybtn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; padding: 0; border-radius: 50%;
+  border: 1px solid rgba(173, 123, 24, 0.55);
+  background: transparent; color: var(--ar-warn);
+  font-size: 10.5px; font-weight: 700; line-height: 1; cursor: pointer;
+}
+.ar-mcp-key__whybtn:hover { background: rgba(173, 123, 24, 0.14); }
+.ar-mcp-key__whybtn:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 1px; }
+/* Informational variant — teal, for standing facts rather than warnings. */
+.ar-mcp-key__whybtn--info {
+  border-color: color-mix(in srgb, var(--ar-accent) 55%, transparent);
+  color: var(--ar-accent);
+}
+.ar-mcp-key__whybtn--info:hover { background: color-mix(in srgb, var(--ar-accent) 12%, transparent); }
+
+/* The key-scope fact, riding the step-2 head: always visible, one glance,
+   full story behind the "?". Sans and lighter than the head it sits in. */
+.ar-mcp-scope {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12px; font-weight: 400; color: var(--ar-ink-soft);
+}
+.ar-mcp-scope strong { font-weight: 600; color: var(--ar-ink); }
+/* position:relative pins the copy button inside the dark block's top-right, so it
+   stays put while the <pre> scrolls horizontally under it. */
+.ar-mcp-snippet { position: relative; margin-top: 10px; }
+.ar-mcp-snippet__code { margin: 0; }
+.ar-mcp-snippet__copy { position: absolute; top: 8px; right: 8px; }
 
 /* Numbered sections inside the settings form, spec-sheet style. */
 .ar-form { counter-reset: arcard; display: grid; gap: 22px; }
@@ -1141,7 +1277,7 @@ select.ar-input {
    accent border + tint (above) plus a small corner tick. */
 .ar-type__check { display: none; }
 .ar-type.is-on::after {
-  content: "✓"; position: absolute; top: 8px; right: 11px;
+  content: "\2713"; position: absolute; top: 8px; right: 11px; /* \2713 (not a literal ✓): encoding-proof if the CSS is ever served as latin-1. */
   font-size: 11px; line-height: 1; font-weight: 700; color: var(--ar-accent);
 }
 /* The real <input> is visually hidden, so ring the whole card on KEYBOARD focus
@@ -1233,6 +1369,20 @@ select.ar-input {
 .ar-reset .ar-btn { flex: 0 0 auto; }
 
 /* ---- Modal (reset confirmation + preview) ------------------------------ */
+/* While ANY dialog is open, the page behind it must not scroll — a stray wheel
+   flick would silently lose the user's place. Every dialog here renders a
+   .ar-modal node only while open (all v-if, none v-show), so :has() doubles as
+   the global open-state signal: no per-dialog wiring, and future dialogs are
+   covered by construction. Panels keep their own inner scrolling
+   (.ar-modal__scroll) — only the document locks. The lock sits on html, not
+   body: wp-admin styles html's own overflow, which stops a body-level
+   overflow from ever propagating to the viewport (the page kept scrolling). */
+html:has(.ar-modal) { overflow: hidden; }
+/* Reserve the scrollbar gutter permanently on this screen, so hiding the
+   document scrollbar during the lock can't shift the layout sideways. Overlay
+   scrollbars (macOS default) are unaffected either way. */
+html { scrollbar-gutter: stable; }
+
 .ar-modal {
   position: fixed; inset: 0; z-index: 100001;
   display: flex; align-items: center; justify-content: center;
@@ -1598,6 +1748,13 @@ select.ar-input {
 }
 .ar-wd-canonical__ext:hover { color: var(--ar-accent); background: color-mix(in srgb, var(--ar-accent) 8%, transparent); }
 .ar-wd-canonical__ext:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 1px; }
+/* Copy affordance for auth-gated agent addresses (opening them in a browser can
+   only ever produce a 401 — copying into an agent's config is the real intent). */
+.ar-wd-copy {
+  width: auto; padding: 0 8px; border: 0; background: none; cursor: pointer;
+  font-family: var(--ar-mono); font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase;
+}
+.ar-wd-copy.is-copied { color: var(--ar-good); }
 .ar-wd-altlinks { margin-bottom: 18px; }
 
 /* Stat tiles */
@@ -1610,6 +1767,11 @@ select.ar-input {
 .ar-wd-stat span { font-family: var(--ar-mono); font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ar-ink-faint); }
 .ar-wd-stat small { margin-top: 2px; font-size: 11px; line-height: 1.3; color: var(--ar-ink-soft); }
 .ar-wd-stat.is-bad strong { color: var(--ar-bad); }
+/* A clickable stat: reset the button chrome, add a quiet hover so it reads as a
+   jump link to its own section. */
+button.ar-wd-stat { border: 0; font: inherit; cursor: pointer; transition: background 0.12s; }
+button.ar-wd-stat:hover { background: color-mix(in srgb, var(--ar-accent) 7%, var(--ar-surface)); }
+button.ar-wd-stat:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: -2px; }
 /* A stat count that doesn't divide evenly into a fixed grid (the Discovery hub's
    five totals) flex-fills instead, so the last row stretches to the full width
    rather than leaving an empty bordered cell. */
@@ -1766,6 +1928,11 @@ select.ar-input {
   border: 1px solid var(--ar-line-strong); padding: 2px 7px; border-radius: 3px;
 }
 .ar-wd-badge--schema { color: var(--ar-accent); border-color: color-mix(in srgb, var(--ar-accent) 28%, var(--ar-surface)); background: color-mix(in srgb, var(--ar-accent) 7%, var(--ar-surface)); }
+.ar-wd-cap-src { font-size: 12px; color: var(--ar-ink-soft); }
+.ar-card__count {
+  font-family: var(--ar-mono); font-size: 12px; font-weight: 600; color: var(--ar-ink-soft);
+  border: 1px solid var(--ar-line-strong); border-radius: 999px; padding: 1px 9px; margin-left: 6px; vertical-align: middle;
+}
 
 .ar-wd-wk { margin: 14px 0 0; padding: 0; list-style: none; display: grid; gap: 10px; }
 .ar-wd-wk li { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -1891,7 +2058,11 @@ select.ar-input {
   position: fixed; z-index: 100002; pointer-events: none; /* teleported to <body>, above the modal (100001) */
   max-width: 360px; padding: 8px 11px;
   background: var(--ar-ink); color: var(--ar-surface);
-  border-radius: 7px; box-shadow: 0 10px 24px -10px rgba(27, 25, 19, 0.55);
+  /* The hairline light ring is for DARK surfaces (the score rail card) — an
+     ink bubble over an ink card would otherwise have no visible edge. On light
+     tables it reads as part of the shadow. */
+  border-radius: 7px;
+  box-shadow: 0 0 0 1px rgba(255, 253, 247, 0.22), 0 10px 24px -10px rgba(27, 25, 19, 0.55);
   font-family: var(--ar-mono); font-size: 11.5px; line-height: 1.5;
   white-space: normal; word-break: break-word;
   transform: translateY(-100%); /* anchored ABOVE: the box's bottom sits at top:y */
@@ -1917,6 +2088,45 @@ select.ar-input {
 .ar-act-uatip__hint {
   display: block; margin-top: 5px;
   font-size: 9.5px; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.55;
+}
+/* Rail variant, hovering the DARK score card: an amber-paper bubble (the ink one
+   would melt into the card), CSS-centred — `left` receives the CARD's centre and
+   translateX(-50%) does the rest, so width never enters the JS and a re-render
+   can't misplace it. The caret sits at the bubble's centre (the rows it
+   annotates span the card). */
+.ar-act-uatip--rail {
+  transform: translate(-50%, -100%);
+  /* width: max-content, because a fixed box's shrink-to-fit width is capped by
+     the space from its `left` to the viewport edge — and `left` here is the
+     card's centre, so the bubble was squeezed to half the room it had. The
+     transform centres AFTER layout; max-content + max-width restores the cap
+     we actually meant. */
+  width: max-content;
+  /* The rail cards' own surface — the bubble reads as one of them, floating;
+     the amber lives in the ring and the hint line, not the fill. */
+  background: var(--ar-surface); color: var(--ar-ink);
+  box-shadow: 0 0 0 1px #e6d5a8, 0 10px 24px -10px rgba(27, 25, 19, 0.45);
+  /* border-box so the card-width cap means the box's FULL width — with the
+     default content-box, max-width excluded the padding and the clamp overshot. */
+  box-sizing: border-box;
+}
+.ar-act-uatip--rail.is-below { transform: translateX(-50%); }
+.ar-act-uatip--rail .ar-act-uatip__caret { left: 50%; margin-left: -6px; border-top-color: var(--ar-surface); }
+.ar-act-uatip--rail.is-below .ar-act-uatip__caret { border-top-color: transparent; border-bottom-color: var(--ar-surface); }
+.ar-act-uatip--rail .ar-act-uatip__hint { color: var(--ar-warn); opacity: 0.9; }
+
+/* The Optimized rung's worklist total — the Next line only names the top issue;
+   this is the honest "how much altogether", amber like every nudge. */
+/* Rides the right edge, tucked against the %: the spec-sheet grammar is label
+   left, values right — and the chip is metadata about the value ("80%, and 2
+   things to do about it"). Deliberately MUTED, not amber: the row's state
+   already carries the color, and a gold chip beside a gold name and a gold %
+   turned every warn row into one solid band. This is the card's own
+   secondary-text tone (what "AEO / GEO" wears), warm where #848484 is cold. */
+.ar-rung__todo {
+  font-style: normal; font-family: var(--ar-mono);
+  font-size: 10px; letter-spacing: 0.05em;
+  color: rgba(243, 240, 231, 0.55); white-space: nowrap;
 }
 /* The User-Agent cell copies its full value on click (it's shown truncated). */
 .ar-act-feed__ua.is-copyable { cursor: pointer; transition: background-color 0.12s ease; }

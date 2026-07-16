@@ -18,8 +18,8 @@ export default {
           title: 'AEO/GEO score & optimization',
           lead: 'Your dashboard turns everything below into one score — and the single next thing to improve.',
           items: [
-            { name: 'AEO/GEO score', where: 'Dashboard', desc: 'One 0–100 score across five rungs — Findable, Readable, Trusted, Optimized and Cited — with a plain-language next step. Each rung links to where you fix it.', tag: 'On' },
-            { name: 'Optimize your content', where: 'Readiness → Optimize', desc: 'Per-page citability checks (enough substance, something concrete to quote, quotable passages, freshness) with a worklist of the pages to improve. Articles only — commerce products and structural pages are left out. Set aside anything not meant to be cited.', tag: 'On' },
+            { name: 'AEO/GEO score', where: 'Dashboard', desc: 'One 0–100 score across five rungs — Findable, Readable, Trusted, Optimized and Cited — with a plain-language next step and an honest per-rung “n to fix” count. Each rung links to where you act on it.', tag: 'On' },
+            { name: 'Optimize your content', where: 'Readiness → Optimize', desc: 'Per-page citability checks (enough substance, something concrete to quote, quotable passages, freshness) with a worklist of the pages to improve. Articles only — commerce products, commerce plugins’ own pages (cart, checkout, account) and container pages that are just a shortcode or plugin block with no authored prose are left out. Set aside anything not meant to be cited.', tag: 'On' },
             { name: 'AI readability tips', where: 'post editor', desc: 'The same per-page citability tips in an editor panel while you write. Editor-only — nothing is shown to visitors.', tag: 'On' },
             { name: 'Evergreen content', where: 'Settings', desc: 'Mark categories whose posts are timeless (references, tutorials, legal) so they’re exempt from the freshness check.', tag: 'Opt-in' },
           ],
@@ -30,7 +30,7 @@ export default {
           items: [
             { name: 'Draft with AI', where: 'post editor', desc: 'One click drafts the AI description for a page from its content (and “Suggest with AI” does the same for its topics), dropping the result into the field as editable text to accept or change.', tag: 'Opt-in' },
             { name: 'Fix with AI', where: 'post editor', desc: 'On each AI-readability warning, drafts a concrete fix — an opening summary you can insert with one click, or a heading outline / shorter quotable passages to copy in. Advisory items that add facts stay copy-only, so nothing unverified is inserted for you.', tag: 'Opt-in' },
-            { name: 'Agentimus abilities', where: 'WordPress admin AI · MCP', desc: 'Exposes read-only abilities — your readiness score, AI traffic, request log, bot checks, and page / JSON-LD / Markdown previews — to WordPress’s built-in AI and, when you turn on the MCP server below, to external AI agents. Each is permission-gated exactly like the screen it comes from.', tag: 'Auto' },
+            { name: 'Agentimus abilities', where: 'WordPress admin AI · MCP', desc: 'Exposes read-only abilities — your readiness score, AI traffic, request log, bot checks, and page / JSON-LD / Markdown previews — to WordPress’s built-in AI and, when you turn on the MCP server below, to external AI agents. A second, separate switch adds write abilities (draft/edit content, set AI topics and descriptions, apply Readiness fixes); until you flip it, they don’t exist on any surface. Each ability is permission-gated exactly like the screen it comes from.', tag: 'Auto' },
           ],
         },
         {
@@ -41,7 +41,8 @@ export default {
             { name: 'Agent card', where: '/.well-known/agent-card.json', desc: 'Agent-to-agent (A2A) identity card, also served at agent.json.', tag: 'On' },
             { name: 'API description', where: '/.well-known/openapi.json · /api-catalog', desc: 'OpenAPI 3.1 spec and a catalog of your public REST API.', tag: 'On' },
             { name: 'MCP manifest', where: '/.well-known/mcp.json', desc: 'Advertises Model Context Protocol servers running on your site — Agentimus’s own, or another plugin’s — with their tools and per-server cards.', tag: 'Auto' },
-            { name: 'MCP server', where: '/wp-json/agentimus/v1/mcp', desc: 'Off by default. One switch (Settings → Discovery) runs a Model Context Protocol server on your own site — everything needed ships with the plugin — so AI tools you already use (Claude Code, Cursor, ChatGPT connectors) can run the nine read-only Agentimus tools above. Nothing is public: every call signs in with a WordPress login, each tool keeps the same permission checks as its admin screen, every call is recorded under Agent access, and turning the switch off disconnects connected tools immediately.', tag: 'Opt-in' },
+            { name: 'MCP server', where: '/wp-json/agentimus/v1/mcp', desc: 'Off by default. One switch (Settings → Discovery) runs a Model Context Protocol server on your own site — everything needed ships with the plugin — so AI tools you already use (Claude Code, Claude Desktop, Codex) can run the nine read-only Agentimus tools above; the switch card writes the exact setup for each. A second switch (off by default) adds the write tools — draft/edit content, set AI topics and descriptions, apply Readiness fixes — and a third decides whether agents may publish or only leave drafts for review. Nothing is public: every call signs in with a WordPress login, each tool keeps the same permission checks as its admin screen, every call is recorded under Agent access, and turning the switch off disconnects connected tools immediately.', tag: 'Opt-in' },
+            { name: 'Browser tools (WebMCP)', where: 'your public pages', desc: 'Off by default. Lets an AI agent working inside a visitor’s browser call your site’s read-only tools (like site search) directly, via the emerging WebMCP browser standard. It adds one tiny, self-hosted script that stays inert in browsers without support, and each tool can be shown or hidden individually in Settings.', tag: 'Opt-in' },
           ],
         },
         {
@@ -51,6 +52,7 @@ export default {
             { name: 'llms.txt', where: '/llms.txt', desc: 'A plain-text index of your site and recent content.', tag: 'On' },
             { name: 'llms-full.txt', where: '/llms-full.txt', desc: 'A full-text bundle of your pages and posts, within a size budget.', tag: 'On' },
             { name: 'Markdown', where: '/{slug}.md', desc: 'Clean Markdown of any page, at its own address — a separate URL, so a cache can never confuse it with the page a reader sees. (Answering the page URL itself with Markdown via an Accept header is opt-in; see the docs.)', tag: 'On' },
+            { name: 'Change feed', where: '/agentimus-changes.json?since=', desc: 'What changed lately — added, updated and removed content as JSON, with a ?since= filter so an agent re-checks only the delta instead of recrawling the site. Removals are announced honestly (tombstones), it’s one bounded, cached query, and it’s advertised in discovery.json so agents find it on their own.', tag: 'On' },
           ],
         },
         {
@@ -127,7 +129,8 @@ export default {
         { q: 'Does it collect personal data?', a: 'By default, no — the activity log stores no IP addresses, no identities and no query strings, and logged-in admins are skipped. Two optional settings, both off by default, add to that: “Store IP addresses for flagged clients” can record IPs, but only for crawlers flagged as impersonators or spoofs so you can block them; and “Find missed AI sources” records the referring site’s name and the link’s utm_source tag for visits it couldn’t attribute, as a daily count rather than against any visit. See “Privacy & data” above.' },
         { q: 'Where do I see what AI is doing on my site?', a: 'Three places, all on your own server. The Dashboard summarises both directions — which AI crawlers fetched your files, and how many readers AI sent you. More → AI traffic is the full report on those readers: day by day, by assistant and landing page. More → Request log is the full report on the crawlers: one row per request, filterable by client, endpoint, network and date.' },
         { q: 'How do I know if an AI agent or app logged into my site?', a: 'More → Agent access records it: when an application password (the key a program uses to reach WordPress as you) is created, first used, renamed or revoked; when an ability is run; and when a request is refused or someone probes for abilities that don’t exist. Every entry says who — the user and the named key it used. It’s a record, not a guard — it never blocks anything — and it stores no IP addresses, so it names the key that was used, not the person. A new application password is especially worth checking: it keeps working even after you change your password, which is exactly why one appearing unannounced matters.' },
-        { q: 'Does Agentimus run an MCP server?', a: 'Yes — as an opt-in, on WordPress 6.9 or newer. Turn on Settings → Discovery → MCP server and AI tools you already use (Claude Code, Cursor, ChatGPT connectors) can talk to your site over the Model Context Protocol and run the same nine read-only, permission-checked tools your admin AI gets. Everything needed ships with the plugin. Nothing becomes public: every request signs in with a WordPress login (an application password works), every call is recorded under More → Agent access, and turning the switch off disconnects connected tools immediately. Worth knowing: an application password isn’t scoped to this server — it signs in as that user across your whole REST API — so give each AI tool its own password, on a user with only the permissions it needs.' },
+        { q: 'Does Agentimus run an MCP server?', a: 'Yes — as an opt-in, on WordPress 6.9 or newer. Turn on Settings → Discovery → MCP server and AI tools you already use (Claude Code, Claude Desktop, Codex) can talk to your site over the Model Context Protocol and run the same permission-checked tools your admin AI gets — nine read-only ones, plus the write tools only if you separately allow those (see the next question). Everything needed ships with the plugin, and the switch card writes the exact setup for your tool — pick it, mint a key with one click, copy the result — then a Test button proves the connection with the same calls the tool will make. (ChatGPT itself is the exception — its connectors only support OAuth sign-ins, which WordPress logins aren’t — though Codex inside the ChatGPT desktop app connects fine via the Codex setup.) Nothing becomes public: every request signs in with a WordPress login, every call is recorded under More → Agent access, and turning the switch off disconnects connected tools immediately. Worth knowing: an application password isn’t scoped to this server — it signs in as that user across your whole REST API — so give each AI tool its own password, on a user with only the permissions it needs.' },
+        { q: 'Can an agent write to my site through MCP?', a: 'Only if you say so, twice. The MCP server starts read-only; a second switch (“Let connected agents write”) adds the write tools — draft and edit posts and pages complete with categories, tags and a featured image (from your media library, or imported from a URL), set their AI topics and descriptions, and apply Readiness fixes (a fixed list that can only turn documented features on, never loosen a protection). Even then, agents can’t publish: they leave drafts and pending posts for your review, unless you flip a third switch that allows going live. Every write runs as the signed-in user — an agent can never do more than that user could in the editor: filing under existing categories, creating new ones, and uploading images each follow that user’s own permissions — and every call is recorded under More → Agent access.' },
         { q: 'What happens to AI training of my content?', a: 'By default Agentimus signals “do not train” (via tdmrep.json, the tdm-reservation header and robots Content-Signal) while still letting search engines and AI assistants read it. You control all of this in Settings.' },
       ],
       // Open standards the discovery output speaks — shown as plain chips.
@@ -165,11 +168,19 @@ export default {
     <section class="ar-card">
       <h2 class="ar-card__title">What it does</h2>
       <p class="ar-card__lead">
-        Agentimus makes your site legible to AI agents — it publishes the documents they look for, offers
-        your content in machine-readable formats, and adds trust signals so agents can find, read and
-        verify your site — then rolls it all into one AEO/GEO score with the next thing to improve.
-        Everything here is on by default unless marked otherwise; see the live documents
-        on the
+        Agentimus does two things for the age of AI agents. <strong>First, it makes your site legible and
+        citable</strong> — it publishes the documents agents look for, offers your content in machine-readable
+        formats, and adds trust signals, then rolls it all into one AEO/GEO score with the next thing to improve.
+        <strong>Second, it lets the AI tools you already use operate your site over MCP</strong> — flip on the
+        built-in Model Context Protocol server and Claude, Cursor or Codex can read your readiness, traffic and
+        bot data; allow writes with a separate switch and the same agent can draft and edit posts and pages —
+        categories, tags, featured image, AI topics and descriptions and all — and, behind a third switch,
+        publish them. Every write runs as the signed-in user, permission-checked and audited, so nobody opens
+        wp-admin to get a post out.
+      </p>
+      <p class="ar-card__lead">
+        Everything here is on by default unless marked otherwise (the write and MCP features are off until you
+        turn them on); see the live documents on the
         <button type="button" class="ar-linkbtn" @click="$emit('navigate', { tab: 'discovery' })">Discovery</button>
         tab and change any default under
         <button type="button" class="ar-linkbtn" @click="$emit('navigate', { tab: 'settings' })">Settings</button>.
