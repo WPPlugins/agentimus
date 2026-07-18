@@ -97,6 +97,7 @@ export default {
       knownScanners: this.boot.knownScanners || [],
       knownAllowed: this.boot.knownAllowed || [],
       defaultAllowed: this.boot.defaultAllowed || [],
+      verifierBuiltins: this.boot.verifierBuiltins || [],
       webmcpTools: this.boot.webmcpTools || [],
       mcpServer: this.boot.mcpServer || {},
       debug: this.boot.debug || {},
@@ -298,7 +299,7 @@ export default {
         // traffic is the human side (day totals, no clock time). Keeping them apart is
         // what keeps "agents taking" and "AI giving back" legible in the nav.
         ...(this.settings.enable_activity
-          ? [{ id: 'ai-traffic', label: 'AI traffic' }, { id: 'log', label: 'Request log' }]
+          ? [{ id: 'ai-traffic', label: 'AI Traffic' }, { id: 'log', label: 'Request Log' }]
           : []),
         // Agent access is the ACT side of the same story the two screens above tell about
         // READS, so it sits with them. Always listed (never hidden behind its own setting):
@@ -306,11 +307,11 @@ export default {
         // missing nav item is the one thing it could never explain.
         {
           id: 'agent-access',
-          label: 'Agent access',
+          label: 'Agent Access',
           badge: this.agentAccessUnseen,
         },
         // About is reference material, not a working screen — the rule sets it apart.
-        { id: 'about', label: 'About', divided: true },
+        { id: 'about', label: 'About Agentimus', divided: true },
       ];
     },
     // True when the screen you're on lives inside the menu, so "More" can carry the active
@@ -346,15 +347,15 @@ export default {
             description: 'An overview of your agent-readiness — what you expose, and who is reading it.',
           },
           'ai-traffic': {
-            title: 'AI traffic',
+            title: 'AI Traffic',
             description: 'Readers an AI assistant sent you — day by day, by source and landing page.',
           },
           log: {
-            title: 'Request log',
+            title: 'Request Log',
             description: 'Every request an agent made — filter by client and endpoint to see exactly what one bot fetched.',
           },
           'agent-access': {
-            title: 'Agent access',
+            title: 'Agent Access',
             description: 'What agents did on your site — keys created and used, abilities run. A record, not a guard.',
           },
           visibility: {
@@ -374,7 +375,7 @@ export default {
             description: 'The single document agents read to understand this site — every registered plugin aggregated into one place.',
           },
           about: {
-            title: 'About',
+            title: 'About Agentimus',
             description: 'Everything Agentimus does, what each feature publishes, and exactly what it touches — a plain-English, honest account.',
           },
         }[this.tab] || { title: '', description: '' }
@@ -731,6 +732,11 @@ export default {
         y: below ? rect.bottom + 8 : rect.top - 8,
         caret: 0, // unused by the --rail variant: its caret is CSS-centred
       };
+    },
+    // The review queue's footer link. The dialog teleports to <body>, so it opens
+    // over whatever tab is active — no need to switch to Settings first.
+    openClientManager() {
+      if (this.$refs.settingsForm) this.$refs.settingsForm.openClientManager();
     },
     goTo(target) {
       // Navigation unmounts whatever the pointer was over — never strand its tooltip.
@@ -1454,6 +1460,7 @@ export default {
         @set-live="setLive"
         @navigate="goTo"
         @flash="flash"
+        @manage="openClientManager"
       />
     </header>
 
@@ -1508,6 +1515,7 @@ export default {
           :known-trainers="knownTrainers"
           :known-scanners="knownScanners"
           :known-allowed="knownAllowed"
+          :verifier-builtins="verifierBuiltins"
           :default-allowed="defaultAllowed"
           :webmcp-tools="webmcpTools"
           :mcp-server="mcpServer"
@@ -1529,6 +1537,7 @@ export default {
           @reset="resetSettings"
           @reopen-wizard="reopenWizard"
           @clients-changed="syncBlockSettings"
+          @flash="flash"
         />
         <ReadinessPanel
           v-show="tab === 'readiness'"

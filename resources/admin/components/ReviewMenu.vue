@@ -39,7 +39,7 @@ export default {
     live: { type: Boolean, default: false },
     liveInterval: { type: Number, default: 15 },
   },
-  emits: ['block', 'allow', 'dismiss', 'reverify', 'navigate', 'set-live', 'flash'],
+  emits: ['block', 'allow', 'dismiss', 'reverify', 'navigate', 'set-live', 'flash', 'manage'],
   data() {
     // `tab` is the active filter (all | attention | new). `openRow` holds the identity key
     // of the one row whose Details panel is expanded (keyed, not indexed, so a live refresh
@@ -86,6 +86,16 @@ export default {
     // Rows paired with their computed view-model, so card() runs once per row.
     shownCards() {
       return this.shown.map((s) => ({ s, c: this.card(s) }));
+    },
+    // How long a client keeps its "new" flag, from the server — so a site that
+    // filters `agentimus_new_agent_seconds` shows its real window, not our default.
+    newSecs() {
+      return this.threats.newSecs || 48 * 3600;
+    },
+    // The window as plain copy ("48 hours") for the footer note.
+    newWindowLabel() {
+      const h = Math.max(1, Math.round(this.newSecs / 3600));
+      return `${h} hour${1 === h ? '' : 's'}`;
     },
   },
   mounted() {
@@ -145,9 +155,9 @@ export default {
       const r = this.reverifyResult;
       if (!r || r.ua !== s.ua || this.isReverifying(s)) return null;
       if ('checked' === r.status) {
-        if (2 === r.verdict) return { tone: 'danger', text: 'Confirmed impostor — failed reverse-DNS.' };
-        if (1 === r.verdict) return { tone: 'ok', text: 'Verified — forward-confirmed as genuine.' };
-        return { tone: 'muted', text: 'Couldn’t determine — the resolver gave no usable answer.' };
+        if (2 === r.verdict) return { tone: 'danger', text: 'Confirmed impostor — failed the identity check.' };
+        if (1 === r.verdict) return { tone: 'ok', text: 'Verified — confirmed as genuine.' };
+        return { tone: 'muted', text: 'Couldn’t determine — the check gave no usable answer.' };
       }
       if ('no-ip' === r.status) return { tone: 'muted', text: 'No address on record to check.' };
       return null;
@@ -165,16 +175,28 @@ export default {
     },
     // ---- The compact row view-model — one calm, honest summary per client ------
     card(s) {
-      // Caught impersonating a verifiable search engine (the one hard signal).
+      // Caught impersonating a verifiable bot (the one hard signal).
       if ('spoofed' === s.verdict) {
+        const label = this.claimLabel(s);
+        const m = this.claimMethod(s);
+        const failed = 'ranges' === m
+          ? `its address isn’t in ${label}’s published IP ranges`
+          : ('rdns' === m ? 'it failed reverse-DNS verification when it visited' : 'its address failed verification when it visited');
+        // With blocking + the spoofed-class block both on, the Guard already refuses
+        // this proven impostor at the AI endpoints — say so, and scope the remaining
+        // advice honestly: an IP block at the host/CDN is what stops it SITE-WIDE.
+        const enforced = this.threats.blockingOn && this.threats.blockSpoofed;
+        const ipAdvice = (s.ips && s.ips.length)
+          ? `block its ${s.ips.length} IP${1 === s.ips.length ? '' : 's'} (shown in Details) at your host or CDN`
+          : `block its IP at your host or CDN (Details shows how to find it)`;
         return {
           tone: 'danger',
           icon: 'x',
           state: 'Failed verification',
-          why: `Claims to be ${this.engineName(s)}, but failed reverse-DNS verification when it visited.`,
-          recommend: (s.ips && s.ips.length)
-            ? `Can’t be blocked by name — block its ${s.ips.length} IP${1 === s.ips.length ? '' : 's'} (shown in Details) at your host or CDN.`
-            : `Can’t be blocked by name — block its IP at your host or CDN (Details shows how to find it).`,
+          why: `Claims to be ${label}, but ${failed}.`,
+          recommend: enforced
+            ? `Already refused at this site’s AI endpoints. To stop it site-wide, ${ipAdvice} — it can’t be blocked by name.`
+            : `Can’t be blocked by name — ${ipAdvice}.`,
         };
       }
       // Forward-confirmed — a genuine crawler (rare here; a verified engine is trusted and
@@ -206,9 +228,28 @@ export default {
       return (s.known && s.known.operator) || '';
     },
     // ---- Details panel (collapsed by default — no UA/verdict noise in the row) --
+    // Which verification method applies to this row's claim: 'rdns', 'ranges', 'both',
+    // or '' when it claims nothing verifiable. From the server's registry data — the
+    // stored verdict doesn't record which check fired, so 'both' words generically.
+    claimMethod(s) {
+      const c = s.claim || null;
+      if (!c) return '';
+      if (c.rdns && c.ranges) return 'both';
+      return c.ranges ? 'ranges' : 'rdns';
+    },
+    claimLabel(s) {
+      return (s.claim && s.claim.label) || this.engineName(s);
+    },
     verifyLine(s) {
-      if ('spoofed' === s.verdict) return { text: 'Failed — reverse-DNS mismatch', tone: 'danger' };
-      if ('verified' === s.verdict) return { text: 'Passed — forward-confirmed', tone: 'ok' };
+      const m = this.claimMethod(s);
+      if ('spoofed' === s.verdict) {
+        const how = 'ranges' === m ? 'outside the published IP ranges' : ('rdns' === m ? 'reverse-DNS mismatch' : 'identity check failed');
+        return { text: `Failed — ${how}`, tone: 'danger' };
+      }
+      if ('verified' === s.verdict) {
+        const how = 'ranges' === m ? 'inside the published IP ranges' : ('rdns' === m ? 'forward-confirmed' : 'identity confirmed');
+        return { text: `Passed — ${how}`, tone: 'ok' };
+      }
       return { text: 'Not checked', tone: 'muted' };
     },
     // How to read the attributed network — kept terse so the line never wraps. The red
@@ -222,9 +263,10 @@ export default {
     detailSentence(s) {
       if ('spoofed' === s.verdict) {
         return impostorDetail({
-          name: this.engineName(s),
+          name: this.claimLabel(s),
           ipCount: (s.ips && s.ips.length) || 0,
           storeIps: this.storeIps,
+          method: this.claimMethod(s) || 'rdns',
         });
       }
       if (s.known) {
@@ -324,7 +366,7 @@ export default {
         { label: 'DuckDuckGo', url: (s.guide && s.guide.lookup) || `https://duckduckgo.com/?q=${encodeURIComponent(q + ' crawler bot')}` },
       ];
     },
-    // The "turn on Verify search engines" nudge. Shown ONLY when the client claims one of
+    // The "turn on Verify bot identities" nudge. Shown ONLY when the client claims one of
     // the reverse-DNS-verifiable engines but hasn't been checked (verification off) — the
     // one case where enabling Verify actually does something. A crawler that claims no
     // verifiable engine (e.g. Bytespider) can never be verified by that feature, so the
@@ -334,6 +376,21 @@ export default {
     },
     rowTitle(s) {
       return (s.known && s.known.name) || (s.guide && s.guide.name) || s.agent;
+    },
+    // The "New" chip label, with a countdown ONLY when novelty is this row's sole
+    // claim to the queue — such a row leaves by itself when its window lapses, and
+    // predicting that beats letting the owner discover a silent disappearance. A row
+    // that's also heavy / a spoof / a caught impostor stays past the window, so a
+    // countdown there would promise an exit that isn't coming.
+    newChip(s) {
+      const sticky = 'spoofed' === s.verdict || (s.flags && (s.flags.heavy || s.flags.spoof));
+      const first = new Date(s.firstSeen).getTime();
+      if (sticky || !first) return 'New';
+      const left = first + this.newSecs * 1000 - Date.now();
+      if (left <= 0) return 'New · leaves soon';
+      const m = Math.round(left / 60000);
+      if (m < 60) return `New · leaves in ${Math.max(1, m)}m`;
+      return `New · leaves in ${Math.round(m / 60)}h`;
     },
     kindLabel(kind) {
       return { ai: 'AI crawler', seo: 'SEO crawler', search: 'Search engine', social: 'Social preview' }[kind] || 'Crawler';
@@ -370,6 +427,9 @@ export default {
     </button>
 
     <div v-if="open" ref="pop" class="ar__review-pop" role="dialog" aria-label="Review queue" @click.stop>
+      <!-- Fixed header block — mirror of the footer: a flex sibling above the scroll
+           region, so the title, auto-refresh switch and filter tabs never scroll away. -->
+      <div class="ar-rev-top">
       <!-- Header: title + a plain count, with the auto-refresh switch to the right. -->
       <div class="ar-rev-head">
         <div class="ar-rev-head__titles">
@@ -400,7 +460,11 @@ export default {
           Flagged <span class="ar-rev-tab__n">{{ attention.length }}</span>
         </button>
       </div>
+      </div>
 
+      <!-- The list region — the only part that scrolls, between the fixed header and footer.
+           The blocking-off banner scrolls with it: contextual, not chrome. -->
+      <div class="ar-rev-scroll">
       <p v-if="!threats.blockingOn && pending.length" class="ar-rev-banner">
         Blocking is off — flagged clients are still served. Use <strong>Block</strong>, or turn it on in
         <button type="button" class="ar-linkbtn" @click="$emit('navigate', { tab: 'settings' }); close()">Settings</button>.
@@ -423,7 +487,7 @@ export default {
               <div class="ar-rev-nameline">
                 <span class="ar-rev-name">{{ rowTitle(s) }}</span>
                 <span v-if="s.flags.heavy" class="ar-rev-tag is-heavy">High volume</span>
-                <span v-if="s.flags.new" class="ar-rev-tag is-new">New</span>
+                <span v-if="s.flags.new" class="ar-rev-tag is-new" :title="s.firstSeen ? `First seen ${ago(s.firstSeen)}` : null">{{ newChip(s) }}</span>
               </div>
 
               <!-- The hero: verification / identity state, coloured by severity. -->
@@ -488,7 +552,7 @@ export default {
             <!-- Admin "Re-check": re-run reverse-DNS live now on this client's captured IP(s).
                  Shown only when there's an address to check (a verifiable engine flagged while
                  IP capture was on). Ad-hoc IP checks live in the global IP tool. Runs regardless
-                 of the always-on "Verify search engines" setting. -->
+                 of the always-on "Verify bot identities" setting. -->
             <div v-if="s.verifiable && s.ips && s.ips.length" class="ar-rev-recheck">
               <div class="ar-rev-recheck__row">
                 <button
@@ -503,7 +567,7 @@ export default {
                 <span v-if="s.reverifiedAt" class="ar-rev-recheck__ago">Re-checked {{ ago(s.reverifiedAt) }}</span>
               </div>
               <p v-if="reverifyResultFor(s)" class="ar-rev-recheck__result" :class="'is-' + reverifyResultFor(s).tone">{{ reverifyResultFor(s).text }}</p>
-              <p v-else class="ar-rev-recheck__hint">Re-runs reverse-DNS live on the captured address{{ 1 === s.ips.length ? '' : 'es' }} — no “Verify search engines” needed.</p>
+              <p v-else class="ar-rev-recheck__hint">Re-runs the identity check live on the captured address{{ 1 === s.ips.length ? '' : 'es' }} — no “Verify bot identities” needed.</p>
             </div>
 
             <div class="ar-rev-kv">
@@ -550,7 +614,7 @@ export default {
 
             <p v-if="showVerifyNote(s)" class="ar-rev-details__note">
               This client wasn’t auto-verified when it visited, and no address was captured to
-              re-check. Turn on <button type="button" class="ar-linkbtn" @click="$emit('navigate', { tab: 'settings' }); close()">Verify search engines</button>
+              re-check. Turn on <button type="button" class="ar-linkbtn" @click="$emit('navigate', { tab: 'settings' }); close()">Verify bot identities</button>
               to confirm crawlers automatically, as they arrive.
             </p>
           </div>
@@ -558,6 +622,19 @@ export default {
       </ul>
       <p v-else-if="count" class="ar-rev-empty">Nothing in this view.</p>
       <p v-else class="ar-rev-empty">Nothing needs a look right now.</p>
+      </div>
+
+      <!-- Fixed footer — outside the scroll region, so it never moves. Always shown:
+           it explains the queue's one silent exit (the "New" window) AND says flagged rows
+           don't share it, plus offers the client manager, where past decisions live. -->
+      <div class="ar-rev-foot">
+        <p class="ar-rev-foot__note">
+          New clients stay here for {{ newWindowLabel }} after their first visit, then leave on
+          their own — their requests stay in the log. Flagged clients don't leave on a timer:
+          they stay until you Allow, Block or Ignore them.
+        </p>
+        <button type="button" class="ar-linkbtn ar-rev-foot__manage" @click="$emit('manage'); close()">Manage clients</button>
+      </div>
     </div>
 
     <!-- Styled UA tooltip — teleported to <body> so the scrolling dropdown never clips it. -->

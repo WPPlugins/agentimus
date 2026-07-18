@@ -78,11 +78,19 @@
   font-size: 14px;
   line-height: 1.5;
   background: transparent;
+  /* iOS WebKit inflates text inside long-prose blocks ("font boosting") unless told
+     not to; the inflated nowrap/mono runs then exceed the phone's viewport and the
+     whole page pans sideways. Pin the size — the layout is already responsive. */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 #agentimus-app * { box-sizing: border-box; }
 /* Breathing room when a tile or readiness link scrolls a target to the top. */
 #agentimus-app [id^="ar-"] { scroll-margin-top: 16px; }
-#agentimus-app code { font-family: var(--ar-mono); font-size: 0.86em; }
+/* overflow-wrap only bites when a token can't fit its line at all, so desktop is
+   untouched — but on a phone a long unbroken path (/.well-known/…, agentimus/…) wraps
+   instead of widening its row past the viewport. */
+#agentimus-app code { font-family: var(--ar-mono); font-size: 0.86em; overflow-wrap: anywhere; }
 
 /* A jumped-to target (a readiness "fix" link, a rail rung, a dashboard tile)
    briefly rings so the eye lands on the exact control to change. */
@@ -251,11 +259,22 @@
 .ar__review-pop {
   position: absolute; top: calc(100% + 8px); right: 0; z-index: 60;
   width: 400px; max-width: calc(100cqw - 32px);
-  max-height: 72vh; overflow-y: auto;
+  /* Flex column: the list region (.ar-rev-scroll) scrolls, the footer is a fixed
+     sibling below it — never sticky-pinned over content, so nothing shows through. */
+  max-height: 72vh; display: flex; flex-direction: column; overflow: hidden;
   background: var(--ar-surface); border: 1px solid var(--ar-line-strong); border-radius: var(--ar-radius);
   box-shadow: 0 14px 36px -12px rgba(27, 25, 19, 0.45);
-  padding: 16px 18px;
 }
+/* Fixed header block — title/count/auto-refresh + filter tabs. Mirror of .ar-rev-foot;
+   raised (z-index) so its downward shadow paints over the cards scrolling beneath. */
+.ar-rev-top {
+  flex: 0 0 auto; position: relative; z-index: 1;
+  padding: 16px 18px 12px;
+  background: var(--ar-surface); border-bottom: 1px solid var(--ar-line-strong);
+  box-shadow: 0 8px 14px -10px rgba(27, 25, 19, 0.28);
+}
+.ar-rev-top .ar-rev-tabs { margin: 12px 0 0; }
+.ar-rev-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 18px 16px; }
 .ar__review-pop-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .ar__review-title { font-family: var(--ar-serif); font-size: 16px; font-weight: 600; color: var(--ar-ink); }
 .ar__review-lead { margin: 6px 0 12px; font-size: 12px; line-height: 1.5; color: var(--ar-ink-soft); }
@@ -472,7 +491,24 @@
   gap: 26px;
   align-items: start;
 }
-.ar__main { display: grid; gap: 22px; min-width: 0; }
+/* The column must be minmax(0,1fr), NOT the implied auto: an auto track sizes to its
+   widest item's min-content, so ONE rigid leaf (a pre snippet, a nowrap row, a table)
+   silently widens the track past a phone's viewport and the whole page pans sideways.
+   minmax(0,1fr) pins the track to the container; overflow-x:clip is the backstop for
+   any leaf that still can't shrink — it clips instead of panning the page (clip, unlike
+   hidden, creates no scroll container, so sticky children keep working). */
+.ar__main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; min-width: 0; overflow-x: clip; }
+/* The same trap one level down: every single-column card stack re-declares its own
+   grid, and each implied auto track would again size to its widest item — the About
+   pre snippet proved one rigid leaf widens (then clips) EVERY sibling card on a
+   phone. Pin them all. */
+.ar-form, .ar-group, .ar-about, .ar-wd, .ar-act, .ar-aitraffic, .ar-preview, .ar-preview__group {
+  grid-template-columns: minmax(0, 1fr);
+}
+/* And keep a <pre>'s intrinsic width out of ancestor sizing entirely: it can never
+   wrap, so it must take its container's width and scroll inside it (the snippets all
+   set overflow-x:auto). contain:inline-size zeroes its min-content contribution. */
+#agentimus-app pre { min-width: 0; contain: inline-size; }
 /* On wide screens the rail owns the endpoints list (the form's copy hides). */
 .ar__body.is-railed .ar-card--endpoints { display: none; }
 
@@ -1391,12 +1427,25 @@ html { scrollbar-gutter: stable; }
   position: fixed; inset: 0; z-index: 100001;
   display: flex; align-items: center; justify-content: center;
   padding: 20px;
+  /* Worst-case escape hatch: should a panel ever end up taller than the screen
+     anyway, the overlay itself scrolls (with margin:auto on the panel keeping both
+     edges reachable) instead of clipping the Close button away. Inert otherwise. */
+  overflow-y: auto;
   background: rgba(27, 25, 19, 0.42);
   -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px);
 }
 .ar-modal__panel {
   display: flex; flex-direction: column;
-  width: 100%; max-width: 560px; max-height: min(calc(100vh - 40px), 600px); overflow: hidden;
+  margin: auto;
+  /* Every height cap here is a vh/svh PAIR: on iOS, 100vh is the LARGE viewport (it
+     extends under the browser's collapsed URL/tool bars), so a vh-sized panel clips
+     top and bottom — with Close in the hidden part. 100svh is the small viewport
+     (bars shown), which always fits; older browsers ignore it and keep the vh line.
+     NOTE the small-screen media override further down — it MUST keep the same pair,
+     it deliberately wins the cascade on phones (where this bug actually bit). */
+  width: 100%; max-width: 560px; overflow: hidden;
+  max-height: min(calc(100vh - 40px), 600px);
+  max-height: min(calc(100svh - 40px), 600px);
   background: var(--ar-surface); border: 1px solid var(--ar-line-strong);
   border-radius: 10px;
   box-shadow: 0 24px 60px -20px rgba(27, 25, 19, 0.5);
@@ -1475,7 +1524,9 @@ html { scrollbar-gutter: stable; }
    Placed after the base rules so it wins the cascade. */
 @media (max-width: 600px), (max-height: 560px) {
   .ar-modal { padding: 10px; }
-  .ar-modal__panel { max-height: calc(100vh - 20px); }
+  /* Same vh/svh pair as the base rule — a bare 100vh here is what originally trapped
+     phone users: on iOS it overshoots the visible screen and hides the Close button. */
+  .ar-modal__panel { max-height: calc(100vh - 20px); max-height: calc(100svh - 20px); }
 }
 
 /* ---- Confirm dialog (reusable styled replacement for window.confirm) ---- */
@@ -1743,7 +1794,7 @@ html { scrollbar-gutter: stable; }
   font-family: var(--ar-mono); font-size: 10px; font-weight: 600; letter-spacing: 0.12em;
   color: #fff; background: var(--ar-accent); padding: 3px 7px; border-radius: 3px;
 }
-.ar-wd-canonical__path { flex: 1; font-family: var(--ar-mono); font-size: 13.5px; color: var(--ar-ink); }
+.ar-wd-canonical__path { flex: 1; min-width: 0; font-family: var(--ar-mono); font-size: 13.5px; color: var(--ar-ink); overflow-wrap: anywhere; }
 .ar-wd-canonical__ext {
   display: inline-flex; align-items: center; justify-content: center;
   width: 26px; height: 26px; margin: -4px -4px -4px 0; border-radius: 4px;
@@ -2170,7 +2221,7 @@ button.ar-wd-stat:focus-visible { outline: 2px solid var(--ar-accent); outline-o
 /* Fixed height, not content-sized: the day report renders in two beats (spinner,
    then the full day) and days vary from 3 rows to hundreds — content sizing made
    the dialog visibly grow on load and jump between days. One constant size. */
-.ar-modal__panel--day { max-width: 640px; height: min(calc(100vh - 40px), 600px); }
+.ar-modal__panel--day { max-width: 640px; height: min(calc(100vh - 40px), 600px); height: min(calc(100svh - 40px), 600px); }
 .ar-day-head { display: flex; align-items: center; justify-content: space-between; gap: 10px 12px; margin-bottom: 8px; flex-wrap: wrap; }
 /* Day-switch loading: the body content is fully withheld while the day loads
    (a breakdown appearing ahead of the request rows read as inconsistent), so
@@ -2225,6 +2276,74 @@ button.ar-wd-stat:focus-visible { outline: 2px solid var(--ar-accent); outline-o
 .ar-field__head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .ar-field__head label { margin-bottom: 0; }
 .ar-field__manage { font-size: 12px; flex: 0 0 auto; }
+/* Verified-bots registry manager (Settings → Bots): one compact row per entry —
+   name + UA needle + method chips — built-ins toggle, customs remove. */
+.ar-verreg__list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 7px; }
+.ar-verreg__row {
+  display: flex; align-items: center; gap: 9px; min-width: 0; flex-wrap: wrap;
+  padding: 7px 10px; border: 1px solid var(--ar-line); border-radius: 8px; background: var(--ar-surface);
+}
+.ar-verreg__row.is-off { opacity: 0.55; }
+.ar-verreg__check { display: flex; align-items: center; gap: 7px; min-width: 0; cursor: pointer; }
+/* Custom-drawn checkbox: the native control restyled to the design system (WP core's
+   blue default was the one off-palette control left in the admin). appearance:none
+   keeps the REAL input — label click, keyboard, screen readers all intact — and the
+   check glyph is a clip-path box painted in palette vars, so admin color schemes
+   restyle it for free (no hardcoded-color SVG). The ::before overrides WP core's own
+   checked-state dashicon; focus clears core's blue box-shadow for our outline. */
+.ar-verreg__check input {
+  appearance: none; -webkit-appearance: none;
+  width: 16px; height: 16px; margin: 0; flex: 0 0 auto;
+  border: 1px solid var(--ar-line-strong); border-radius: 5px;
+  background: var(--ar-surface); cursor: pointer;
+  display: inline-grid; place-items: center;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.ar-verreg__check input:hover { border-color: var(--ar-accent); }
+.ar-verreg__check input:focus { box-shadow: none; }
+.ar-verreg__check input:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 1px; }
+.ar-verreg__check input:checked { background: var(--ar-accent); border-color: var(--ar-accent); }
+.ar-verreg__check input:checked::before {
+  content: ''; width: 10px; height: 10px; margin: 0;
+  background: var(--ar-surface);
+  clip-path: polygon(14% 46%, 0 62%, 38% 100%, 100% 18%, 84% 4%, 36% 68%);
+}
+.ar-verreg__name { font-size: 13px; font-weight: 600; color: var(--ar-ink); white-space: nowrap; }
+.ar-verreg__custom {
+  font-family: var(--ar-mono); font-size: 9px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
+  padding: 1px 5px; border-radius: 4px; color: var(--ar-accent);
+  background: color-mix(in srgb, var(--ar-accent) 7%, var(--ar-surface));
+  border: 1px solid color-mix(in srgb, var(--ar-accent) 28%, var(--ar-surface));
+}
+.ar-verreg__ua {
+  font-family: var(--ar-mono); font-size: 11.5px; color: var(--ar-ink-soft);
+  padding: 1px 6px; border-radius: 3px; background: var(--ar-surface-2); border: 1px solid var(--ar-line);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px;
+}
+.ar-verreg__methods { display: flex; gap: 5px; margin-left: auto; }
+.ar-verreg__chip {
+  font-size: 10.5px; padding: 1px 7px; border-radius: 999px; white-space: nowrap;
+  color: var(--ar-ink-soft); background: var(--ar-surface-2); border: 1px solid var(--ar-line);
+}
+/* The IP-ranges chip is a real <button> (click copies the ranges URL) — reset the
+   browser button chrome so both chip flavors render identically, and show a hand. */
+button.ar-verreg__chip { appearance: none; font-family: inherit; line-height: inherit; cursor: pointer; }
+.ar-verreg__chip.is-copyable:hover { border-color: var(--ar-accent); color: var(--ar-ink); }
+.ar-verreg__chip.is-copyable:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 1px; }
+.ar-verreg__remove { font-size: 11.5px; flex: 0 0 auto; }
+.ar-verreg__add { margin-top: 10px; padding: 11px; border: 1px dashed var(--ar-line-strong); border-radius: 9px; }
+.ar-verreg__grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.ar-verreg__grid input { width: 100%; }
+.ar-verreg__intro { display: block; margin: 0 0 10px; }
+.ar-verreg__addrow { display: flex; align-items: center; gap: 12px; margin-top: 9px; }
+.ar-verreg__missing { color: var(--ar-warn); font-weight: 600; }
+.ar-verreg__addbtn { margin-left: auto; } /* Button hugs the right edge, message (if any) reads on the left. */
+.ar-verreg__addbtn { flex: 0 0 auto; font-size: 12.5px; padding: 6px 14px; }
+@media (max-width: 640px) {
+  .ar-verreg__grid { grid-template-columns: 1fr; }
+  .ar-verreg__methods { margin-left: 0; }
+}
+
 .ar-cm__section { padding-top: 6px; }
 .ar-cm__list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 9px; }
 .ar-cm__row { display: flex; align-items: baseline; gap: 10px; min-width: 0; font-size: 13px; }
@@ -2860,6 +2979,25 @@ button.ar-act-more:hover { color: var(--ar-ink); }
 
 .ar-rev-empty { margin: 14px 0 4px; font-size: 13px; color: var(--ar-ink-soft); text-align: center; }
 
+/* Pinned footer: sticky at the pop's bottom edge, so the "why New rows leave" note and
+   the client-manager link never scroll away with the list. Full-bleed over the pop's
+   16px/18px padding (the negative margins mirror it; the -16px bottom swallows the
+   pop's own padding so rest and stuck positions are both flush — no jump), with an
+   opaque surface so list items slide under it, not through it. */
+.ar-rev-foot {
+  flex: 0 0 auto; padding: 9px 18px 12px;
+  background: var(--ar-surface); border-top: 1px solid var(--ar-line-strong);
+  /* Lift it off the rows scrolling past above — the border alone gets lost against
+     a card edge stopping right at it. */
+  box-shadow: 0 -8px 14px -10px rgba(27, 25, 19, 0.28);
+  display: flex; flex-direction: column; gap: 4px; align-items: flex-end;
+}
+.ar-rev-foot__note {
+  margin: 0; align-self: stretch;
+  font-size: 11px; line-height: 1.55; color: var(--ar-ink-faint);
+}
+.ar-rev-foot__manage { font-size: 11.5px; }
+
 /* ---- Loading skeleton (activity first load) ---------------------------- */
 .ar-skel { display: grid; gap: 14px; margin-top: 16px; }
 .ar-skel__tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
@@ -3323,7 +3461,10 @@ a.ar-about-proto__v:hover { text-decoration: underline; }
 /* The actionable line — the point of showing an unavailable state at all. */
 .ar-aa__action { font-weight: 600; color: var(--ar-ink) !important; }
 
-.ar-aa__table { width: 100%; border-collapse: collapse; margin: 0 0 16px; }
+/* On a phone the four columns exceed the card: scroll the table inside its own box
+   rather than letting it widen (or get clipped by) the page — columns stay reachable. */
+.ar-aa__tablewrap { overflow-x: auto; margin: 0 0 16px; }
+.ar-aa__table { width: 100%; border-collapse: collapse; margin: 0; }
 .ar-aa__table th {
   text-align: left; padding: 8px 10px;
   font-family: var(--ar-mono); font-size: 10px; font-weight: 700;

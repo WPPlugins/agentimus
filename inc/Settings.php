@@ -128,12 +128,14 @@ final class Settings {
 			// actually refuses the request with a 403. Off by default so a fresh
 			// install never silently blocks anyone.
 			'block_agents'     => false, // Master switch for denying agents at the generated endpoints.
-			'block_spoofed'    => true,  // When blocking is on, also deny spoofed/legacy-device UAs (the "Likely spoof/scanner" class). No effect while block_agents is false.
+			'block_spoofed'    => true,  // When blocking is on, also deny the DECEPTIVE classes: spoofed/legacy-device UAs (the "Likely spoof/scanner" class) and — with verify_bots on — PROVEN impostors (a claimed verified bot whose address conclusively failed the operator's published check; see Guard::conclusively_forged). No effect while block_agents is false.
 			'verify_bots'      => false, // Opt-in: forward-confirm a claimed search engine by reverse DNS. Two independent effects — it flags a proven impersonator in the review queue (and records the verdict for "Check this bot"), and, WHEN blocking is on, stops a spoofed "Googlebot" UA inheriting a real crawler's always-allow. OFF by default because it makes outbound DNS lookups (all this plugin ever makes).
 				'store_flagged_ips' => false, // Opt-in, minimised IP capture: store the source IP ONLY for clients flagged as an impersonator (failed reverse-DNS) or a legacy-device spoof, so the review card can show real addresses to block. OFF by default — the ONLY setting that makes the plugin keep personal data. Short retention, cleared with the log, PURGED when switched back off. See Activity\FlaggedIps.
 				'identify_bots'    => false, // Opt-in: reverse-DNS EVERY recorded bot hit (not just claimed search engines) and store the owning NETWORK (e.g. amazonaws.com, googlebot.com) — the "who is accessing me" attribution — WITHOUT the IP (the resolved network is org-level, not personal). Verifiable engines additionally get their verified/impostor verdict from the same lookup. OFF by default because it makes outbound DNS (bounded by the same budget/breaker as verify_bots). See BotVerifier::attribute_ip.
 			'blocked_agents'   => array(), // Owner's custom user-agent substrings to deny (case-insensitive). Empty = none.
 			'allowed_agents'   => array(), // Owner's trust-list (via the activity panel's "Allow"): never blocked, never flagged for review. Empty = none.
+				'verifier_disabled' => array(), // Tokens of BUILT-IN verified-bot registry entries the owner switched off. A disabled entry's bot simply becomes unverifiable (verdicts stay 0) — nothing is ever flagged by an absence. See VerifierRegistry.
+				'verifier_custom'   => array(), // Owner-ADDED verified-bot entries: { token, label, ua, domains[], url }. For operators that publish verification data (rDNS suffixes and/or an IP-range file) after this release — the owner shouldn't wait for a plugin update to trust them. Sanitised hard in sanitize(); bounded count.
 			// Exposure controls — reduce what an ANONYMOUS visitor (crawler / bot /
 			// scanner) can read about the site. All opt-in / OFF by default: each one
 			// changes a stock WordPress behaviour, so it ships only when the owner asks,
@@ -802,9 +804,35 @@ final class Settings {
 		// verify_bots) are handled by the boolean loop above — the isset-guard keeps
 		// block_spoofed's safe default on a partial update. Here we sanitise its lists.
 		$agents                  = isset( $input['blocked_agents'] ) ? $input['blocked_agents'] : array();
-		$clean['blocked_agents'] = $this->sanitize_list( $agents, 'sanitize_text_field' );
+		$clean['blocked_agents'] = $this->sanitize_list(
+			$agents,
+			static function ( $t ) {
+				$t = trim( sanitize_text_field( (string) $t ) );
+				// A 1–2 char entry is never a real bot name — matched as a substring it
+				// would deny half the internet at the AI endpoints. Same 3+ floor as the
+				// Verified-bots UA needle, so the two rules can't drift.
+				return strlen( $t ) < 3 ? '' : $t;
+			}
+		);
 		$allowed                 = isset( $input['allowed_agents'] ) ? $input['allowed_agents'] : array();
 		$clean['allowed_agents'] = $this->sanitize_list( $allowed, 'sanitize_text_field' );
+
+		// Verified-bots registry edits. Disabled built-ins: known tokens only, so a stray
+		// value can't accumulate. Custom entries: each needs a UA needle of 3+ chars (a
+		// 1-2 char needle would claim-match half the internet) and at least one actual
+		// verification source — rDNS suffixes and/or an https range-file URL. Entries
+		// keep their token across saves (it keys the range cache); new ones get one
+		// derived from the label. Bounded count.
+		$disabled_in                = isset( $input['verifier_disabled'] ) ? (array) $input['verifier_disabled'] : array();
+		$clean['verifier_disabled'] = array_values(
+			array_intersect(
+				array_unique( array_map( 'sanitize_key', $disabled_in ) ),
+				array_keys( VerifierRegistry::builtins() )
+			)
+		);
+		$clean['verifier_custom']   = $this->sanitize_verifier_custom(
+			isset( $input['verifier_custom'] ) ? (array) $input['verifier_custom'] : array()
+		);
 
 		// Owner-added paths/filenames for the exposed-files self-check. Keep only path-safe
 		// characters, AS ENTERED — a leading slash is NOT forced, because a bare filename (no
@@ -882,6 +910,78 @@ final class Settings {
 			}
 		}
 		return array_values( $out );
+	}
+
+	/**
+	 * Sanitise owner-added verified-bot registry entries. Each survives only with a UA
+	 * needle of 3+ chars AND at least one verification source: rDNS domain suffixes
+	 * (normalised to leading-dot lowercase hostnames) and/or an https range-file URL.
+	 * A pre-existing custom token (c_*) is kept so the entry's identity — and its
+	 * cached range file — survives a re-save; new entries get one from the label.
+	 *
+	 * @param array $value Raw entries.
+	 * @return array
+	 */
+	private function sanitize_verifier_custom( array $value ) {
+		$out     = array();
+		$seen    = array_keys( VerifierRegistry::builtins() );
+		$needles = array();
+		foreach ( VerifierRegistry::builtins() as $b ) {
+			$needles[] = (string) $b['ua'];
+		}
+		foreach ( $value as $e ) {
+			if ( ! is_array( $e ) ) {
+				continue;
+			}
+			$label = sanitize_text_field( isset( $e['label'] ) ? (string) $e['label'] : '' );
+			$label = substr( $label, 0, 40 );
+			$ua    = strtolower( sanitize_text_field( isset( $e['ua'] ) ? (string) $e['ua'] : '' ) );
+			$ua    = substr( trim( $ua ), 0, 64 );
+
+			$domains = array();
+			foreach ( array_slice( (array) ( isset( $e['domains'] ) ? $e['domains'] : array() ), 0, 10 ) as $d ) {
+				// Accept "googlebot.com", ".googlebot.com" or a pasted URL; store ".host".
+				$d = strtolower( trim( (string) $d ) );
+				$d = preg_replace( '#^https?://#', '', $d );
+				$d = trim( preg_replace( '#[^a-z0-9.\-]#', '', $d ), '.' );
+				if ( '' !== $d && false !== strpos( $d, '.' ) ) {
+					$domains[] = '.' . $d;
+				}
+			}
+
+			$url = isset( $e['url'] ) ? esc_url_raw( trim( (string) $e['url'] ), array( 'https' ) ) : '';
+			if ( 0 !== strpos( $url, 'https://' ) ) {
+				$url = ''; // https only, enforced here too — the fetcher refuses anything else anyway.
+			}
+
+			if ( '' === $label || strlen( $ua ) < 3 || ( empty( $domains ) && '' === $url ) ) {
+				continue;
+			}
+			if ( in_array( $ua, $needles, true ) ) {
+				continue; // One claim, one entry: a needle another entry already owns is rejected.
+			}
+
+			$token = isset( $e['token'] ) && preg_match( '/^c_[a-z0-9_\-]{1,40}$/', (string) $e['token'] )
+				? (string) $e['token']
+				: 'c_' . substr( sanitize_key( str_replace( ' ', '_', $label ) ), 0, 40 );
+			if ( in_array( $token, $seen, true ) ) {
+				continue; // No shadowing a built-in and no duplicate customs.
+			}
+			$seen[]    = $token;
+			$needles[] = $ua;
+
+			$out[] = array(
+				'token'   => $token,
+				'label'   => $label,
+				'ua'      => $ua,
+				'domains' => array_values( array_unique( $domains ) ),
+				'url'     => $url,
+			);
+			if ( count( $out ) >= VerifierRegistry::MAX_CUSTOM ) {
+				break;
+			}
+		}
+		return $out;
 	}
 
 	/**

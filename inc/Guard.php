@@ -35,10 +35,25 @@ final class Guard {
 	 * Whether a request from this User-Agent should be denied, given the current
 	 * settings. Pure: no output, no exit — safe to call and test in isolation.
 	 *
-	 * @param string|null $ua Raw User-Agent. Read from the request when null.
+	 * Identity checks (the verification strip and the proven-impostor rule) compare
+	 * the CLIENT IP against the UA's claim — meaningful only when that IP belongs to
+	 * the request that carried this UA, i.e. the LIVE request. A caller passing a UA
+	 * string (the review panel computing a row's "already blocked" badge) is asking
+	 * about standing rules in the abstract: there the current IP is the admin's own
+	 * browser, which would conclusively "fail" any bot's identity check and hide
+	 * every impostor row as already-handled. So identity checks default to ON for
+	 * the live request and OFF for an explicit UA; tests that pin an IP via the
+	 * `agentimus_client_ip` filter pass true.
+	 *
+	 * @param string|null $ua             Raw User-Agent. Read from the request when null.
+	 * @param bool|null   $check_identity Run the IP-based identity checks. Null = auto
+	 *                                    (true only when $ua is read from the request).
 	 * @return bool
 	 */
-	public static function denies( $ua = null ) {
+	public static function denies( $ua = null, $check_identity = null ) {
+		if ( null === $check_identity ) {
+			$check_identity = null === $ua;
+		}
 		if ( null === $ua ) {
 			$ua = isset( $_SERVER['HTTP_USER_AGENT'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_USER_AGENT'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification -- read-only UA check on a public endpoint.
 		}
@@ -50,16 +65,17 @@ final class Guard {
 
 		$protected = self::is_protected( $ua_lc );
 
-		// Optional forward-confirmed reverse DNS. When verification is on, a UA that
-		// CLAIMS a real search engine keeps its always-allow status unless the source IP
-		// is CONCLUSIVELY not that engine — the resolver answered promptly and the IP
-		// belongs to someone else (verdict false). It is FAIL-OPEN: if DNS is slow,
-		// unreachable, budgeted-out, or otherwise inconclusive (verdict null), the crawler
-		// STAYS protected, because a DNS hiccup must never lose a real crawler. Only a
-		// definite spoof drops it to the block rules. The owner's explicit allow-list is a
-		// deliberate choice, not a spoofable identity, so it protects unconditionally.
-		if ( $protected && '' !== $ua_lc && self::verification_on() && self::is_real_engine( $ua_lc )
-			&& false === BotVerifier::verify_engine( $ua_lc, self::client_ip() ) && ! self::owner_allows( $ua_lc ) ) {
+		// Optional identity verification. When it's on, a UA that CLAIMS a real search
+		// engine keeps its always-allow status unless the claim CONCLUSIVELY failed —
+		// by forward-confirmed reverse DNS, or (when rDNS couldn't answer) by the
+		// operator's FRESH published IP-range file ({@see conclusively_forged}). It is
+		// FAIL-OPEN: a slow resolver, a spent budget, a stale or unfetched range file —
+		// anything inconclusive — keeps the crawler protected, because a hiccup must
+		// never lose a real crawler. Only definite operator-sourced evidence drops it
+		// to the block rules. The owner's explicit allow-list is a deliberate choice,
+		// not a spoofable identity, so it protects unconditionally.
+		if ( $check_identity && $protected && '' !== $ua_lc && self::verification_on() && self::is_real_engine( $ua_lc )
+			&& ! self::owner_allows( $ua_lc ) && self::conclusively_forged( $ua_lc ) ) {
 			$protected = false;
 		}
 
@@ -82,6 +98,21 @@ final class Guard {
 			// activity log labels "Likely spoof/scanner", so blocking and reporting
 			// can never drift apart.
 			if ( ! $deny && $settings->enabled( 'block_spoofed' ) && Classifier::is_spoof( $ua_lc ) ) {
+				$deny = true;
+			}
+
+			// 3. A PROVEN impostor: the client claims a bot in the verifier registry and
+			// the claim conclusively failed (reverse DNS, or a fresh published-range
+			// file). Same switch as the spoof class — an identity forgery is the same
+			// kind of deception, just proven instead of inferred. This is what refuses
+			// a fake "GPTBot" outright: it isn't protected (only engines are), so the
+			// strip above never touched it, and its name is rarely on a denylist.
+			// Fail-open like everything here: inconclusive evidence never denies. Note
+			// the ORDER — the owner's denylist ran first, so a VERIFIED bot the owner
+			// explicitly blocks stays blocked (verification never overrides an owner
+			// rule); and a protected/owner-allowed UA never reaches this branch at all.
+			if ( $check_identity && ! $deny && $settings->enabled( 'block_spoofed' ) && self::verification_on()
+				&& self::conclusively_forged( $ua_lc ) ) {
 				$deny = true;
 			}
 		}
@@ -159,6 +190,40 @@ final class Guard {
 		}
 		$regex = '#' . str_replace( '#', '\#', $body ) . '#i';
 		return false === @preg_match( $regex, '' ) ? null : $regex; // phpcs:ignore WordPress.PHP.NoSilencedErrors -- compile-probe; invalid pattern returns false.
+	}
+
+	/**
+	 * Whether this request's claimed bot identity CONCLUSIVELY failed verification —
+	 * the one predicate that may cost a claimed bot its protection or (under
+	 * block_spoofed) the request. Two operator-sourced proofs, tried in order:
+	 *   • forward-confirmed reverse DNS answered a definite NO (verdict false); or
+	 *   • rDNS was inapplicable/inconclusive (null) AND the claimed operator's
+	 *     published IP-range file is FRESH and excludes this address
+	 *     ({@see BotRanges::verdict} — its staleness asymmetry means a stale or
+	 *     unfetched file can only ever answer "unchecked" here, never "forged").
+	 * A UA claiming nothing in the registry is never "forged" (there's no claim to
+	 * fail), and a POSITIVE rDNS verdict short-circuits — a verified crawler is not
+	 * re-tried against ranges. Cheap on the serve path: the rDNS verdict is cached
+	 * per IP, and the range check is an in-memory compare against the cron-fetched
+	 * cache — no lookup, no fetch, ever.
+	 *
+	 * @param string $ua_lc Lowercased User-Agent.
+	 * @return bool
+	 */
+	private static function conclusively_forged( $ua_lc ) {
+		$ip = self::client_ip();
+		if ( '' === $ip ) {
+			return false; // Nothing to check against → inconclusive → fail open.
+		}
+		$verdict = BotVerifier::verify_engine( $ua_lc, $ip ); // true | false | null.
+		if ( false === $verdict ) {
+			return true;
+		}
+		if ( null !== $verdict ) {
+			return false; // Forward-confirmed genuine.
+		}
+		$token = VerifierRegistry::claimed( $ua_lc );
+		return '' !== $token && 2 === BotRanges::verdict( $token, $ip );
 	}
 
 	/**
@@ -384,16 +449,19 @@ final class Guard {
 			return '';
 		}
 		// Every `name/version` pair in the UA, in order. The first one that isn't a
-		// generic engine/browser token is the client's real product name.
+		// generic engine/browser token is the client's real product name. Tokens under
+		// 3 chars are never proposed — the denylist sanitiser refuses them (as a
+		// substring they'd over-match), so proposing one would be a silent no-op Block.
 		if ( preg_match_all( '#([a-z][a-z0-9._+-]{1,40})/[0-9]#', $ua_lc, $matches ) ) {
 			foreach ( $matches[1] as $candidate ) {
-				if ( ! self::is_generic_token( $candidate ) ) {
+				if ( strlen( $candidate ) >= 3 && ! self::is_generic_token( $candidate ) ) {
 					return $candidate;
 				}
 			}
 		}
 		// Fallback: a "compatible; Name" comment with no version (some crawlers).
-		if ( preg_match( '#compatible;\s*([a-z][a-z0-9._+-]{1,40})#', $ua_lc, $m ) && ! self::is_generic_token( $m[1] ) ) {
+		if ( preg_match( '#compatible;\s*([a-z][a-z0-9._+-]{1,40})#', $ua_lc, $m )
+			&& strlen( $m[1] ) >= 3 && ! self::is_generic_token( $m[1] ) ) {
 			return $m[1];
 		}
 		return '';

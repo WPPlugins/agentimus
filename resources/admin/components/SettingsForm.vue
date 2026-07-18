@@ -4,10 +4,14 @@ import SelectMenu from './SelectMenu.vue';
 import IpChecker from './IpChecker.vue';
 import ClientManager from './ClientManager.vue';
 import { bindDocEsc } from '../docEsc.js';
+import { uaTip } from '../uaTip.js';
 
 export default {
   name: 'SettingsForm',
   components: { TagInput, IpChecker, SelectMenu, ClientManager },
+  // The styled hover bubble (the admin's ONLY tooltip — native title="…" is banned:
+  // it can't be themed, appears late, and truncates). Used by the Verified-bots chips.
+  mixins: [uaTip],
   props: {
     settings: { type: Object, required: true },
     retentionChoices: { type: Array, default: () => [7, 14, 30, 60, 90, 180, 365] },
@@ -21,6 +25,7 @@ export default {
     knownScanners: { type: Array, default: () => [] },
     knownAllowed: { type: Array, default: () => [] },
     defaultAllowed: { type: Array, default: () => [] },
+    verifierBuiltins: { type: Array, default: () => [] }, // Built-in verified-bot registry entries.
     webmcpTools: { type: Array, default: () => [] },
     mcpServer: { type: Object, default: () => ({}) }, // {endpoint, abilitiesAvailable, adapterAvailable} for the MCP-server card.
     debug: { type: Object, default: () => ({}) },
@@ -37,7 +42,7 @@ export default {
     defaults: { type: Object, default: () => ({}) },
     llmsFullEstimate: { type: Object, default: () => ({}) },
   },
-  emits: ['save-profile', 'save-services', 'reset', 'reopen-wizard', 'clients-changed'],
+  emits: ['save-profile', 'save-services', 'reset', 'reopen-wizard', 'clients-changed', 'flash'],
   data() {
     return {
       // Which settings group the sub-nav is showing. One group is visible at a
@@ -45,6 +50,11 @@ export default {
       // Identity leads — the highest-signal section, and where a new owner starts.
       group: 'identity',
       clientManagerOpen: false,
+      // The "add a verified bot" mini-form (Verified-bots registry manager).
+      verAdd: { label: '', ua: '', domains: '', url: '' },
+      verAddOpen: false,
+      verAddBusy: false, // Probing the ranges URL server-side before accepting it.
+      verAddError: '', // The probe's verdict when the URL didn't check out.
       typeQuery: '',
       catQuery: '',
       nsQuery: '',
@@ -124,6 +134,49 @@ export default {
     },
   },
   computed: {
+    // The Verified-bots registry as one list: built-ins (toggleable) then the owner's
+    // custom entries (removable). Mirrors VerifierRegistry::entries() server-side.
+    verifierRows() {
+      const disabled = this.settings.verifier_disabled || [];
+      const builtins = this.verifierBuiltins.map((e) => ({ ...e, disabled: disabled.includes(e.token) }));
+      // _ci = index into settings.verifier_custom: a just-added entry has no token
+      // until the server assigns one on save, so removal keys on position.
+      const customs = (this.settings.verifier_custom || []).map((e, i) => ({ ...e, builtin: false, disabled: false, _ci: i }));
+      return builtins.concat(customs);
+    },
+    // The add-form is submittable only when it would survive the server's sanitiser:
+    // a name, a UA needle of 3+ chars, and at least one verification source (https URL
+    // and/or a domain suffix).
+    // The comma-split domain pieces, scheme-stripped — shared by readiness + the
+    // missing-piece message so the two can never disagree.
+    verAddDomainPieces() {
+      return this.verAdd.domains.split(',').map((d) => d.trim().replace(/^https?:\/\//, '')).filter(Boolean);
+    },
+    verAddReady() {
+      const a = this.verAdd;
+      const pieces = this.verAddDomainPieces;
+      // Mirror the server's sanitiser: a "domain" without a dot is dropped there, so it
+      // must not count as a source here — or the entry would silently lose it on save.
+      const hasDomains = pieces.length > 0 && pieces.every((d) => d.includes('.'));
+      const url = a.url.trim();
+      const hasUrl = /^https:\/\/.+/.test(url);
+      return a.label.trim() !== '' && a.ua.trim().length >= 3 && (hasDomains || hasUrl) && (url === '' || hasUrl) && (pieces.length === 0 || hasDomains);
+    },
+    // Why the Add button is disabled, named specifically — a dead button with the
+    // reason buried mid-paragraph is a dead end. '' while the form is untouched
+    // (no nagging an empty form) or complete.
+    verAddMissing() {
+      const a = this.verAdd;
+      const url = a.url.trim();
+      if (!a.label.trim() && !a.ua.trim() && !a.domains.trim() && !url) return '';
+      if (!a.label.trim()) return 'Give it a name.';
+      if (a.ua.trim().length < 3) return 'Enter its User-Agent token — at least 3 characters.';
+      if (url && !/^https:\/\/.+/.test(url)) return 'The ranges URL must start with https://.';
+      const pieces = this.verAddDomainPieces;
+      if (pieces.length && pieces.some((d) => !d.includes('.'))) return 'A reverse-DNS domain needs a dot — e.g. crawl.newbot.example.';
+      if (!pieces.length && !url) return 'Add at least one source — a reverse-DNS domain and/or a published IP-ranges URL.';
+      return '';
+    },
     retentionOptions() {
       return this.retentionChoices.map((d) => ({
         value: d,
@@ -579,6 +632,77 @@ export default {
     },
   },
   methods: {
+    // Called from outside too (App, for the review queue's footer link) — the dialog
+    // teleports to <body>, so it opens over whatever tab is active.
+    openClientManager() {
+      this.clientManagerOpen = true;
+    },
+    // ---- Verified-bots registry manager ---------------------------------------
+    toggleVerAdd() {
+      this.verAddOpen = !this.verAddOpen;
+      if (this.verAddOpen) {
+        this.$nextTick(() => {
+          if (this.$refs.verAddName) this.$refs.verAddName.focus();
+        });
+      } else {
+        // Close means discard: a reopened form starts clean instead of resurrecting a
+        // half-typed entry and a stale probe verdict.
+        this.verAdd = { label: '', ua: '', domains: '', url: '' };
+        this.verAddError = '';
+      }
+    },
+    toggleVerifier(row) {
+      if (!row.builtin) return;
+      const disabled = (this.settings.verifier_disabled || []).slice();
+      const i = disabled.indexOf(row.token);
+      if (i === -1) disabled.push(row.token);
+      else disabled.splice(i, 1);
+      this.settings.verifier_disabled = disabled;
+    },
+    removeVerifier(row) {
+      if (row.builtin) return;
+      this.settings.verifier_custom = (this.settings.verifier_custom || []).filter((e, i) => i !== row._ci);
+    },
+    async addVerifier() {
+      if (!this.verAddReady || this.verAddBusy) return;
+      const a = this.verAdd;
+      const url = a.url.trim();
+      this.verAddError = '';
+      // A ranges URL must PROVE itself before it's accepted: the server fetches it once
+      // (same bounded rules as the daily refresh) and checks it parses as a range file —
+      // otherwise any https address would pass, including a homepage.
+      if (url && this.api) {
+        this.verAddBusy = true;
+        try {
+          const r = await this.api.probeRanges(url);
+          if (!r.ok) {
+            this.verAddError = r.message || 'That URL didn’t serve a range file.';
+            return;
+          }
+          this.$emit('flash', 'success', `Range file looks good — ${r.prefixes} range${1 === r.prefixes ? '' : 's'}.`);
+        } catch (e) {
+          this.verAddError = 'Couldn’t check the URL — ' + ((e && e.message) || 'the request failed') + '.';
+          return;
+        } finally {
+          this.verAddBusy = false;
+        }
+      }
+      const entry = {
+        label: a.label.trim(),
+        ua: a.ua.trim().toLowerCase(),
+        domains: a.domains.split(',').map((d) => d.trim()).filter(Boolean),
+        url,
+      };
+      this.settings.verifier_custom = (this.settings.verifier_custom || []).concat([entry]);
+      this.verAdd = { label: '', ua: '', domains: '', url: '' };
+      this.verAddOpen = false;
+      // Custom rows list last (mirroring the server's order) — on a long list the new
+      // row would land off-screen, so bring it into view as the visible confirmation.
+      this.$nextTick(() => {
+        const rows = this.$el.querySelectorAll('.ar-verreg__row');
+        if (rows.length) rows[rows.length - 1].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      });
+    },
     isUrl(value) {
       return /^https?:\/\//i.test(value);
     },
@@ -1072,7 +1196,7 @@ export default {
           Records which AI assistants fetch your AI files, and counts the visitors AI sends you
           (“Traffic from AI”). Everything is stored on your own site — no IP addresses by default (one optional
           setting stores IPs for flagged crawlers only), nothing sent anywhere. You read the summary on the
-          Dashboard, and the full reports under More → AI traffic and More → Request log.
+          Dashboard, and the full reports under More → AI Traffic and More → Request Log.
         </p>
 
         <label id="ar-feat-enable_activity" class="ar-toggle">
@@ -1090,7 +1214,7 @@ export default {
             <span class="ar-toggle__track" aria-hidden="true"></span>
             <span class="ar-toggle__text">
               <strong>Find missed AI sources (diagnostic)</strong>
-              <small>“Traffic from AI” only counts assistants it recognises, and a miss leaves no trace. Turn this on and Agentimus also lists the referrers it <em>couldn’t</em> name — so you can see whether an assistant is being overlooked. Records the site name and <code>utm_source</code> tag only: still no IPs, nothing sent anywhere. It writes a row for every visit referred from another site, so switch it on for a week, read the list under More → AI traffic, then switch it off.</small>
+              <small>“Traffic from AI” only counts assistants it recognises, and a miss leaves no trace. Turn this on and Agentimus also lists the referrers it <em>couldn’t</em> name — so you can see whether an assistant is being overlooked. Records the site name and <code>utm_source</code> tag only: still no IPs, nothing sent anywhere. It writes a row for every visit referred from another site, so switch it on for a week, read the list under More → AI Traffic, then switch it off.</small>
             </span>
           </label>
 
@@ -1131,7 +1255,7 @@ export default {
             old enough to expire, and the oldest are removed anyway.
             The Dashboard always reports on the last <strong>{{ Math.min(30, settings.activity_retention_days || 30) }} days</strong>.
             <template v-if="(settings.activity_retention_days || 30) > 30">
-              Keeping {{ settings.activity_retention_days }} days gives the <em>Request log</em> a deeper history to page
+              Keeping {{ settings.activity_retention_days }} days gives the <em>Request Log</em> a deeper history to page
               through — it doesn’t stretch the Dashboard’s cards.
             </template>
             <template v-else-if="settings.activity_auto_prune && (settings.activity_retention_days || 30) < 30">
@@ -1335,7 +1459,7 @@ export default {
             <span class="ar-toggle__track" aria-hidden="true"></span>
             <span class="ar-toggle__text">
               <strong>Let connected agents write</strong>
-              <small>Adds write tools: draft and edit posts and pages — including categories, tags and the featured image — set their AI topics and descriptions, and apply Readiness fixes (a fixed list of safe switches — it can only turn documented features on, never loosen a protection). An agent still acts as the signed-in user and can never do more than that user could in the editor. Every write lands under <a href="#agent-access">Agent access</a>.</small>
+              <small>Adds write tools: draft and edit posts and pages — including categories, tags and the featured image — set their AI topics and descriptions, and apply Readiness fixes (a fixed list of safe switches — it can only turn documented features on, never loosen a protection). An agent still acts as the signed-in user and can never do more than that user could in the editor. Every write lands under <a href="#agent-access">Agent Access</a>.</small>
             </span>
           </label>
           <div v-show="settings.enable_agent_writes" class="ar-webmcp-tools">
@@ -1363,7 +1487,7 @@ export default {
               <template v-else>Checking the server…</template>
             </p>
             <p v-if="mcpLastCallText" class="ar-mcp-status__last">
-              {{ mcpLastCallText }} <a href="#agent-access">Agent access →</a>
+              {{ mcpLastCallText }} <a href="#agent-access">Agent Access →</a>
             </p>
           </div>
           <p v-if="mcpEndpointInsecure" class="ar-field__hint">
@@ -1443,7 +1567,7 @@ export default {
                   </div>
                   <p class="ar-field__hint">
                     Makes a new application password with this name — the name is how you’ll
-                    spot the tool in <strong>Agent access</strong>, and revoke it alone later.
+                    spot the tool in <strong>Agent Access</strong>, and revoke it alone later.
                   </p>
                 </div>
                 <!-- The rare path: a password saved at creation time (WordPress
@@ -1551,7 +1675,7 @@ export default {
             <p v-if="mcpTestChecks.length && !mcpTestRunning" class="ar-field__hint">
               This tests the server and the key from your browser — the same call your AI tool
               makes. What it can’t see is the tool’s own side: the config file and a restart.
-              Every real call lands under <a href="#agent-access">Agent access</a>, attributed to
+              Every real call lands under <a href="#agent-access">Agent Access</a>, attributed to
               the user and key it signed in with.
             </p>
           </div>
@@ -2056,7 +2180,11 @@ export default {
             <span class="ar-toggle__track" aria-hidden="true"></span>
             <span class="ar-toggle__text">
               <strong>Auto-deny spoofed / legacy-device agents</strong>
-              <small>Turn away bots that disguise themselves as ancient phones (old Nokia/BlackBerry handsets) — a classic scanner trick. These show up as “Likely spoof/scanner” in your activity log.</small>
+              <small>Turn away bots caught lying about who they are. Two kinds: bots disguised as ancient phones
+              (old Nokia/BlackBerry handsets — a classic scanner trick, shown as “Likely spoof/scanner” in your
+              activity log), and — with <strong>Verify bot identities</strong> on — <strong>proven impostors</strong>:
+              clients claiming a verified bot (Googlebot, GPTBot…) whose address conclusively fails that operator's
+              own published check. Fail-open: an unclear result never denies anyone.</small>
             </span>
           </label>
 
@@ -2065,7 +2193,7 @@ export default {
               <label>Blocked user-agents <span class="ar-field__tag">optional</span></label>
               <button v-if="api" type="button" class="ar-linkbtn ar-field__manage" @click="clientManagerOpen = true">Manage clients</button>
             </div>
-            <TagInput v-model="settings.blocked_agents" placeholder="Add a user-agent to deny" />
+            <TagInput v-model="settings.blocked_agents" placeholder="Add a user-agent to deny — 3+ characters" />
             <div v-if="scannerSuggestions.length" class="ar-suggest">
               <span class="ar-suggest__label">Add a known scanner</span>
               <button
@@ -2105,7 +2233,7 @@ export default {
           <p v-if="!settings.verify_bots" class="ar-card__note ar-warn">
             ⚠ <strong>One costume beats this list.</strong> Blocking matches names, and real search engines are
             always let through — so a blocked bot can dodge every rule here just by calling itself
-            <code>Googlebot</code>. Turn on <strong>Verify search engines by reverse DNS</strong> (below) and a
+            <code>Googlebot</code>. Turn on <strong>Verify bot identities</strong> (below) and a
             proven fake loses that free pass.
           </p>
         </div>
@@ -2116,20 +2244,101 @@ export default {
           <input v-model="settings.verify_bots" type="checkbox" />
           <span class="ar-toggle__track" aria-hidden="true"></span>
           <span class="ar-toggle__text">
-            <strong>Verify search engines by reverse DNS</strong>
+            <strong>Verify bot identities</strong>
             <small>
-              When a visitor <em>says</em> it's Googlebot, Bingbot, Applebot, DuckDuckBot or Yandex, confirm its
-              network address really belongs to that engine — the one check that catches a scanner copying a
-              crawler's name. A confirmed impersonator is flagged for review as an <strong>Impersonator</strong>,
-              and opening its <strong>Details</strong> shows the verdict. Works whether or not blocking is on; if blocking
-              <em>is</em> on, a proven fake also loses its free pass. This is the one feature that makes a small
-              outbound DNS lookup (cached per visitor).
+              When a visitor <em>says</em> it's a bot in the <strong>Verified bots</strong> list below, confirm its
+              network address really belongs to that operator — the one check that catches a scanner copying a
+              crawler's name. Two methods, depending on what the operator publishes: <strong>reverse DNS</strong>
+              (Googlebot, Bingbot…) checked live per visitor, and <strong>published IP ranges</strong> (GPTBot,
+              PerplexityBot…) checked against a list refreshed daily in the background — never while serving a page,
+              so an unreachable publisher costs nothing. A confirmed impersonator is flagged for review as an
+              <strong>Impersonator</strong>, and opening its <strong>Details</strong> shows the verdict. Works whether
+              or not blocking is on; if blocking <em>is</em> on (with the spoofed-agents block), a proven fake is
+              refused at the AI endpoints outright.
               <strong>Behind a proxy or CDN?</strong> On Cloudflare it works automatically — Agentimus reads the real
               visitor IP. Another proxy may need the true client IP passed through; either way, a slow or failed
               lookup never drops a real crawler.
             </small>
           </span>
         </label>
+
+        <!-- The Verified-bots registry: which bots this site can verify, and how. Owner-
+             editable because verifiability is a property of the OPERATOR (they publish
+             rDNS domains or an IP-range file) — a new operator may publish tomorrow, and
+             the owner shouldn't wait for a plugin release to trust it. -->
+        <div class="ar-field ar-verreg">
+          <div class="ar-field__head">
+            <label>Verified bots <span class="ar-field__tag">registry</span></label>
+            <button type="button" class="ar-linkbtn ar-field__manage" @click="toggleVerAdd">
+              {{ verAddOpen ? 'Close' : 'Add a bot' }}
+            </button>
+          </div>
+
+          <!-- Add form ABOVE the list, right under the button that opens it — on a long
+               list or a phone, a bottom-of-list form would open off-screen (Heera's
+               catch). First field is focused on open, so it's type-ready immediately. -->
+          <div v-if="verAddOpen" class="ar-verreg__add">
+            <!-- Instructions FIRST (read before typing, not after), then the fields,
+                 then the action row: the live "what's still missing" line on the left
+                 and the button on the right. -->
+            <small class="ar-field__hint ar-verreg__intro">
+              Use the bot's exact name from its User-Agent (3+ characters — a short generic word would
+              mis-claim other bots), plus at least one source from the operator's own docs: the domain its
+              reverse DNS must land in, and/or its published IP-ranges file (fetched once to confirm it's
+              real when you add). Saved with the settings.
+            </small>
+            <!-- "one of the two" belongs to the PAIR, so neither field may claim to be
+                 individually "(optional)" — that read as "you can skip both". -->
+            <div class="ar-verreg__grid" @input="verAddError = ''">
+              <input ref="verAddName" v-model="verAdd.label" type="text" placeholder="Name — e.g. NewBot" maxlength="40" />
+              <input v-model="verAdd.ua" type="text" placeholder="User-Agent contains — e.g. newbot" maxlength="64" />
+              <input v-model="verAdd.domains" type="text" placeholder="Reverse-DNS domains, comma-separated — this and/or the URL" />
+              <input v-model="verAdd.url" type="url" placeholder="Published IP-ranges URL (https) — checked when you add" />
+            </div>
+            <div class="ar-verreg__addrow">
+              <!-- One line, one truth: the probe's verdict when a URL failed its check,
+                   else the ONE thing still missing — a disabled button must always say why. -->
+              <small v-if="verAddError" class="ar-field__hint ar-verreg__missing">{{ verAddError }}</small>
+              <small v-else-if="verAddMissing" class="ar-field__hint ar-verreg__missing">{{ verAddMissing }}</small>
+              <button type="button" class="ar-btn ar-verreg__addbtn" :disabled="!verAddReady || verAddBusy" @click="addVerifier">
+                {{ verAddBusy ? 'Checking…' : 'Add bot' }}
+              </button>
+            </div>
+          </div>
+
+          <ul class="ar-verreg__list">
+            <li v-for="row in verifierRows" :key="row.builtin ? row.token : 'c' + row._ci" class="ar-verreg__row" :class="{ 'is-off': row.disabled }">
+              <label v-if="row.builtin" class="ar-verreg__check">
+                <input type="checkbox" :checked="!row.disabled" @change="toggleVerifier(row)" />
+                <span class="ar-verreg__name">{{ row.label }}</span>
+              </label>
+              <span v-else class="ar-verreg__check">
+                <span class="ar-verreg__name">{{ row.label }}</span>
+                <span class="ar-verreg__custom">custom</span>
+              </span>
+              <code class="ar-verreg__ua" @mouseenter="showUaTip($event, 'Claimed when the User-Agent contains “' + row.ua + '”', '')" @mouseleave="hideUaTip">{{ row.ua }}</code>
+              <span class="ar-verreg__methods">
+                <!-- These chips hug the row's right edge: right-align the bubble so it
+                     grows leftward over our own card, not over the rail beside it. -->
+                <span v-if="row.domains && row.domains.length" class="ar-verreg__chip" @mouseenter="showUaTip($event, 'Reverse DNS must land in: ' + row.domains.join(', '), '', 'right')" @mouseleave="hideUaTip">reverse DNS</span>
+                <button
+                  v-if="row.url"
+                  type="button"
+                  class="ar-verreg__chip is-copyable"
+                  @mouseenter="showUaTip($event, 'Published ranges: ' + row.url, 'Click to copy', 'right')"
+                  @mouseleave="hideUaTip"
+                  @click.stop="copyVal(row.url, 'Ranges URL')"
+                >IP ranges</button>
+              </span>
+              <button v-if="!row.builtin" type="button" class="ar-linkbtn ar-verreg__remove" @click="removeVerifier(row)">Remove</button>
+            </li>
+          </ul>
+
+          <small class="ar-field__hint">
+            Verification is only ever a check against what an operator <em>publishes</em>. Turning a bot off
+            here just makes it unverifiable again — nothing gets flagged by its absence.
+          </small>
+        </div>
 
         <label class="ar-toggle ar-toggle--standalone">
           <input v-model="settings.store_flagged_ips" type="checkbox" />
@@ -2142,7 +2351,7 @@ export default {
               legacy-device <strong>scanner</strong> — never ordinary traffic — so the review card can show you the
               exact addresses to block at your host or CDN. <strong>This is personal data:</strong> it's kept for a
               short time, cleared when you clear the log, and deleted if you switch this back off. Nothing is ever sent
-              off your server. <em>(Needs “Verify search engines” on to catch impersonators.)</em>
+              off your server. <em>(Needs “Verify bot identities” on to catch impersonators.)</em>
             </small>
           </span>
         </label>
@@ -2153,7 +2362,7 @@ export default {
           <span class="ar-toggle__text">
             <strong>Identify every bot by reverse DNS</strong>
             <small>
-              Verification only covers the five search engines that publish reverse DNS. Turn this on to
+              Verification only covers the bots in the Verified-bots list. Turn this on to
               reverse-resolve <strong>every</strong> recorded bot and show the <strong>network it belongs to</strong>
               — <code>amazonaws.com</code>, <code>openai.com</code>, <code>googlebot.com</code> — so you can see
               <em>what</em> is really accessing your site, not just its self-declared name. Agentimus stores the
@@ -2216,6 +2425,22 @@ export default {
       />
     </Teleport>
 
+    <!-- The styled hover bubble (shared uaTip mixin) — body-level like the activity
+         tables', so no card or scroll box can clip it. -->
+    <Teleport to="body">
+      <transition name="ar-tip">
+        <div
+          v-if="uaTip.show"
+          ref="uaTipEl"
+          class="ar-act-uatip"
+          :class="{ 'is-below': uaTip.below }"
+          :style="{ left: uaTip.x + 'px', top: uaTip.y + 'px' }"
+          role="tooltip"
+          aria-hidden="true"
+        ><span class="ar-act-uatip__ua">{{ uaTip.text }}</span><span v-if="uaTip.hint" class="ar-act-uatip__hint">{{ uaTip.hint }}</span><span class="ar-act-uatip__caret" :style="{ left: uaTip.caret + 'px' }"></span></div>
+      </transition>
+    </Teleport>
+
     <!-- ============================================================ -->
     <!-- EXPOSURE — limit what anonymous bots & scanners can read     -->
     <!-- ============================================================ -->
@@ -2272,7 +2497,7 @@ export default {
            card's lead promises "every control here is off by default", and this one is ON.
            Folding it in would quietly make that sentence untrue. -->
       <section id="ar-sec-agent-access" class="ar-card">
-        <h2 class="ar-card__title">Agent access</h2>
+        <h2 class="ar-card__title">Agent Access</h2>
         <p class="ar-card__lead">
           The other side of Exposure: not what your site reveals, but who reaches in. An
           application password lets a program act as you through WordPress’s API — and it keeps
@@ -2293,7 +2518,7 @@ export default {
         </label>
 
         <p class="ar-card__note">
-          Read it under <strong>More → Agent access</strong>.
+          Read it under <strong>More → Agent Access</strong>.
         </p>
       </section>
     </div>
