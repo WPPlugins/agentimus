@@ -143,6 +143,25 @@ final class Admin {
 	}
 
 	/**
+	 * A meta-box title wearing the brand tile — the plugin header's own mark
+	 * (dark rounded square, paper "A", amber crossbar, teal ring) — so every
+	 * Agentimus box is recognisable at a glance. The ONE copy of this SVG:
+	 * every meta box title routes through here. WordPress echoes meta-box
+	 * titles as raw HTML; the icon is decorative (aria-hidden), the text still
+	 * labels the box.
+	 *
+	 * @param string $text The plain-text title (already translated).
+	 * @return string
+	 */
+	public static function brand_title( $text ) {
+		$icon = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false" style="flex:none">'
+			. '<rect x="1.2" y="1.2" width="21.6" height="21.6" rx="6" fill="#1b1913" stroke="#146b64" stroke-width="1.5"/>'
+			. '<path d="M7.35 17.3 12 6.7 16.65 17.3" stroke="#f3f0e7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>'
+			. '<path d="M9.5 13H14.5" stroke="#ad7b18" stroke-width="1.9" stroke-linecap="round"/></svg>';
+		return '<span style="display:inline-flex;align-items:center;gap:5px;white-space:nowrap">' . $icon . esc_html( $text ) . '</span>';
+	}
+
+	/**
 	 * Recolour the SVG menu icon to match a native dashicon: masked by the "A", filled
 	 * with the menu's per-state icon colour (idle grey, white when hovered/current),
 	 * so it adapts across admin colour schemes instead of being a fixed-colour image.
@@ -592,10 +611,55 @@ final class Admin {
 		}
 	}
 
+	/**
+	 * The "What's new" card payload: this release's curated highlights, and whether to
+	 * show them. Highlights are hand-written per release — 3–4 plain-English items, the
+	 * changelog's headlines, not its whole text. Shown once: dismiss stores the version
+	 * in `agentimus_whatsnew_seen`. A site that has never completed onboarding is a
+	 * fresh install — it gets the wizard, not release notes.
+	 *
+	 * @return array{version:string,show:bool,items:array<int,array{title:string,text:string}>}
+	 */
+	private function whats_new() {
+		$seen = (string) get_option( 'agentimus_whatsnew_seen', '' );
+		$show = false !== get_option( 'agentimus_onboarded', false )
+			&& 0 !== version_compare( $seen, AGENTIMUS_VERSION );
+
+		return array(
+			'version' => AGENTIMUS_VERSION,
+			'show'    => $show,
+			'items'   => array(
+				array(
+					'title' => 'Write posts with AI, right here',
+					'text'  => 'The quill button opens the new writing assistant: describe a post, edit the outline it proposes, and the article writes every section in parallel — watch the outline fill in, with long posts uncapped and a failed section retrying alone. Preview the complete draft, then create it in the editor. Nothing is saved until you say so, and it never publishes. Needs agent writes on plus an AI provider under Settings → AI.',
+				),
+				array(
+					'title' => 'It revises existing posts too',
+					'text'  => 'Pick a post, describe the change, review the revision before applying it. Content changes; a post’s status never does — and WordPress revisions keep every prior version.',
+				),
+				array(
+					'title' => 'Images where you write',
+					'text'  => 'Drafts arrive with alt-filled image placeholders: Generate turns the alt text into an image on any image block, a Featured image (AI) panel drafts the hero, and Ask AI rewrites or extends any text block.',
+				),
+				array(
+					'title' => 'AI errors now speak plainly',
+					'text'  => 'A quota wall names the fix, a provider error without details still becomes a human sentence, and the Cited rung updates the moment a visibility check finishes.',
+				),
+				array(
+					'title' => 'Every dashboard number is a door',
+					'text'  => 'Click an endpoint, client, source or landing page to open its report pre-filtered to it; hover a row for the numbers behind its trend arrow. And AI Readability now checks featured images — with Generate with AI one click away, right on the warning.',
+				),
+			),
+		);
+	}
+
 	private function bootstrap_data() {
 		return array(
 			'restUrl'     => esc_url_raw( rest_url( Rest::NAMESPACE ) ),
 			'nonce'       => wp_create_nonce( 'wp_rest' ),
+			// The plugin's own admin page, built from the menu SLUG here so the
+			// app's brand button can hard-navigate to it without hardcoding it.
+			'pageUrl'     => esc_url_raw( admin_url( 'admin.php?page=' . self::SLUG ) ),
 			'settings'    => $this->settings->all(),
 			'defaults'    => $this->settings->defaults(), // Powers the reset-preview.
 			'readiness'   => $readiness = ( new Readiness( $this->settings ) )->report(),
@@ -622,6 +686,15 @@ final class Admin {
 				'robots'   => home_url( '/robots.txt' ),
 			),
 			'version'     => AGENTIMUS_VERSION,
+			// The nav-bar quill's state: live when both prerequisites hold, dimmed with
+			// guidance otherwise (the guidance popover names the missing one).
+			'assistant'   => ( new Assistant( $this->settings ) )->state(),
+			// The once-per-version "What's new" card (plugin Dashboard only — never a
+			// site-wide notice, never a redirect). Shown when this version's notes
+			// haven't been dismissed AND the site isn't a fresh install (a first-run
+			// site gets the wizard; release notes would be noise about a past it
+			// never had). Dismiss stores the version — see Rest::whatsnew_seen().
+			'whatsNew'    => $this->whats_new(),
 			// Surfaced on the About tab so the protocol facts mirror the code,
 			// not hand-copied strings that can drift.
 			'protocol'    => array(

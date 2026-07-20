@@ -149,9 +149,15 @@
   display: flex; align-items: center; gap: 11px; align-self: center;
   appearance: none; background: none; border: 0; margin: 0; padding: 0;
   font: inherit; color: inherit; text-align: left; cursor: pointer;
+  text-decoration: none; /* it's a real <a> now — no underline on the masthead */
   transition: opacity 0.15s;
 }
 .ar__brand:hover { opacity: 0.82; }
+/* As a real <a> the masthead inherits wp-admin's global a:focus blue ring (it
+   fires on right-click too); silence that and keep OUR ring for keyboard focus.
+   A logo-link isn't prose either — no text selection on click. */
+.ar__brand { user-select: none; -webkit-user-select: none; }
+.ar__brand:focus { outline: 0; box-shadow: none; }
 .ar__brand:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 4px; border-radius: 6px; }
 .ar__mark {
   display: inline-flex; align-items: center; justify-content: center;
@@ -189,19 +195,12 @@
   -moz-text-align-last: justify;
 }
 
-/* Brand / nav separator — a small right-pointing arrow whose tip is a gold gem:
-   two angled bars meet at a framed gold node that points toward the menu. The gold
-   echoes the version line + logo crossbar, the ring echoes the logo's framed mark.
-   Sets the masthead apart from the menu; no motion, no layout shift. */
-.ar__sep {
-  flex: 0 0 auto;
-  align-self: center;
-  display: inline-flex;
-  /* The bar uses a uniform 26px gap; pull the arrow in toward the brand so it sits
-     closer to the logo/wordmark, leaving the arrow → menu spacing untouched. */
-  margin-left: -10px;
-}
-.ar__sep svg { display: block; }
+/* The gold-gem arrow — part of the BRAND BUTTON now, so the whole masthead
+   including it is one clickable unit. Two angled bars meet at a framed gold
+   node pointing toward the menu; the gold echoes the version line + logo
+   crossbar, the ring echoes the logo's framed mark. */
+.ar__brandarrow { display: inline-flex; margin-left: 5px; }
+.ar__brandarrow svg { display: block; }
 .ar__sep-chev {
   stroke: var(--ar-line-strong);
   stroke-width: 1.4;
@@ -210,6 +209,10 @@
 }
 .ar__sep-ring { stroke: rgba(173, 123, 24, 0.45); stroke-width: 1; }
 .ar__sep-node { fill: var(--ar-warn); filter: drop-shadow(0 0 2px rgba(173, 123, 24, 0.45)); }
+
+/* Brand / nav break — invisible on wide screens; on narrow screens the media
+   block below turns it into a full-width flex line break. */
+.ar__sep { display: none; }
 
 /* Tabs — inline in the bar, active item underlined at the bar's base. The strip
    takes the space left of the brand and scrolls horizontally when it can't fit,
@@ -234,6 +237,10 @@
 }
 .ar__tab:hover { color: var(--ar-ink-soft); }
 .ar__tab.is-active { color: var(--ar-ink); border-bottom-color: var(--ar-accent); }
+/* Each tab's mark — inherits the label's ink so it dims, wakes and activates
+   with the text as one unit. */
+.ar__tab-ic { display: inline-flex; margin-right: 7px; }
+.ar__tab-ic svg { width: 13px; height: 13px; display: block; }
 
 /* ---- Nav "Activity to review" badge + dropdown ------------------------- */
 .ar__review { flex: 0 0 auto; align-self: center; position: relative; margin-left: auto; }
@@ -256,6 +263,352 @@
   display: inline-flex; align-items: center; justify-content: center;
   background: var(--ar-bad); color: var(--ar-paper);
 }
+/* ---- Writing assistant: quill launcher + guidance popover + drawer ---------- */
+/* The quill shares the bell's chrome (.ar__review-btn). Dimmed = prerequisites
+   missing — visible but quiet, per the "never hidden, say how to turn it on" rule. */
+/* The quill takes the bell's old margin-left:auto job (it now sits first in the
+   right-edge pair); the bell then nestles beside it with a small gap. */
+.ar__assist { flex: 0 0 auto; align-self: center; position: relative; margin-left: auto; }
+.ar__assist + .ar__review { margin-left: -16px; }
+.ar__assist-btn.is-dim { opacity: 0.45; }
+.ar__assist-btn.is-dim:hover { opacity: 0.7; }
+
+.ar__assist-guide {
+  position: absolute; top: calc(100% + 8px); right: 0; z-index: 60;
+  width: 340px; max-width: calc(100cqw - 32px);
+  background: var(--ar-surface); border: 1px solid var(--ar-line-strong); border-radius: var(--ar-radius);
+  box-shadow: 0 14px 36px -12px rgba(27, 25, 19, 0.45);
+  padding: 14px 16px;
+}
+.ar__assist-guide__title { display: block; font-size: 13px; color: var(--ar-ink); }
+.ar__assist-guide__lead { margin: 6px 0 8px; font-size: 12px; color: var(--ar-ink-soft); }
+.ar__assist-guide__list { list-style: none; margin: 0; padding: 0; display: grid; gap: 9px; }
+.ar__assist-guide__list li { display: flex; gap: 8px; font-size: 12px; line-height: 1.5; color: var(--ar-ink-soft); }
+.ar__assist-guide__list li.is-done { opacity: 0.66; }
+.ar__assist-guide__mark {
+  flex: 0 0 auto; width: 17px; height: 17px; margin-top: 1px; border-radius: 50%;
+  display: grid; place-items: center; font-size: 10px; font-weight: 700;
+  color: var(--ar-accent); background: color-mix(in srgb, var(--ar-accent) 9%, var(--ar-surface));
+  border: 1px solid color-mix(in srgb, var(--ar-accent) 30%, var(--ar-surface));
+}
+.ar__assist-guide__foot { margin: 10px 0 0; padding-top: 9px; border-top: 1px solid var(--ar-line); font-size: 11px; color: var(--ar-ink-faint); }
+
+/* The drawer: right panel desktop, full sheet on phones (svh — the real viewport). */
+.ar-drawer { position: fixed; inset: 0; z-index: 100060; }
+.ar-drawer__scrim { position: absolute; inset: 0; background: rgba(27, 25, 19, 0.38); }
+.ar-drawer__panel {
+  position: absolute; top: 0; right: 0; bottom: 0;
+  width: 600px; max-width: 100vw;
+  display: flex; flex-direction: column;
+  background: var(--ar-surface);
+  border-left: 1px solid var(--ar-line-strong);
+  box-shadow: -18px 0 48px -18px rgba(27, 25, 19, 0.5);
+  outline: none;
+}
+@media (max-width: 782px) {
+  .ar-drawer__panel { width: 100%; border-left: 0; height: 100vh; height: 100svh; }
+}
+.ar-drawer-enter-active, .ar-drawer-leave-active { transition: opacity 0.18s ease; }
+.ar-drawer-enter-active .ar-drawer__panel, .ar-drawer-leave-active .ar-drawer__panel { transition: transform 0.22s ease; }
+.ar-drawer-enter-from, .ar-drawer-leave-to { opacity: 0; }
+.ar-drawer-enter-from .ar-drawer__panel, .ar-drawer-leave-to .ar-drawer__panel { transform: translateX(100%); }
+
+.ar-drawer__head {
+  flex: 0 0 auto; display: flex; align-items: flex-start; gap: 11px;
+  padding: 18px 20px 14px; border-bottom: 1px solid var(--ar-line-strong);
+  background: var(--ar-surface);
+}
+.ar-drawer__quill {
+  flex: 0 0 auto; width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center;
+  color: var(--ar-accent); background: color-mix(in srgb, var(--ar-accent) 9%, var(--ar-surface));
+  border: 1px solid color-mix(in srgb, var(--ar-accent) 26%, var(--ar-surface));
+}
+.ar-drawer__titles { min-width: 0; flex: 1; }
+.ar-drawer__title { margin: 0; font-family: var(--ar-serif); font-size: 17px; font-weight: 600; color: var(--ar-ink); line-height: 1.2; }
+.ar-drawer__sub { margin: 3px 0 0; font-size: 12px; color: var(--ar-ink-faint); }
+/* Sits beside the close: same 30px row, so the pair reads as one corner unit. */
+.ar-drawer__back {
+  flex: 0 0 auto; align-self: flex-start; height: 30px;
+  display: inline-flex; align-items: center;
+  margin-right: 10px; white-space: nowrap;
+}
+.ar-drawer__close {
+  flex: 0 0 auto; width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center;
+  background: transparent; border: 1px solid var(--ar-line); color: var(--ar-ink-soft); cursor: pointer;
+}
+.ar-drawer__close:hover { border-color: var(--ar-line-strong); color: var(--ar-ink); }
+.ar-drawer__body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 18px 20px; }
+/* Screens with a pinned foot own their bottom spacing — the foot must sit
+   flush. Flex column so a SHORT outline's foot still anchors to the drawer's
+   bottom edge (margin-top:auto) instead of floating mid-panel; when content
+   overflows, sticky takes over and pins it exactly the same. */
+.ar-drawer__body--footed { padding-bottom: 0; display: flex; flex-direction: column; }
+.ar-drawer__body--footed > * { flex: 0 0 auto; }
+.ar-drawer__body--footed .ar-assist__foot { margin-top: auto; padding-top: 13px; }
+/* Whatever ends the scrolled content gets daylight before the pinned foot —
+   flush against the foot's rule + shadow it read as clipped even fully scrolled. */
+.ar-drawer__body--footed > :nth-last-child(2) { margin-bottom: 14px; }
+/* A quiet, thin scrollbar with a permanently reserved gutter: on systems with
+   classic (space-taking) scrollbars, content appearing/disappearing can't
+   nudge the layout sideways when the bar pops in. overscroll-behavior keeps a
+   wheel that reaches the list's end from chaining into the page behind. */
+.ar-drawer__body {
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ar-line-strong) transparent;
+  overscroll-behavior: contain;
+}
+
+/* Brief */
+.ar-assist__label { display: block; font-size: 12.5px; font-weight: 600; color: var(--ar-ink); margin-bottom: 7px; }
+.ar-assist__prompt {
+  width: 100%; resize: vertical; min-height: 120px;
+  font-size: 13px; line-height: 1.55; color: var(--ar-ink);
+  background: var(--ar-surface); border: 1px solid var(--ar-line-strong); border-radius: 9px;
+  padding: 10px 12px;
+}
+.ar-assist__prompt:focus { outline: none; border-color: var(--ar-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ar-accent) 15%, transparent); }
+.ar-assist__hint { margin: 8px 0 0; font-size: 11.5px; line-height: 1.55; color: var(--ar-ink-faint); }
+.ar-assist__error { margin: 10px 0 0; font-size: 11.5px; font-weight: 500; line-height: 1.55; color: var(--ar-bad); }
+.ar-assist__actions { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+.ar-assist__actions .ar-assist__go { margin-left: auto; display: inline-flex; align-items: center; gap: 7px; }
+.ar-assist__actions--preview { flex-wrap: wrap; }
+.ar-assist__spacer { flex: 1; }
+/* Compound selector on purpose: the base .ar-spinner (26px) is declared LATER
+   in this file and would win the tie — this must outrank it, or every button
+   spinner inflates to 26px and bumps the button height mid-call. border-box,
+   because without it the borders render OUTSIDE the 12px (16px total — taller
+   than the button's text line, which is the height bump all over again). */
+.ar-spinner.ar-assist__spin { box-sizing: border-box; width: 12px; height: 12px; border-width: 2px; flex: 0 0 auto; }
+.ar-assist__status {
+  font-size: 12px; padding: 6px 8px; border-radius: 8px;
+  border: 1px solid var(--ar-line-strong); background: var(--ar-surface); color: var(--ar-ink);
+}
+
+/* The held-draft bar: a paid generation is never silently unreachable. */
+.ar-assist__held {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  margin-top: 12px; padding: 8px 11px; border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--ar-accent) 26%, var(--ar-surface));
+  background: color-mix(in srgb, var(--ar-accent) 5%, var(--ar-surface));
+}
+.ar-assist__heldtext { font-size: 12px; color: var(--ar-ink-soft); }
+
+/* The outline gate: the skeleton the owner shapes before the expensive draft. */
+.ar-assist__otitle { display: block; width: 100%; margin-bottom: 14px; font-family: var(--ar-serif); font-size: 14.5px; font-weight: 600; }
+.ar-assist__osections { display: grid; gap: 9px; margin-bottom: 9px; }
+.ar-assist__osection {
+  position: relative; /* Anchors the corner remove button. */
+  display: grid; gap: 6px; padding: 10px 38px 10px 10px; border-radius: 9px;
+  border: 1px solid var(--ar-line); background: var(--ar-surface-2);
+}
+.ar-assist__osecrow { display: flex; align-items: center; gap: 8px; }
+.ar-assist__onum {
+  flex: 0 0 auto; font-family: var(--ar-mono); font-size: 10px; color: var(--ar-ink-faint);
+  width: 16px; text-align: right;
+}
+.ar-assist__osecrow .ar-assist__refineinput { font-weight: 600; }
+/* The note is a textarea so a full sentence stays fully visible — it grows to
+   its content where the browser supports field-sizing, and falls back to two
+   comfortable rows elsewhere. Never a horizontal one-line peephole. The left
+   inset mirrors the number gutter, so heading and note share the exact same
+   width — the remove button lives in the card's right gutter, not the row. */
+.ar-drawer textarea.ar-assist__onote,
+.ar-assist__onote {
+  display: block; margin-left: 24px; width: calc(100% - 24px);
+  font-size: 12.5px; line-height: 1.5; color: var(--ar-ink-soft);
+  resize: none; field-sizing: content; min-height: 30px;
+}
+.ar-assist__oremove {
+  position: absolute; top: 15px; right: 7px;
+  display: grid; place-items: center; width: 24px; height: 24px;
+  appearance: none; border: 0; border-radius: 7px; cursor: pointer;
+  color: var(--ar-ink-faint); background: transparent;
+}
+.ar-assist__oremove:hover { color: var(--ar-bad); background: color-mix(in srgb, var(--ar-bad) 8%, transparent); }
+.ar-assist__oremove:disabled { opacity: 0.5; cursor: default; }
+
+/* Staged write: the outline screen doubles as the progress screen — a mark per
+ * part, and slim dashed rows for the bookends (introduction, closing, dressing)
+ * that aren't editable sections. */
+.ar-assist__opart {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  margin: 9px 0 0; padding: 8px 11px; border-radius: 9px;
+  border: 1px dashed var(--ar-line);
+}
+.ar-assist__opart--lead { margin: 0 0 9px; }
+.ar-assist__opartlabel { flex: 1; font-size: 12px; color: var(--ar-ink-soft); }
+/* One 16px state dot: hollow while waiting, a turning ring while writing,
+ * a check when landed, a cross when the part must be retried. border-box
+ * everywhere — the same tie the button spinner already fights. */
+.ar-assist__omark {
+  box-sizing: border-box; flex: 0 0 auto;
+  display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%;
+}
+.ar-assist__omark.is-pending { border: 1.5px dashed var(--ar-line-strong); }
+.ar-assist__omark.is-busy {
+  border: 2px solid var(--ar-line-strong); border-top-color: var(--ar-accent);
+  animation: ar-spin 0.7s linear infinite;
+}
+.ar-assist__omark.is-done::after {
+  content: ''; box-sizing: border-box; width: 5px; height: 9px; margin-top: -2px;
+  border-right: 2px solid var(--ar-good); border-bottom: 2px solid var(--ar-good);
+  transform: rotate(45deg);
+}
+.ar-assist__omark.is-error { color: var(--ar-bad); font-size: 14px; font-weight: 700; }
+.ar-assist__omark.is-error::after { content: '×'; line-height: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .ar-assist__omark.is-busy { animation-duration: 1.6s; }
+}
+/* A failed part's sentence, under its row. Inside a section card it aligns
+ * with the note's inset gutter. */
+.ar-assist__oparterror { flex: 1 1 100%; margin: 0; font-size: 11.5px; line-height: 1.45; color: var(--ar-bad); }
+.ar-assist__oparterror--insec { margin-left: 24px; }
+
+/* The outline screen's pinned foot: the section list scrolls, the actions
+ * never leave the viewport. Bleeds over the body's padding so content slides
+ * beneath it edge-to-edge (same idea as the review queue's pinned footer). */
+.ar-assist__foot {
+  position: sticky; bottom: 0; z-index: 4;
+  margin: 16px -20px 0; padding: 11px 20px 15px;
+  background: var(--ar-surface);
+  border-top: 1px solid var(--ar-line-strong);
+  box-shadow: 0 -12px 22px -16px rgba(27, 25, 19, 0.4);
+}
+.ar-assist__footrow { display: flex; align-items: center; gap: 13px; flex-wrap: wrap; }
+.ar-assist__footrow--commit { margin-top: 10px; }
+.ar-assist__footrow .ar-assist__go { display: inline-flex; align-items: center; gap: 7px; }
+.ar-assist__footerror { margin: 0 0 9px; }
+.ar-assist__resetlink { color: var(--ar-ink-faint); }
+.ar-assist__resetlink:hover { color: var(--ar-bad); }
+
+/* Edit-existing: the second door on the brief screen, the post picker, and
+ * the editing banner + status note on the preview. */
+.ar-assist__editentry {
+  margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--ar-line);
+  font-size: 11.5px; color: var(--ar-ink-faint); text-align: right;
+}
+/* Beside the brief's title the second door needs no divider of its own. */
+.ar-assist__labelrow {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: 6px 12px; flex-wrap: wrap; margin-bottom: 7px;
+}
+.ar-assist__labelrow .ar-assist__label { margin-bottom: 0; }
+.ar-assist__editentry--top { margin: 0; padding: 0; border-top: 0; }
+.ar-assist__postlist { display: grid; gap: 8px; margin-top: 12px; }
+.ar-assist__postitem {
+  appearance: none; text-align: left; cursor: pointer;
+  display: grid; gap: 4px; padding: 10px 12px;
+  border: 1px solid var(--ar-line); border-radius: 9px; background: var(--ar-surface);
+}
+.ar-assist__postitem:hover:not(:disabled) { border-color: var(--ar-accent); }
+.ar-assist__postitem.is-blocked { cursor: default; opacity: 0.65; background: var(--ar-surface-2); }
+.ar-assist__posttitle { font-size: 13px; font-weight: 600; color: var(--ar-ink); }
+.ar-assist__postmeta { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--ar-ink-faint); }
+.ar-assist__postreason { font-size: 11px; color: var(--ar-warn, #a15c00); }
+.ar-assist__editingbar { margin: 0 0 12px; }
+.ar-assist__statusnote { font-family: var(--ar-mono); font-size: 10.5px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ar-ink-faint); }
+
+/* Start over: the one way out, tucked under a rule at the drawer's foot. */
+.ar-assist__reset {
+  display: flex; justify-content: flex-end; align-items: center; gap: 12px; flex-wrap: wrap;
+  margin-top: 16px; padding-top: 10px; border-top: 1px dashed var(--ar-line);
+}
+.ar-assist__resettext { font-size: 11.5px; color: var(--ar-ink-faint); }
+.ar-assist__resetdanger { color: var(--ar-bad); }
+
+/* Preview */
+.ar-assist__preview {
+  border: 1px solid var(--ar-line); border-left: 3px solid var(--ar-accent);
+  border-radius: 10px; background: color-mix(in srgb, var(--ar-accent) 2%, var(--ar-surface));
+  padding: 14px 16px;
+}
+.ar-assist__ptitle { margin: 0 0 6px; font-family: var(--ar-serif); font-size: 17px; font-weight: 600; color: var(--ar-ink); line-height: 1.25; }
+.ar-assist__pexcerpt { margin: 0 0 10px; font-size: 12.5px; font-style: italic; color: var(--ar-ink-soft); }
+.ar-assist__pbody {
+  max-height: 320px; overflow-y: auto; padding-right: 6px;
+  font-size: 12.5px; line-height: 1.62; color: var(--ar-ink-soft);
+}
+.ar-assist__pbody h2 { font-size: 14px; color: var(--ar-ink); margin: 14px 0 6px; }
+.ar-assist__pbody h3 { font-size: 13px; color: var(--ar-ink); margin: 12px 0 5px; }
+.ar-assist__pbody p { margin: 0 0 9px; }
+.ar-assist__pbody ul, .ar-assist__pbody ol { margin: 0 0 9px 18px; padding: 0; }
+.ar-assist__pbody li { margin-bottom: 4px; }
+.ar-assist__meta { display: grid; gap: 7px; margin-top: 12px; }
+.ar-assist__metarow { display: flex; gap: 10px; align-items: baseline; font-size: 12px; }
+.ar-assist__metakey { flex: 0 0 92px; font-family: var(--ar-mono); font-size: 10px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ar-ink-faint); }
+.ar-assist__metaval { color: var(--ar-ink-soft); }
+.ar-assist__chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.ar-assist__chip {
+  font-size: 11px; padding: 1px 8px; border-radius: 999px;
+  color: var(--ar-ink-soft); background: var(--ar-surface-2); border: 1px solid var(--ar-line);
+}
+
+/* Images have no drawer UI — just the one-line note about what the editor
+   will hold. (The image workshop lives in the block editor now.) */
+.ar-assist__imagesnote { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--ar-line); }
+.ar-assist__librow { display: flex; gap: 8px; align-items: center; }
+
+/* Refine: revise-in-place bar under the preview. */
+.ar-assist__refine { display: flex; gap: 8px; margin-top: 12px; }
+/* Inside the pinned foot the bar owns the top slot; the rows follow below. */
+.ar-assist__foot .ar-assist__refine { margin: 0 0 11px; }
+.ar-assist__foot .ar-assist__undoline { margin: -4px 0 10px; }
+/* The foot's two right-edge buttons (Revise above, Update/Create below) share
+   one width, so the stack reads as a single aligned column — and both wear a
+   trimmer cut here than the full-size ar-btn: the foot is a toolbar, not a
+   hero, and the input deserves the room. */
+.ar-assist__foot .ar-assist__refinebtn,
+.ar-assist__foot .ar-assist__go {
+  min-width: 132px; height: 40px; padding: 0 16px; font-size: 11px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+}
+/* The input matches the buttons' height exactly — one 40px line, no seams. */
+.ar-assist__foot .ar-assist__refine .ar-assist__refineinput { height: 40px; }
+/* Qualified selectors on purpose: wp-admin's forms.css styles bare
+   `input[type=text]` (background, border, blue focus ring) at higher
+   specificity than a lone class — without these, an <input> field and a
+   <textarea> field wearing the SAME class render visibly different. */
+.ar-drawer input.ar-assist__refineinput,
+.ar-drawer textarea.ar-assist__refineinput,
+.ar-assist__refineinput {
+  box-sizing: border-box; margin: 0; /* wp-admin gives inputs `margin: 0 1px` —
+  the phantom pixel that made an input and a textarea measure differently */
+  flex: 1; min-width: 0; font-size: 12.5px; line-height: 1.5; color: var(--ar-ink);
+  background: var(--ar-surface); border: 1px solid var(--ar-line-strong); border-radius: 9px;
+  padding: 8px 11px; box-shadow: none;
+}
+/* Re-asserted AFTER the unified rule (same specificity — order decides):
+   the note keeps its number-gutter indent, and the title must NOT flex-grow —
+   it's a direct child of the footed body's flex column, and the unified rule's
+   `flex: 1` would otherwise stretch it to fill the drawer. */
+.ar-drawer textarea.ar-assist__onote { margin-left: 24px; }
+.ar-drawer input.ar-assist__otitle { flex: 0 0 auto; }
+/* Focus is a tinted border + a soft halo — visible without the chunky
+   double-ring the 2px offset outline drew around rounded fields. */
+.ar-drawer input.ar-assist__refineinput:focus,
+.ar-drawer textarea.ar-assist__refineinput:focus,
+.ar-assist__refineinput:focus { outline: none; border-color: var(--ar-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ar-accent) 15%, transparent); }
+.ar-assist__refinebtn { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; padding: 7px 14px; }
+.ar-assist__undoline { margin: 8px 0 0; font-size: 11.5px; color: var(--ar-ink-faint); }
+
+/* Done */
+.ar-assist__done { text-align: center; padding: 26px 10px 6px; }
+.ar-assist__doneicon {
+  display: inline-grid; place-items: center; width: 44px; height: 44px; border-radius: 50%;
+  color: var(--ar-good); background: color-mix(in srgb, var(--ar-good) 10%, var(--ar-surface));
+  border: 1px solid color-mix(in srgb, var(--ar-good) 30%, var(--ar-surface));
+  margin-bottom: 12px;
+}
+.ar-assist__donetitle { margin: 0 0 6px; font-family: var(--ar-serif); font-size: 17px; color: var(--ar-ink); }
+.ar-assist__donetext { margin: 0 0 16px; font-size: 13px; color: var(--ar-ink-soft); }
+.ar-assist__doneactions { display: flex; justify-content: center; gap: 10px; }
+.ar-assist__nudge {
+  margin: 18px auto 0; max-width: 380px; text-align: left;
+  font-size: 11.5px; line-height: 1.6; color: var(--ar-ink-faint);
+  padding: 10px 12px; border: 1px dashed var(--ar-line-strong); border-radius: 9px;
+}
+
 .ar__review-pop {
   position: absolute; top: calc(100% + 8px); right: 0; z-index: 60;
   width: 400px; max-width: calc(100cqw - 32px);
@@ -572,7 +925,11 @@
   font-family: var(--ar-mono); font-size: 12.5px; color: var(--ar-ink); text-decoration: none;
 }
 .ar-rail-links a::before { content: "↳"; color: var(--ar-accent); }
+/* Every link here opens in a new tab — the ↗ answers the ↳ and says so up
+   front. \FE0E pins the text glyph so no platform swaps in an emoji. */
+.ar-rail-links a::after { content: "\2197\FE0E"; font-size: 10.5px; color: var(--ar-ink-faint); transition: color 0.15s; }
 .ar-rail-links a:hover { color: var(--ar-accent); }
+.ar-rail-links a:hover::after { color: var(--ar-accent); }
 
 /* Validation chip — compact at-a-glance status. The all-clear state lives here
    so it stops eating a half-empty card in the Discovery column; real issues get
@@ -646,13 +1003,18 @@
     padding: 11px 16px;
     min-height: 0;
   }
-  /* Repurpose the brand→nav arrow as an invisible full-width line break: it bumps
-     the tabs + bell onto the row below while leaving the brand its own top row —
-     without turning the brand button itself into a full-width tap target. */
+  /* The brand→nav break becomes a full-width line break: it bumps the tabs +
+     bell onto the row below while leaving the brand its own top row — without
+     turning the brand button itself into a full-width tap target. */
   .ar__sep { display: block; flex-basis: 100%; height: 0; margin: 0; }
-  .ar__sep svg { display: none; }
-  /* Condense the masthead: drop the version line, shrink the mark + wordmark. */
+  /* The quill→bell pull-in assumes the desktop bar's 26px gap (26−16 = 10px
+     between the pills); this row's gap is 16px, where −16 left them TOUCHING.
+     Ease it so the pair keeps the same 10px daylight here. */
+  .ar__assist + .ar__review { margin-left: -6px; }
+  /* Condense the masthead: drop the version line and the arrow, shrink the
+     mark + wordmark. */
   .ar__ver { display: none; }
+  .ar__brandarrow { display: none; }
   .ar__mark { width: 26px; height: 26px; }
   .ar__logo { width: 16px; }
   .ar__name { font-size: 15px; }
@@ -697,6 +1059,8 @@
   .ar__bar { padding: 11px 12px; }
   .ar__tabs { gap: 8px; }
   .ar__tab { letter-spacing: 0.04em; }
+  /* The icons would cost ~80px the all-five-tabs-on-one-row fit can't spare. */
+  .ar__tab-ic { display: none; }
 }
 
 /* Mainstream small phones (~360–412): the readable size above would push ABOUT
@@ -717,6 +1081,59 @@
   padding: 24px 26px;
 }
 .ar-card--muted { background: var(--ar-surface-2); }
+
+/* The Advanced tab's closing zone (developer & maintenance): its cards wear the
+   normal surface — this labeled hairline on the canvas marks the boundary. */
+.ar-zonebreak { display: flex; align-items: center; gap: 12px; margin: 0; }
+.ar-zonebreak span { font-family: var(--ar-mono); font-size: 9.5px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ar-ink-soft); white-space: nowrap; }
+.ar-zonebreak::after { content: ""; flex: 1; border-top: 1px solid var(--ar-line); }
+
+/* Once-per-release "What's new" card (plugin Dashboard only). A calm accent-tinted
+   card, not an alert: the left accent bar + spark mark say "new", the grid keeps the
+   highlights scannable, and the single Got-it dismiss makes it leave for good. */
+.ar-whatsnew {
+  margin-bottom: 18px; border-left: 3px solid var(--ar-accent);
+  background: color-mix(in srgb, var(--ar-accent) 3%, var(--ar-surface));
+}
+.ar-whatsnew__head { display: flex; align-items: center; gap: 10px; }
+.ar-whatsnew__spark {
+  width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; flex: 0 0 auto;
+  color: var(--ar-accent); background: color-mix(in srgb, var(--ar-accent) 9%, var(--ar-surface));
+  border: 1px solid color-mix(in srgb, var(--ar-accent) 26%, var(--ar-surface));
+}
+.ar-whatsnew__title { margin: 0; font-family: var(--ar-serif); font-size: 18px; font-weight: 600; color: var(--ar-ink); }
+.ar-whatsnew__tag {
+  font-family: var(--ar-mono); font-size: 9px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
+  padding: 2px 7px; border-radius: 999px; color: var(--ar-accent);
+  background: color-mix(in srgb, var(--ar-accent) 8%, var(--ar-surface));
+  border: 1px solid color-mix(in srgb, var(--ar-accent) 28%, var(--ar-surface));
+}
+.ar-whatsnew__grid {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 14px 26px; margin-top: 16px;
+}
+.ar-whatsnew__itemtitle { display: block; font-size: 13.5px; color: var(--ar-ink); margin-bottom: 3px; }
+.ar-whatsnew__itemtext { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--ar-ink-soft); }
+.ar-whatsnew__foot { display: flex; align-items: center; justify-content: flex-end; gap: 16px; margin-top: 16px; }
+.ar-whatsnew__gotit { font-size: 12.5px; padding: 7px 18px; }
+@media (max-width: 720px) {
+  .ar-whatsnew__grid { grid-template-columns: 1fr; }
+}
+
+/* The in-admin changelog dialog body: one section per release, quiet version
+   headings, readable note bullets. Rendered notes carry only server-made
+   <strong>/<code>/<a> — escaped before formatting. */
+.ar-chlog__entry { padding: 14px 0 4px; border-top: 1px solid var(--ar-line); }
+.ar-chlog__entry:first-child { border-top: 0; padding-top: 4px; }
+.ar-chlog__ver { margin: 0 0 8px; font-family: var(--ar-mono); font-size: 13px; font-weight: 700; color: var(--ar-ink); }
+.ar-chlog__list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.ar-chlog__note { font-size: 12.5px; line-height: 1.6; color: var(--ar-ink-soft); padding-left: 14px; position: relative; }
+.ar-chlog__note::before { content: ''; position: absolute; left: 0; top: 0.62em; width: 5px; height: 5px; border-radius: 50%; background: var(--ar-accent); }
+.ar-chlog__note strong { color: var(--ar-ink); }
+.ar-chlog__note code {
+  font-family: var(--ar-mono); font-size: 11.5px; padding: 0 4px; border-radius: 3px;
+  background: var(--ar-surface-2); border: 1px solid var(--ar-line);
+}
+
 .ar-card__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 /* When the title + a row of buttons can't share a line, let the button group drop to
    its own row (labels stay on one line) rather than squeezing + wrapping mid-button. */
@@ -729,7 +1146,24 @@
   letter-spacing: -0.01em;
   color: var(--ar-ink);
 }
-.ar-card__lead { margin: 0 0 18px; color: var(--ar-ink-soft); font-size: 13px; max-width: 95ch; }
+/* The standfirst: a section's lead runs full width in the serif voice — visibly the
+   section's own introduction (same family as its header), never mistakable for one
+   more settings hint in the sans body. The masthead rule beneath it (a step stronger
+   than the row hairlines) closes the header zone before the settings begin. */
+.ar-card__lead {
+  margin: 0 0 20px; padding-bottom: 14px; max-width: none;
+  border-bottom: 1px solid var(--ar-line-strong);
+  font-family: var(--ar-serif); font-size: 15px; line-height: 1.6;
+  color: var(--ar-ink-soft);
+}
+/* Ruled head: when buttons share the header, the masthead rule moves from the
+   lead to the head's OWN bottom edge — full card width, always below the
+   buttons — and the lead keeps its tight old gap under the title. */
+.ar-card__head--ruled { border-bottom: 1px solid var(--ar-line-strong); padding-bottom: 14px; margin-bottom: 20px; }
+.ar-card__head--ruled .ar-card__lead { border-bottom: 0; padding-bottom: 0; margin: 0; }
+/* (A full-width tinted band behind the header zone was tried and reverted: the tab strip
+   already uses the secondary surface, so the panel opened as three stacked tinted strips,
+   and the band's edge swallowed the masthead rule's contrast. Flat surface + rule wins.) */
 /* Quiet aside that clarifies a control's scope (e.g. "advertises, not enforces"). */
 .ar-card__note {
   margin: 14px 0 0; padding: 9px 12px; max-width: 88ch;
@@ -775,9 +1209,9 @@
    with a top accent rule; its bottom edge drops over the tab-row border so the
    body merges seamlessly into it. */
 .ar-tabpanel {
-  background: var(--ar-surface);
-  border: 1px solid var(--ar-line);
-  border-radius: var(--ar-radius);
+  /* Transparent shell: the masthead (tabs + headline) and each section card carry
+     their own sheets, and wp-admin's real background shows in the gaps between them. */
+  background: transparent;
   /* As a grid item of .ar__main, the default min-width:auto would refuse to
      shrink below the tab strip's intrinsic width — so once the tabs no longer
      fit (5+ tabs on a phone) the whole panel overflowed the viewport instead of
@@ -785,45 +1219,55 @@
      own overflow-x:auto then scrolls, and the form body wraps to width. */
   min-width: 0;
 }
+/* Deliberately NOT a scroll container: overflow-x:auto here made the strip scrollable
+   on BOTH axes (a trackpad swipe panned the tabs sideways, and the active tab's 1px
+   overhang even let them shift vertically). The tabs share the row equally and
+   compress to fit instead — the strip itself can never move. */
 .ar-tabpanel__tabs {
   display: flex; gap: 0;
-  background: var(--ar-surface-2);
-  border-bottom: 1px solid var(--ar-line);
+  background: var(--ar-surface); /* one tone with the active tab — selection reads from the accent bar and ink alone */
+  border: 1px solid var(--ar-line);
+  border-bottom: 1px solid var(--ar-line-strong); /* the strip's base rule must actually read */
   border-radius: var(--ar-radius) var(--ar-radius) 0 0;
-  overflow-x: auto; scrollbar-width: none; -ms-overflow-style: none;
 }
-.ar-tabpanel__tabs::-webkit-scrollbar { display: none; }
 .ar-subnav__item {
   appearance: none; cursor: pointer; background: transparent; border: 0;
-  flex: 1 1 0; min-width: max-content; white-space: nowrap; text-align: center;
-  padding: 14px 20px;
+  flex: 1 1 0; min-width: 0; white-space: nowrap; text-align: center;
+  overflow: hidden; text-overflow: ellipsis; /* the label yields; the row never does */
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 14px 10px;
   font-family: var(--ar-mono); font-size: 11px; font-weight: 600;
   letter-spacing: 0.12em; text-transform: uppercase; color: var(--ar-ink-faint);
   transition: color 0.15s ease, background 0.15s ease;
 }
+/* Each tab's mark, bare before its label — inherits the label's ink, wakes to teal
+   with the active tab. */
+.ar-subnav__icon { display: inline-flex; flex: 0 0 auto; }
+.ar-subnav__icon svg { width: 15px; height: 15px; display: block; }
+.ar-subnav__item.is-active .ar-subnav__icon { color: var(--ar-accent); }
 .ar-subnav__item + .ar-subnav__item { box-shadow: inset 1px 0 0 var(--ar-line); }
 .ar-subnav__item:hover { color: var(--ar-ink-soft); }
 .ar-subnav__item.is-active {
   color: var(--ar-ink); background: var(--ar-surface);
-  margin-bottom: -1px;                                   /* cover the tab-row rule… */
-  border-bottom: 1px solid var(--ar-surface);            /* …so the body merges in */
   box-shadow: inset 0 2px 0 0 var(--ar-accent);          /* top accent indicator */
+  /* No merge trick: the strip's bottom rule runs unbroken under the active tab too —
+     Heera's call (2026-07-19); the white fill + top accent already mark selection. */
 }
 .ar-subnav__item:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: -2px; }
-/* On a phone, clamp the tabs so all five fit one row instead of scrolling off
-   the edge: smaller type, tighter tracking, slimmer padding. Their total
-   max-content then fits a typical (≥360px) viewport; the strip keeps
-   overflow-x:auto as a graceful fallback for anything narrower. */
+/* On a phone, clamp the tabs further so all five labels stay whole on one row:
+   smaller type, tighter tracking, slimmer padding. Anything narrower still and
+   the longest labels ellipsize (see overflow above) — the row never scrolls. */
 @media (max-width: 600px) {
   .ar-tabpanel__tabs .ar-subnav__item {
     padding: 12px 6px;
     font-size: 10px;
     letter-spacing: 0.02em;
   }
+  .ar-tabpanel__tabs .ar-subnav__icon { display: none; } /* five labels must fit one row */
 }
 
-/* Slim section description, a band under the tabs. */
-.ar-tabpanel__body { min-width: 0; }
+/* Transparent: wp-admin's real background shows between the masthead and the cards. */
+.ar-tabpanel__body { min-width: 0; padding: 16px 0 0; }
 /* Per-control save lock: only the switch/card the user just changed carries
    [data-busy] while ITS save is in flight — it dims and ignores further clicks,
    exactly like a button mid-action, while every other control stays live. We
@@ -844,25 +1288,49 @@
   pointer-events: none;
   transition: opacity 0.12s ease;
 }
+/* Master-off lock: a child block whose master switch is off stays on screen — the page
+   keeps its shape and the parent→child relationship stays visible — but it's `inert`
+   (no mouse, no keyboard focus) and clearly asleep. Deeper dim than the busy-lock so
+   "saving" and "disabled" never read as the same state. */
+#agentimus-app [inert] { opacity: 0.45; }
+/* A sleeping child switch also RENDERS off — teal in a disabled block reads as "this is
+   still happening", and it isn't while the master is off. Presentation only: the saved
+   value is untouched and shows again the moment the master turns back on. */
+[inert] .ar-toggle input:checked + .ar-toggle__track,
+.ar-toggle[inert] input:checked + .ar-toggle__track { background: #d8d2c2; }
+[inert] .ar-toggle input:checked + .ar-toggle__track::after,
+.ar-toggle[inert] input:checked + .ar-toggle__track::after { transform: none; }
+#agentimus-app .ar-webmcp-tools,
+#agentimus-app .ar-enforce-body,
+#agentimus-app .ar-card { transition: opacity 0.18s ease; }
+/* The group's own headline — "Who owns this site" describes everything under the active
+   tab, so it speaks in the serif voice with real ink: above the card titles in rank,
+   never mistakable for one more hint. */
 .ar-tabpanel__caption {
-  margin: 0; padding: 11px 26px; font-size: 12.5px; color: var(--ar-ink-soft);
-  border-bottom: 1px solid var(--ar-line);
+  margin: 0; padding: 13px 26px;
+  /* Fluid: 18px on a desktop app column, easing to 15px on a phone (cqi = 1% of the
+     app container's width, so the wp-admin sidebar is accounted for, unlike vw). */
+  font-size: clamp(15px, 8px + 1.6cqi, 18px);
+  font-family: var(--ar-serif); color: var(--ar-ink);
+  /* Bottom half of the masthead sheet (the strip above completes the frame). */
+  background: var(--ar-surface);
+  border: 1px solid var(--ar-line); border-top: 0;
+  border-radius: 0 0 var(--ar-radius) var(--ar-radius);
 }
 
 /* Inside the panel the cards drop their own frame and become segments of the one
    surface, divided by a hairline — so the whole thing reads as a single panel.
    Each group restarts the spec-sheet numbering (hidden groups are display:none,
    so they neither lay out nor count). */
-.ar-group { display: grid; gap: 0; counter-reset: arcard; }
-.ar-tabpanel .ar-card {
-  border: 0; border-radius: 0; background: transparent;
-  border-top: 1px solid var(--ar-line);
-}
-.ar-tabpanel .ar-group > .ar-card:first-child { border-top: 0; }
+.ar-group { display: grid; gap: 18px; counter-reset: arcard; }
+/* Each section: its own complete card on wp-admin's gray — the base .ar-card look
+   (surface, hairline frame, rounded corners) with real background showing in the
+   gaps. (Hairlines, double rules, letterpress and slab variants were each tried on
+   the way here; free-standing cards on the admin background won.) */
 .ar-tabpanel .ar-card--muted { background: var(--ar-surface-2); }
 
 /* WebMCP per-tool list, revealed under the Browser-tools master toggle. */
-.ar-webmcp-tools { margin-top: 4px; padding-top: 2px; border-top: 1px solid var(--ar-line); }
+.ar-webmcp-tools { margin-top: 4px; margin-left: 22px; padding-top: 2px; border-top: 1px solid var(--ar-line); }
 .ar-webmcp-tools__head { margin: 13px 0 0; font-size: 12px; color: var(--ar-ink-faint); }
 
 /* MCP-server connection details, revealed under the MCP master toggle. */
@@ -1043,6 +1511,14 @@
   align-self: flex-start; /* don't stretch the hit area across the row's full width. */
 }
 .ar-toggle__text small { color: var(--ar-ink-soft); font-size: 12px; }
+/* A child switch that only exists because the switch above it is on. The indent comes
+   from the wrapper (.ar-webmcp-tools / .ar-enforce-body), so depth compounds for a
+   grandchild; this modifier shrinks the switch itself so the subordination reads at
+   a glance. */
+.ar-toggle--nested .ar-toggle__track { width: 34px; height: 19px; }
+.ar-toggle--nested .ar-toggle__track::after { width: 15px; height: 15px; }
+.ar-toggle--nested input:checked + .ar-toggle__track::after { transform: translateX(15px); }
+.ar-toggle--nested .ar-toggle__text strong { font-size: 13px; }
 
 /* "Check an IP" tool (AI Access) — a quiet inset utility below the verification toggles. */
 .ar-ipcheck { margin: 4px 0 2px; padding: 14px 15px; border-radius: 9px; background: var(--ar-surface-2); border: 1px solid var(--ar-line); }
@@ -1113,7 +1589,7 @@
 .ar-signal-state.is-block { color: var(--ar-bad); border-color: #e6c1b9; background: #f8ebe8; }
 
 /* Crawler hard-block editor body (shown when training is Allowed, or on Customize). */
-.ar-enforce-body { margin-top: 10px; }
+.ar-enforce-body { margin-top: 10px; margin-left: 22px; }
 
 /* Small inline tag in a field label, e.g. "Content-Signal" / "optional". */
 .ar-field__tag {
@@ -1144,6 +1620,12 @@
   font-family: var(--ar-mono); font-size: 11px; letter-spacing: 0.08em;
   text-transform: uppercase; color: var(--ar-ink-soft);
 }
+/* Post-count row: the live size estimate sits beside the input as one aligned line —
+   not a stray paragraph beneath — and wraps under the input on narrow screens. */
+/* Compound selector on purpose: this row leads its wrapper, and the `.ar-field:first-child`
+   margin reset above (0,1,1) would zero a single-class top margin — two classes out-rank it. */
+.ar-field--inline.ar-field--estimate { flex-wrap: wrap; margin: 14px 0 16px; }
+.ar-field--estimate .ar-field__hint { margin: 0; flex: 1 1 240px; min-width: 0; }
 
 .ar-input {
   width: 100%; padding: 9px 11px; font-size: 14px; font-family: var(--ar-sans);
@@ -1155,7 +1637,16 @@
   outline: none; border-color: var(--ar-accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ar-accent) 13%, transparent);
 }
-.ar-input--sm { width: 96px; font-family: var(--ar-mono); }
+/* Compact numeric inputs (counts and caps): a two-digit number doesn't need a full-height
+   box. Scoped under the app id because wp-admin forms.css targets input[type=number] at
+   (0,1,1) — a bare class loses that fight and the box stays at admin height. */
+#agentimus-app .ar-input--sm {
+  width: 96px; min-height: 0; padding: 3px 10px;
+  font-size: 13px; line-height: 1.6; font-family: var(--ar-mono);
+}
+/* A field row that is a PEER of the toggle above it (not its sub-setting): the same
+   hairline the toggle rows use marks it as its own entry. */
+.ar-field--divided { border-top: 1px solid var(--ar-line); margin-top: 16px; padding-top: 16px; }
 textarea.ar-input { resize: vertical; line-height: 1.55; }
 /* Custom chevron so the select matches the text inputs' height exactly. */
 select.ar-input {
@@ -1270,6 +1761,9 @@ select.ar-input {
   font: inherit; color: var(--ar-accent); text-decoration: underline;
 }
 .ar-linkbtn:hover { color: var(--ar-ink); }
+/* Disabled must LOOK disabled — a full-color underlined link that silently
+   ignores clicks reads as broken, not busy. */
+.ar-linkbtn:disabled, .ar-linkbtn:disabled:hover { color: var(--ar-ink-faint); text-decoration: none; cursor: default; opacity: 0.7; }
 
 /* Content types — compact, scalable selectable cards */
 /* Same grid as the cards below, so the search lines up to the columns. */
@@ -1384,6 +1878,9 @@ select.ar-input {
 .ar-links li::before { content: "↳"; position: absolute; left: 0; color: var(--ar-accent); }
 .ar-links a { font-family: var(--ar-mono); font-size: 12.5px; color: var(--ar-ink); text-decoration: none; border-bottom: 1px solid var(--ar-line-strong); }
 .ar-links a:hover { color: var(--ar-accent); border-bottom-color: var(--ar-accent); }
+/* Same new-tab cue as the rail's endpoint links — one list, one language. */
+.ar-links a::after { content: "\2197\FE0E"; margin-left: 5px; font-size: 10px; color: var(--ar-ink-faint); }
+.ar-links a:hover::after { color: var(--ar-accent); }
 
 /* ---- Actions ------------------------------------------------------------ */
 .ar-actions { display: flex; justify-content: flex-end; }
@@ -1396,7 +1893,25 @@ select.ar-input {
 }
 .ar-btn:hover:not(:disabled) { background: #000; box-shadow: 0 6px 18px -8px rgba(27, 25, 19, 0.7); }
 .ar-btn:active:not(:disabled) { transform: translateY(1px); }
+/* A label that swaps to a longer busy form ("Refresh" → "Refreshing…") reserves
+   the longer form's width up front via an invisible twin (data-reserve), so the
+   swap can never shift the layout around it. The twin inherits the button's own
+   type, so the reserved width is always exactly right. */
+.ar-btn--reserve { display: inline-grid; justify-items: center; align-items: center; }
+.ar-btn--reserve > span { grid-area: 1 / 1; }
+.ar-btn--reserve::after { content: attr(data-reserve); grid-area: 1 / 1; visibility: hidden; }
 .ar-btn:disabled { opacity: 0.5; cursor: default; }
+/* .ar-btn worn by an ANCHOR (the drawer's "Open in editor"): wp-admin styles bare
+   links globally, and its a:hover / a:visited / a:focus pseudo-classes outrank a
+   lone class — the label went admin-blue on hover and visited-dark (invisible on
+   the ink background) after the click. Pin every state, kill the underline. */
+a.ar-btn, a.ar-btn:link, a.ar-btn:visited, a.ar-btn:hover, a.ar-btn:focus, a.ar-btn:active {
+  color: var(--ar-paper); text-decoration: none; display: inline-flex; align-items: center;
+}
+a.ar-btn--ghost, a.ar-btn--ghost:link, a.ar-btn--ghost:visited, a.ar-btn--ghost:hover, a.ar-btn--ghost:focus, a.ar-btn--ghost:active {
+  color: var(--ar-ink);
+}
+a.ar-btn:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; box-shadow: none; }
 .ar-btn--danger { background: transparent; color: var(--ar-bad); border-color: var(--ar-bad); }
 .ar-btn--danger:hover:not(:disabled) { background: var(--ar-bad); color: var(--ar-paper); box-shadow: 0 6px 18px -8px rgba(185, 60, 43, 0.6); }
 
@@ -1593,8 +2108,10 @@ html { scrollbar-gutter: stable; }
 
 /* ---- Readiness ---------------------------------------------------------- */
 /* Each rung is a titled group of checks, with its own pass tally. */
-.ar-checkgroup { margin-top: 26px; }
-.ar-checkgroup:first-of-type { margin-top: 16px; }
+/* The report is a stack of cards (header card + one card per rung group); the grid
+   gap replaces the old in-card margins between groups. */
+.ar-readiness-stack { display: grid; gap: 18px; }
+.ar-checkgroup { margin-top: 0; }
 .ar-checkgroup__head {
   position: relative;
   display: flex; align-items: center; gap: 11px;
@@ -2016,13 +2533,25 @@ button.ar-wd-stat:focus-visible { outline: 2px solid var(--ar-accent); outline-o
 /* Clickable at-a-glance summary row. Fixed 4-up (not auto-fit) so the four
    tiles always span the full width as one row; auto-fit would orphan the 4th
    tile on its own line at in-between widths. Collapses to a tidy 2×2 below. */
-.ar-dash-sum { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.ar-dash-sum { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
 .ar-dash-tile {
   appearance: none; cursor: pointer; text-align: left;
-  display: flex; flex-direction: column; gap: 4px;
-  padding: 15px 18px; border: 1px solid var(--ar-line); border-radius: var(--ar-radius);
+  display: flex; align-items: center; gap: 12px;
+  padding: 14px 16px; border: 1px solid var(--ar-line); border-radius: var(--ar-radius);
   background: var(--ar-surface); transition: border-color 0.15s, box-shadow 0.15s, transform 0.12s;
 }
+/* The tile's mark: an accent-tinted chip, quiet enough not to shout four times
+   in a row; the number stays the loudest thing on the tile. */
+.ar-dash-tile__ic {
+  flex: 0 0 auto; width: 38px; height: 38px; border-radius: 10px;
+  display: grid; place-items: center; color: var(--ar-accent);
+  background: color-mix(in srgb, var(--ar-accent) 8%, var(--ar-surface));
+  border: 1px solid color-mix(in srgb, var(--ar-accent) 22%, var(--ar-line));
+}
+.ar-dash-tile__ic svg { width: 19px; height: 19px; }
+.ar-dash-tile__body { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+/* "6 PROVIDERS" — the number leads and the label rides its baseline. */
+.ar-dash-tile__row { display: inline-flex; align-items: baseline; gap: 7px; }
 .ar-dash-tile:hover { border-color: var(--ar-line-strong); box-shadow: 0 5px 16px -9px rgba(27, 25, 19, 0.4); }
 .ar-dash-tile:active { transform: translateY(1px); }
 .ar-dash-tile:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; }
@@ -2075,6 +2604,22 @@ button.ar-wd-stat:focus-visible { outline: 2px solid var(--ar-accent); outline-o
 /* The selected day's bar is highlighted (darker, richer) so it stands out —
    the other bars keep their normal colour rather than washing out. */
 .ar-act-bar.is-active .ar-act-bar__fill { filter: brightness(0.7); }
+
+/* Phones: 30 columns squeeze below a usable tap size, so the charts keep their
+   bars touch-wide and scroll sideways instead. The scroller is rtl so it OPENS
+   at the newest days (and a data refresh never yanks the scroll position); the
+   inner chart restores ltr so time still runs left → right. Tablets and up fit
+   the full month as before and never scroll. */
+@media (max-width: 600px) {
+  .ar-act-sparkscroll { overflow-x: auto; direction: rtl; scrollbar-width: thin; padding-bottom: 4px; }
+  .ar-act-sparkscroll > * { direction: ltr; min-width: 100%; width: max-content; }
+  .ar-act-spark, .ar-refspark { gap: 4px; }
+  .ar-act-bar, .ar-refspark__bar { min-width: 16px; }
+  /* The AI chart's buttons ARE the bars, so a quiet day is a 2px-tall target —
+     an invisible full-column extension makes every day tappable to the top. */
+  .ar-refspark__bar { position: relative; }
+  .ar-refspark__bar:not(.is-zero)::after { content: ""; position: absolute; left: -2px; right: -2px; bottom: 0; height: 52px; }
+}
 
 /* Styled hover tooltip, floating above the bars with a downward caret. JS sets
    `left` (clamped centre) on the body and `left` on the caret (so it keeps
@@ -2413,6 +2958,20 @@ button.ar-verreg__chip { appearance: none; font-family: inherit; line-height: in
    real movers get a colored arrow + %; everything else is a quiet "–". The plain
    .ar-act-rank (referral lists) keeps its 3-column layout. */
 .ar-act-rank--trend li { grid-template-columns: minmax(0, 1fr) 62px 90px auto; }
+/* A rank row that drills somewhere: the button IS the row (it takes over the
+   li's grid), styled invisibly — the hover tint on the label is the only cue,
+   matching how the day-bars and summary tiles advertise themselves. */
+.ar-act-rank li:has(.ar-act-rank__btn) { display: block; }
+.ar-act-rank__btn {
+  appearance: none; background: none; border: 0; margin: 0; padding: 0;
+  font: inherit; color: inherit; text-align: left; cursor: pointer; width: 100%;
+  display: grid; grid-template-columns: minmax(0, 1fr) 90px auto; align-items: center; gap: 12px;
+  border-radius: 6px;
+}
+.ar-act-rank--trend .ar-act-rank__btn { grid-template-columns: minmax(0, 1fr) 62px 90px auto; }
+.ar-act-rank__btn:hover .ar-act-rank__label,
+.ar-act-rank__btn:hover .ar-act-rank__label code { color: var(--ar-accent); }
+.ar-act-rank__btn:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 3px; }
 .ar-act-delta { font-family: var(--ar-mono); font-size: 11px; white-space: nowrap; text-align: right; }
 .ar-act-delta.is-up { color: var(--ar-good); }
 .ar-act-delta.is-down { color: var(--ar-bad); }
@@ -2477,7 +3036,7 @@ button.ar-act-more:hover { color: var(--ar-ink); }
 /* AI traffic screen: the cards stack, and the report card's title carries a refresh. */
 .ar-aitraffic { display: grid; gap: 20px; }
 /* The filters sit inside the card, not above it, so they read as narrowing THIS report. */
-.ar-aitraffic .ar-log__filters { margin: 18px 0 4px; }
+.ar-aitraffic .ar-log__filters { margin: 18px 0 22px; }
 /* This row has four controls, not the request log's seven, so it wraps to two lines rather
    than three or four — and a wrapped line holding only "To" would let that date field grow
    to the full card width. The shared wrap rule zeroes the date basis along with everything
@@ -2662,17 +3221,19 @@ button.ar-act-more:hover { color: var(--ar-ink); }
    inside its box on narrow screens — the table's min-width forces a real scroll rather than
    crushing columns to an ellipsis. The header sticks while the body scrolls vertically. */
 .ar-act-table { width: 100%; min-width: 620px; border-collapse: collapse; }
-.ar-act-table th, .ar-act-table td { padding: 7px 14px 7px 0; text-align: left; vertical-align: middle; white-space: nowrap; }
-.ar-act-table th:first-child, .ar-act-table td:first-child { padding-left: 2px; }
+.ar-act-table th, .ar-act-table td { padding: 9px 14px 9px 0; text-align: left; vertical-align: middle; white-space: nowrap; }
+/* Real first/last-column insets: row washes (spoofed rows) made the old 2px edges
+   visible — text sat pressed against the tint's edge. */
+.ar-act-table th:first-child, .ar-act-table td:first-child { padding-left: 10px; }
 .ar-act-table thead th {
   position: sticky; top: 0; z-index: 1; background: var(--ar-surface);
-  font-family: var(--ar-sans); font-size: 10px; font-weight: 700; letter-spacing: 0.07em;
+  font-family: var(--ar-sans); font-size: 11.5px; font-weight: 700; letter-spacing: 0.07em;
   text-transform: uppercase; color: var(--ar-ink-faint);
-  padding-top: 2px; padding-bottom: 9px; border-bottom: 1px solid var(--ar-line-strong);
+  padding-top: 9px; padding-bottom: 9px; border-bottom: 1px solid var(--ar-line-strong);
 }
 .ar-act-table tbody td { border-bottom: 1px solid var(--ar-line); }
 .ar-act-table tbody tr:last-child td { border-bottom: 0; }
-.ar-act-table__agent { font-size: 13px; font-weight: 600; color: var(--ar-ink); }
+.ar-act-table__agent { font-size: 13px; font-weight: 500; color: var(--ar-ink); }
 .ar-act-table__at { font-family: var(--ar-mono); font-size: 11px; color: var(--ar-ink-faint); }
 .ar-act-table__dash { color: var(--ar-ink-faint); }
 /* User-Agent column takes the slack and truncates; the custom tooltip (hover) reveals it in full. */
@@ -3071,8 +3632,9 @@ button.ar-act-more:hover { color: var(--ar-ink); }
 }
 .ar-about-feat__lead { margin: 3px 0 0; font-size: 12.5px; color: var(--ar-ink-faint); }
 .ar-about-list { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--ar-line); }
+/* The tag pill lives in the title cluster (name · where · tag), not exiled to the row's
+   far edge — space-between left it orphaned across a wide dead middle. */
 .ar-about-item {
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 14px;
   padding: 12px 2px; border-bottom: 1px solid var(--ar-line);
 }
 .ar-about-item__main { min-width: 0; }
@@ -3157,8 +3719,6 @@ a.ar-about-proto__v:hover { text-decoration: underline; }
 @media (prefers-reduced-motion: reduce) { .ar-about-faq__caret { transition: none; } }
 @media (max-width: 600px) {
   .ar-about-proto__meta { grid-template-columns: 1fr; }
-  .ar-about-item { flex-direction: column; }
-  .ar-about-tag { align-self: flex-start; }
 }
 
 /* Letterpress (debossed) | separator in the admin-footer version line
@@ -3206,11 +3766,13 @@ a.ar-about-proto__v:hover { text-decoration: underline; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .ar-log .ar-act-table { min-width: 0; }
-.ar-log .ar-act-table td:last-child, .ar-log .ar-act-table th:last-child { text-align: right; padding-right: 2px; }
+.ar-log .ar-act-table td:last-child, .ar-log .ar-act-table th:last-child { text-align: right; padding-right: 10px; }
 
 .ar-log__filters {
   padding: 14px 16px; margin-bottom: 18px;
-  background: var(--ar-surface-2); border: 1px solid var(--ar-line); border-radius: var(--ar-radius);
+  /* A half-step tint: full surface-2 read too heavy as a band across the card. */
+  background: color-mix(in srgb, var(--ar-surface-2) 45%, var(--ar-surface));
+  border: 1px solid var(--ar-line); border-radius: var(--ar-radius);
 }
 /* One line of controls. Every field is flex:1 with min-width:0 so they compress together
    rather than the last one wrapping alone; the User-Agent box takes the slack because it
@@ -3260,8 +3822,10 @@ a.ar-about-proto__v:hover { text-decoration: underline; }
   margin-left: 8px; padding: 1px 6px; border-radius: 3px;
   font-family: var(--ar-mono); font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase;
 }
-.ar-log__verdict.is-verified { color: var(--ar-good); border: 1px solid currentColor; }
-.ar-log__verdict.is-spoofed  { color: var(--ar-bad);  border: 1px solid currentColor; }
+/* Quiet chips: full-strength colored borders shouted from every row — the tone still
+   reads, but mixed toward the hairline color so the table stays calm. */
+.ar-log__verdict.is-verified { color: color-mix(in srgb, var(--ar-good) 80%, var(--ar-ink-soft)); border: 1px solid color-mix(in srgb, var(--ar-good) 38%, var(--ar-line)); }
+.ar-log__verdict.is-spoofed  { color: color-mix(in srgb, var(--ar-bad) 85%, var(--ar-ink-soft));  border: 1px solid color-mix(in srgb, var(--ar-bad) 38%, var(--ar-line)); }
 .ar-act-table tr.is-spoofed td { background: color-mix(in srgb, var(--ar-bad) 5%, transparent); }
 
 .ar-log__seen { color: var(--ar-ink-faint); font-family: var(--ar-mono); font-size: 11px; }
@@ -3391,10 +3955,15 @@ a.ar-about-proto__v:hover { text-decoration: underline; }
 }
 
 /* The Visit-log retention note: says what the Dashboard shows vs what the log keeps, and
-   which data this setting deliberately does NOT govern (flagged IPs). */
+   which data this setting deliberately does NOT govern (flagged IPs). Full-width and
+   lightly tinted — it states the rule that outranks the controls above it, so it gets
+   a touch more presence than a plain footnote. */
 .ar-log-note {
-  margin: 18px 0 0; padding-top: 14px; border-top: 1px solid var(--ar-line);
-  font-size: 12px; line-height: 1.65; color: var(--ar-ink-soft); max-width: 78ch;
+  margin: 18px 0 0; padding: 12px 16px;
+  background: color-mix(in srgb, var(--ar-accent) 6%, var(--ar-surface));
+  border-left: 3px solid var(--ar-accent);
+  border-radius: 0 var(--ar-radius) var(--ar-radius) 0;
+  font-size: 12px; line-height: 1.65; color: var(--ar-ink-soft);
 }
 .ar-log-note strong { color: var(--ar-ink); font-weight: 600; }
 /* The two dropdowns sit in .ar-field--inline rows; give the control a sane width so the
@@ -3464,18 +4033,18 @@ a.ar-about-proto__v:hover { text-decoration: underline; }
 /* On a phone the four columns exceed the card: scroll the table inside its own box
    rather than letting it widen (or get clipped by) the page — columns stay reachable. */
 .ar-aa__tablewrap { overflow-x: auto; margin: 0 0 16px; }
+/* The access log wears the Request Log's table dress (.ar-act-table on the same
+   element), so the two logs read and behave as one family — same header band, same
+   cell rhythm, same sideways scroll on narrow screens instead of crushed columns.
+   Only the honest differences live below: the "What happened" column wraps its
+   sentences (with a floor so the wrapper scrolls rather than the column collapsing),
+   and multi-line rows align to the top. */
 .ar-aa__table { width: 100%; border-collapse: collapse; margin: 0; }
-.ar-aa__table th {
-  text-align: left; padding: 8px 10px;
-  font-family: var(--ar-mono); font-size: 10px; font-weight: 700;
-  text-transform: uppercase; letter-spacing: 0.06em;
-  color: var(--ar-ink-faint); border-bottom: 1px solid var(--ar-line-strong);
-  white-space: nowrap;
-}
-.ar-aa__table td {
-  padding: 10px; font-size: 13px; color: var(--ar-ink-soft);
-  border-bottom: 1px solid var(--ar-line); vertical-align: top;
-}
+.ar-aa__table td { font-size: 13px; color: var(--ar-ink-soft); border-bottom: 1px solid var(--ar-line); vertical-align: top; }
+.ar-aa__table td:first-child { white-space: normal; min-width: 340px; }
+/* Unlike the Request Log, a footer sentence follows this table — keep the last row's
+   rule so the table visibly ends before it. */
+.ar-aa__table tbody tr:last-child td { border-bottom: 1px solid var(--ar-line); }
 .ar-aa__table tr.is-unseen td { background: color-mix(in srgb, var(--ar-accent) 4.5%, transparent); }
 .ar-aa__what { display: block; font-weight: 600; color: var(--ar-ink); }
 
@@ -3499,8 +4068,13 @@ a.ar-about-proto__v:hover { text-decoration: underline; }
 .ar-aa__empty p { margin: 0 auto; max-width: 62ch; font-size: 13px; line-height: 1.6; color: var(--ar-ink-soft); }
 
 /* Standing blind spots, always on screen. Same job as the request log's footer note. */
+/* Styled as the app's quiet aside (left bar + tint), NOT as a hairline-topped block —
+   a gray paragraph opening with a hairline reads as one more table row. */
 .ar-aa__limits {
-  margin: 0; padding-top: 14px; border-top: 1px solid var(--ar-line);
+  margin: 4px 0 0; padding: 10px 14px;
+  border-left: 2px solid var(--ar-line-strong);
+  border-radius: 0 var(--ar-radius) var(--ar-radius) 0;
+  background: #faf8f2;
   font-size: 12px; line-height: 1.6; color: var(--ar-ink-faint);
 }
 .ar-aa__limits strong { color: var(--ar-ink-soft); }

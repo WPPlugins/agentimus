@@ -1,11 +1,15 @@
 <script>
 import { createApi } from './api.js';
+import { navIcon } from './groupIcons.js';
 import { summarize } from './tiers.js';
 import { uaTip } from './uaTip.js';
 import SettingsForm from './components/SettingsForm.vue';
 import ReadinessPanel from './components/ReadinessPanel.vue';
 import DiscoveryHub from './components/DiscoveryHub.vue';
 import ActivityPanel from './components/ActivityPanel.vue';
+import WhatsNew from './components/WhatsNew.vue';
+import AssistantLauncher from './components/AssistantLauncher.vue';
+import AssistantDrawer from './components/AssistantDrawer.vue';
 import AiTrafficPanel from './components/AiTrafficPanel.vue';
 import RequestLog from './components/RequestLog.vue';
 import AgentAccess from './components/AgentAccess.vue';
@@ -35,7 +39,7 @@ const MORE_EDGE_GAP = 12;
 
 export default {
   name: 'AgentimusApp',
-  components: { SettingsForm, ReadinessPanel, DiscoveryHub, ActivityPanel, AiTrafficPanel, RequestLog, AgentAccess, ReviewMenu, OnboardingWizard, AboutPanel, ConfirmDialog, VisibilityPanel },
+  components: { SettingsForm, ReadinessPanel, DiscoveryHub, ActivityPanel, WhatsNew, AssistantLauncher, AssistantDrawer, AiTrafficPanel, RequestLog, AgentAccess, ReviewMenu, OnboardingWizard, AboutPanel, ConfirmDialog, VisibilityPanel },
   // The styled hover bubble (shared with the activity tables) — the score rail's
   // rung and next-step hints use it instead of slow, unthemeable native titles.
   mixins: [uaTip],
@@ -98,6 +102,14 @@ export default {
       knownAllowed: this.boot.knownAllowed || [],
       defaultAllowed: this.boot.defaultAllowed || [],
       verifierBuiltins: this.boot.verifierBuiltins || [],
+      whatsNew: this.boot.whatsNew || { show: false, version: '', items: [] },
+      assistant: this.boot.assistant || { writesOn: false, providerReady: false },
+      assistantOpen: false,
+      // The Request Log / AI-traffic filter a dashboard row asked for
+      // (endpoint/client/source/page drill-downs); seq-stamped so repeat
+      // clicks re-apply.
+      logPreset: null,
+      aiPreset: null,
       webmcpTools: this.boot.webmcpTools || [],
       mcpServer: this.boot.mcpServer || {},
       debug: this.boot.debug || {},
@@ -335,6 +347,7 @@ export default {
         providers: typeof c.resourcesRegistered === 'number' ? c.resourcesRegistered : c.resources || 0,
         providersPublic: typeof c.resourcesRegistered === 'number' ? c.resources || 0 : null,
         capabilities: c.capabilities || 0,
+        apis: c.apis || 0,
         tools: c.tools || 0,
         toolsPublic: typeof c.toolsPublished === 'number' ? c.toolsPublished : null,
       };
@@ -521,6 +534,7 @@ export default {
     this.stopActivityPolling();
   },
   methods: {
+    navIcon,
     // Dashboard tiles emit { tab, anchor? }. Switch tab, then (once the now-shown
     // tab has laid out) scroll the target section into view so a click lands on
     // the relevant content, not just the top of the page.
@@ -741,9 +755,18 @@ export default {
     goTo(target) {
       // Navigation unmounts whatever the pointer was over — never strand its tooltip.
       this.hideUaTip();
-      const { tab, anchor, view } = typeof target === 'string' ? { tab: target } : target || {};
+      const { tab, anchor, view, log, ai } = typeof target === 'string' ? { tab: target } : target || {};
       // Tell the tab watcher not to snap to the top: we're aiming at a section below.
       this._jumpAnchor = anchor || null;
+      // A dashboard row drilling into a report screen carries its filter along.
+      if (log) {
+        this._logSeq = (this._logSeq || 0) + 1;
+        this.logPreset = { ...log, seq: this._logSeq };
+      }
+      if (ai) {
+        this._logSeq = (this._logSeq || 0) + 1;
+        this.aiPreset = { ...ai, seq: this._logSeq };
+      }
       if (tab) this.tab = tab;
       // Deep-link into the AI Visibility panel's Settings/Results sub-view when asked.
       if ('visibility' === tab && view) {
@@ -799,11 +822,6 @@ export default {
       if (field) {
         try { field.focus({ preventScroll: true }); } catch (e) { field.focus(); }
       }
-    },
-    reloadPlugin() {
-      // Drop any #tab and do a full reload, landing on the default page.
-      window.history.replaceState(null, '', window.location.pathname + window.location.search);
-      window.location.reload();
     },
     syncTabFromHash() {
       const h = window.location.hash.replace(/^#/, '');
@@ -1334,7 +1352,12 @@ export default {
   <div class="ar">
     <div class="ar__sticky" :class="{ 'is-stuck': scrolled }">
     <header class="ar__bar">
-      <button type="button" class="ar__brand" aria-label="Agentimus — reload" @click="reloadPlugin">
+      <!-- The whole masthead — mark, wordmark AND the gold-gem arrow — is one
+           REAL hyperlink to the plugin page (href travels from PHP via the
+           boot payload, built from the menu SLUG): a full page load like the
+           wp-admin sidebar entry, and middle-click / copy-link behave like any
+           other link. -->
+      <a class="ar__brand" :href="boot.pageUrl" aria-label="Agentimus — plugin page">
         <span class="ar__mark" aria-hidden="true">
           <svg class="ar__logo" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">
             <path class="ar__logo-line" d="M4.5 20.5 L12 3.5 L19.5 20.5" />
@@ -1345,15 +1368,19 @@ export default {
           <span class="ar__name">Agentimus</span>
           <span v-if="version" class="ar__ver">Version - {{ version }}</span>
         </span>
-      </button>
+        <span class="ar__brandarrow" aria-hidden="true">
+          <svg viewBox="0 0 14 44" width="14" height="44" fill="none">
+            <path class="ar__sep-chev" d="M3 11 L9 22 L3 33" />
+            <circle class="ar__sep-ring" cx="9" cy="22" r="4.2" />
+            <circle class="ar__sep-node" cx="9" cy="22" r="2.4" />
+          </svg>
+        </span>
+      </a>
 
-      <span class="ar__sep" aria-hidden="true">
-        <svg viewBox="0 0 14 44" width="14" height="44" fill="none">
-          <path class="ar__sep-chev" d="M3 11 L9 22 L3 33" />
-          <circle class="ar__sep-ring" cx="9" cy="22" r="4.2" />
-          <circle class="ar__sep-node" cx="9" cy="22" r="2.4" />
-        </svg>
-      </span>
+      <!-- Invisible on wide screens (the tab icons carry the bar's ornament now);
+           on narrow screens it turns into the full-width flex break that bumps
+           the tabs onto their own row below the brand. -->
+      <span class="ar__sep" aria-hidden="true"></span>
 
       <nav class="ar__tabs" role="tablist">
         <button
@@ -1365,6 +1392,7 @@ export default {
           :aria-selected="tab === t.id"
           @click="tab = t.id"
         >
+          <span class="ar__tab-ic" aria-hidden="true" v-html="navIcon(t.id)"></span>
           {{ t.label }}
         </button>
       </nav>
@@ -1396,6 +1424,7 @@ export default {
             : 'More screens'"
           @click="toggleMore"
         >
+          <span class="ar__tab-ic" aria-hidden="true" v-html="navIcon('more')"></span>
           More
           <!-- A dot, not a number: the count lives on the item inside. All this has to do is
                tell someone there is something in here they haven't read — and it has to do it
@@ -1442,6 +1471,9 @@ export default {
         </div>
       </div>
 
+      <!-- The writing assistant's quill — the bell's sibling; dimmed with guidance
+           until the writes switch is on and a provider is connected. -->
+      <AssistantLauncher :state="assistant" @open="assistantOpen = true" @navigate="goTo" />
       <ReviewMenu
         :threats="(activity && activity.threats) || {}"
         :enabled="!!(activity && activity.enabled)"
@@ -1484,6 +1516,9 @@ export default {
 
     <!-- One app-wide styled confirmation prompt (replaces window.confirm). -->
     <ConfirmDialog />
+
+    <!-- Always mounted (v-show inside), so a composed preview survives Esc/close. -->
+    <AssistantDrawer :open="assistantOpen" :api="api" @close="assistantOpen = false" @flash="flash" />
 
     <OnboardingWizard
       :open="showWizard"
@@ -1561,6 +1596,13 @@ export default {
           @refresh="refreshDiscovery"
           @navigate="goTo"
         />
+        <!-- Once-per-release highlights, dashboard only — never a site-wide notice. -->
+        <WhatsNew
+          v-if="whatsNew.show && tab === 'dashboard'"
+          :data="whatsNew"
+          :api="api"
+          @dismiss="whatsNew.show = false"
+        />
         <ActivityPanel
           v-show="tab === 'dashboard'"
           :data="activity"
@@ -1580,6 +1622,7 @@ export default {
           :api="api"
           :active="tab === 'ai-traffic'"
           :log-unknown="!!settings.log_unknown_referrers"
+          :preset="aiPreset"
           @navigate="goTo"
           @flash="flash"
         />
@@ -1588,6 +1631,7 @@ export default {
           v-show="tab === 'log'"
           :api="api"
           :active="tab === 'log'"
+          :preset="logPreset"
           @flash="flash"
         />
         <!-- No v-if: this screen is mounted on every site, however old. Its entire job is to
@@ -1607,6 +1651,7 @@ export default {
           ref="visibilityPanel"
           :api="api"
           @flash="flash"
+          @measured="refreshScore"
         />
         <AboutPanel
           v-show="tab === 'about'"

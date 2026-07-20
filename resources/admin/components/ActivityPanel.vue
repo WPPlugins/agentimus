@@ -1,5 +1,6 @@
 <script>
 import { confirm } from '../confirm.js';
+import { tileIcon } from '../groupIcons.js';
 import SelectMenu from './SelectMenu.vue';
 
 import { uaTip } from '../uaTip.js';
@@ -100,6 +101,10 @@ export default {
     },
     byEndpoint() {
       return this.decorateRank(this.data.byEndpoint);
+    },
+    // The half-window length the trend arrows compare (and their tooltips cite).
+    trendHalfDays() {
+      return Math.floor((this.data.window || 30) / 2);
     },
     // Traffic AI sent you (humans arriving from ChatGPT/Perplexity/… — the mirror
     // of the bot log above).
@@ -267,6 +272,7 @@ export default {
     },
   },
   methods: {
+    tileIcon,
     barHeight(hits) {
       const h = Math.round((hits / this.maxDaily) * 100);
       return `${hits > 0 ? Math.max(8, h) : 2}%`;
@@ -526,6 +532,21 @@ export default {
     // the claim honestly. Anything else — too few hits, no earlier baseline to compare
     // against, or movement within the dead-band — reads as a quiet "–" (no trend claimed),
     // so half-vs-half jitter on sparse/spiky bot traffic isn't dressed up as a swing.
+    // The referral rows' bubble: the row's share of the window's AI visits —
+    // the one number the leaderboard doesn't already show.
+    refShareTip(hits) {
+      const total = (this.refTotals && this.refTotals.window) || 0;
+      if (!total) return `${hits} ${1 === hits ? 'visit' : 'visits'}`;
+      return `${hits} of ${total} AI visits · ${Math.round((hits / total) * 100)}%`;
+    },
+    // The styled bubble behind a trend row: the two half-window sums the arrow
+    // was computed from — real numbers, not a bare percentage to guess at.
+    trendTip(r) {
+      if (!r.delta || 'flat' === r.delta.dir) {
+        return 'No trend claimed — steady, or too few hits to say.';
+      }
+      return `Recent ${this.trendHalfDays} days: ${r.recent} · the ${this.trendHalfDays} before: ${r.earlier}`;
+    },
     trendView(r) {
       const MIN_HITS = 20; // below this, too little volume to call a trend.
       const BAND = 10;     // |change| within this reads as steady, not movement.
@@ -612,21 +633,46 @@ export default {
          numbers. These three describe the agent SURFACE instead. -->
     <div v-if="summary" class="ar-dash-sum">
       <button type="button" class="ar-dash-tile" @click="$emit('navigate', { tab: 'discovery', anchor: 'ar-wd-providers' })">
-        <span class="ar-dash-tile__k">Providers</span>
-        <strong class="ar-dash-tile__v">{{ summary.providers }}</strong>
-        <span v-if="dashProvidersHeld > 0" class="ar-dash-tile__sub">{{ summary.providersPublic }} public · {{ dashProvidersHeld }} sign-in only</span>
-        <span v-else class="ar-dash-tile__sub">sources describing your site</span>
+        <span class="ar-dash-tile__ic" aria-hidden="true" v-html="tileIcon('providers')"></span>
+        <span class="ar-dash-tile__body">
+          <span class="ar-dash-tile__row">
+            <strong class="ar-dash-tile__v">{{ summary.providers }}</strong>
+            <span class="ar-dash-tile__k">Providers</span>
+          </span>
+          <span v-if="dashProvidersHeld > 0" class="ar-dash-tile__sub">{{ summary.providersPublic }} public · {{ dashProvidersHeld }} sign-in only</span>
+          <span v-else class="ar-dash-tile__sub">sources describing your site</span>
+        </span>
       </button>
       <button type="button" class="ar-dash-tile" @click="$emit('navigate', { tab: 'discovery', anchor: 'ar-wd-capabilities' })">
-        <span class="ar-dash-tile__k">Capabilities</span>
-        <strong class="ar-dash-tile__v">{{ summary.capabilities }}</strong>
-        <span class="ar-dash-tile__sub">what agents can do or read</span>
+        <span class="ar-dash-tile__ic" aria-hidden="true" v-html="tileIcon('capabilities')"></span>
+        <span class="ar-dash-tile__body">
+          <span class="ar-dash-tile__row">
+            <strong class="ar-dash-tile__v">{{ summary.capabilities }}</strong>
+            <span class="ar-dash-tile__k">Capabilities</span>
+          </span>
+          <span class="ar-dash-tile__sub">what agents can do or read</span>
+        </span>
+      </button>
+      <button type="button" class="ar-dash-tile" @click="$emit('navigate', { tab: 'discovery', anchor: 'ar-wd-apis' })">
+        <span class="ar-dash-tile__ic" aria-hidden="true" v-html="tileIcon('apis')"></span>
+        <span class="ar-dash-tile__body">
+          <span class="ar-dash-tile__row">
+            <strong class="ar-dash-tile__v">{{ summary.apis }}</strong>
+            <span class="ar-dash-tile__k">APIs</span>
+          </span>
+          <span class="ar-dash-tile__sub">interfaces agents can call</span>
+        </span>
       </button>
       <button type="button" class="ar-dash-tile" @click="$emit('navigate', { tab: 'discovery', anchor: 'ar-wd-tools' })">
-        <span class="ar-dash-tile__k">Tools</span>
-        <strong class="ar-dash-tile__v">{{ summary.tools }}</strong>
-        <span v-if="dashToolsHeld > 0" class="ar-dash-tile__sub">{{ summary.toolsPublic }} public · {{ dashToolsHeld }} sign-in only</span>
-        <span v-else class="ar-dash-tile__sub">actions agents can run</span>
+        <span class="ar-dash-tile__ic" aria-hidden="true" v-html="tileIcon('tools')"></span>
+        <span class="ar-dash-tile__body">
+          <span class="ar-dash-tile__row">
+            <strong class="ar-dash-tile__v">{{ summary.tools }}</strong>
+            <span class="ar-dash-tile__k">Tools</span>
+          </span>
+          <span v-if="dashToolsHeld > 0" class="ar-dash-tile__sub">{{ summary.toolsPublic }} public · {{ dashToolsHeld }} sign-in only</span>
+          <span v-else class="ar-dash-tile__sub">actions agents can run</span>
+        </span>
       </button>
     </div>
 
@@ -668,7 +714,11 @@ export default {
     <template v-else>
       <!-- Overview: totals + chart -->
       <section class="ar-card">
-        <div class="ar-card__head">
+        <!-- Ruled head: the lead keeps its tight old spot under the title, the
+             buttons sit centered at the right, and the masthead rule lives on
+             the HEAD's own bottom edge — full card width, always below the
+             buttons, never stopping short at the text column. -->
+        <div class="ar-card__head ar-card__head--ruled">
           <div>
             <div class="ar-act-titlerow">
               <h2 class="ar-card__title">Endpoint activity</h2>
@@ -695,8 +745,10 @@ export default {
             </p>
           </div>
           <div class="ar-act-controls">
-            <button type="button" class="ar-btn ar-btn--ghost" :disabled="refreshing" @click="$emit('refresh')">
-              {{ refreshing ? 'Refreshing…' : 'Refresh' }}
+            <!-- data-reserve holds the busy label's width from the start, so the
+                 Refresh → Refreshing… swap never rewraps the lead beside it. -->
+            <button type="button" class="ar-btn ar-btn--ghost ar-btn--reserve" data-reserve="Refreshing…" :disabled="refreshing" @click="$emit('refresh')">
+              <span>{{ refreshing ? 'Refreshing…' : 'Refresh' }}</span>
             </button>
             <button type="button" class="ar-btn ar-btn--danger" @click="confirmClear">Clear log</button>
           </div>
@@ -710,6 +762,10 @@ export default {
         </div>
 
         <div class="ar-act-sparkwrap" ref="sparkWrap">
+          <!-- On phones the chart keeps its bars touch-wide and scrolls sideways
+               (opening at the newest days) instead of squeezing 30 targets into
+               one screen; wider screens fit as before. -->
+          <div class="ar-act-sparkscroll">
           <div class="ar-act-spark" role="group" aria-label="Hits per day — select a day to open its report" @mouseleave="hideTip">
             <button
               v-for="(d, i) in daily"
@@ -725,6 +781,7 @@ export default {
             >
               <span class="ar-act-bar__fill" :class="{ 'is-zero': d.hits === 0 }" :style="{ height: barHeight(d.hits) }"></span>
             </button>
+          </div>
           </div>
           <transition name="ar-tip">
             <div
@@ -745,34 +802,67 @@ export default {
         <p class="ar-act-sparkcap">Hits per day · last {{ daily.length }} days · click a bar for that day's report</p>
       </section>
 
-      <!-- Overall breakdown (whole window — static) -->
-      <div class="ar-wd-cols">
-        <section class="ar-card">
-          <h2 class="ar-card__title">Top clients <span class="ar-card__tag">Last {{ data.window || 30 }} days</span></h2>
-          <ul v-if="byAgent.length" class="ar-act-rank ar-act-rank--trend">
-            <li v-for="a in byAgent" :key="a.label">
-              <span class="ar-act-rank__label">{{ a.label }}</span>
-              <span class="ar-act-delta" :class="'is-' + a.delta.dir">{{ a.delta.label }}</span>
-              <span class="ar-act-rank__track"><span class="ar-act-rank__bar" :style="{ width: pct(a.hits, maxAgent) }"></span></span>
-              <span class="ar-act-rank__n">{{ a.hits }}</span>
-            </li>
-          </ul>
-          <p v-else class="ar-wd-empty">No hits yet.</p>
-        </section>
-
-        <section class="ar-card">
-          <h2 class="ar-card__title">By endpoint <span class="ar-card__tag">Last {{ data.window || 30 }} days</span></h2>
-          <ul v-if="byEndpoint.length" class="ar-act-rank ar-act-rank--trend">
-            <li v-for="e in byEndpoint" :key="e.label">
+      <!-- Overall breakdown (whole window — static). Two free-standing cards,
+           direct children of the .ar-act grid so its gap separates them;
+           endpoints first (what was fetched says more than who fetched it). -->
+      <section class="ar-card">
+        <h2 class="ar-card__title">By endpoint <span class="ar-card__tag">Last {{ data.window || 30 }} days</span></h2>
+        <!-- The arrow claim must match what trend_pct actually computes: the
+             two HALVES of this window, not this window vs the one before. -->
+        <p class="ar-card__lead">
+          What gets read — hits for each of your agent-facing endpoints, busiest first. The arrow
+          compares the recent {{ trendHalfDays }} days with the {{ trendHalfDays }} before; hover a
+          row for the numbers behind it.
+        </p>
+        <!-- Each row drills into the Request Log, pre-filtered to its endpoint —
+             every hit behind the number, with client and verdict. -->
+        <ul v-if="byEndpoint.length" class="ar-act-rank ar-act-rank--trend">
+          <li v-for="e in byEndpoint" :key="e.label">
+            <button
+              type="button"
+              class="ar-act-rank__btn"
+              :aria-label="`Open the Request Log filtered to ${e.label}`"
+              @click="$emit('navigate', { tab: 'log', log: { endpoint: e.label } })"
+              @mouseenter="showUaTip($event, trendTip(e), 'Click for every request', 'cursor')"
+              @mouseleave="hideUaTip"
+            >
               <span class="ar-act-rank__label"><code>{{ e.label }}</code></span>
               <span class="ar-act-delta" :class="'is-' + e.delta.dir">{{ e.delta.label }}</span>
               <span class="ar-act-rank__track"><span class="ar-act-rank__bar" :style="{ width: pct(e.hits, maxEndpoint) }"></span></span>
               <span class="ar-act-rank__n">{{ e.hits }}</span>
-            </li>
-          </ul>
-          <p v-else class="ar-wd-empty">No hits yet.</p>
-        </section>
-      </div>
+            </button>
+          </li>
+        </ul>
+        <p v-else class="ar-wd-empty">No hits yet.</p>
+      </section>
+
+      <section class="ar-card">
+        <h2 class="ar-card__title">Top clients <span class="ar-card__tag">Last {{ data.window || 30 }} days</span></h2>
+        <p class="ar-card__lead">
+          Who does the reading — the clients behind those hits: AI agents, crawlers and browsers,
+          busiest first. Names are what each client declares about itself.
+        </p>
+        <!-- Same drill-down: the Request Log filtered to this client — what one
+             bot actually fetches, the intersection that screen was built for. -->
+        <ul v-if="byAgent.length" class="ar-act-rank ar-act-rank--trend">
+          <li v-for="a in byAgent" :key="a.label">
+            <button
+              type="button"
+              class="ar-act-rank__btn"
+              :aria-label="`Open the Request Log filtered to ${a.label}`"
+              @click="$emit('navigate', { tab: 'log', log: { agent: a.label } })"
+              @mouseenter="showUaTip($event, trendTip(a), 'Click for every request', 'cursor')"
+              @mouseleave="hideUaTip"
+            >
+              <span class="ar-act-rank__label">{{ a.label }}</span>
+              <span class="ar-act-delta" :class="'is-' + a.delta.dir">{{ a.delta.label }}</span>
+              <span class="ar-act-rank__track"><span class="ar-act-rank__bar" :style="{ width: pct(a.hits, maxAgent) }"></span></span>
+              <span class="ar-act-rank__n">{{ a.hits }}</span>
+            </button>
+          </li>
+        </ul>
+        <p v-else class="ar-wd-empty">No hits yet.</p>
+      </section>
 
       <!-- Traffic from AI — one report card: magnitude (KPIs), composition
            (top sources + pages), and the timeline drill-down (which source →
@@ -798,6 +888,9 @@ export default {
                live here: anything whose height grows with the window belongs on the AI
                traffic screen, not on a summary card. -->
           <div ref="refSparkWrap" class="ar-act-sparkwrap ar-act-sparkwrap--ref">
+            <!-- Same phone treatment as the endpoint chart: touch-wide bars in a
+                 sideways scroller anchored at the newest days. -->
+            <div class="ar-act-sparkscroll">
             <div class="ar-refspark" role="group" :aria-label="refSparkAria" @mouseleave="hideRefTip">
               <button
                 v-for="(d, i) in refSpark"
@@ -812,6 +905,7 @@ export default {
                 @focus="showRefTip(d, $event)"
                 @blur="hideRefTip"
               ></button>
+            </div>
             </div>
             <transition name="ar-tip">
               <div
@@ -830,16 +924,25 @@ export default {
           </div>
           <p class="ar-act-sparkcap">Visits per day · last {{ refSpark.length }} days · click a bar for that day’s report</p>
 
-          <!-- Composition: who sent traffic, and where it landed. Top 5 of each; the full
-               leaderboards, the per-day drill-down and the diagnostic are one click away. -->
+          <!-- Composition: who sent traffic, and where it landed. Top 5 of each;
+               each row drills into the full report pre-filtered to itself. -->
           <div class="ar-ai__cols">
             <div class="ar-ai__col">
               <h3 class="ar-ai__sub">Top sources</h3>
               <ul class="ar-act-rank">
                 <li v-for="s in refTopSources" :key="s.label">
-                  <span class="ar-act-rank__label">{{ s.label }}</span>
-                  <span class="ar-act-rank__track"><span class="ar-act-rank__bar" :style="{ width: pct(s.hits, listMax(refTopSources)) }"></span></span>
-                  <span class="ar-act-rank__n">{{ s.hits }}</span>
+                  <button
+                    type="button"
+                    class="ar-act-rank__btn"
+                    :aria-label="`Open the AI traffic report filtered to ${s.label}`"
+                    @click="$emit('navigate', { tab: 'ai-traffic', ai: { source: s.label } })"
+                    @mouseenter="showUaTip($event, refShareTip(s.hits), 'Click for the full report', 'cursor')"
+                    @mouseleave="hideUaTip"
+                  >
+                    <span class="ar-act-rank__label">{{ s.label }}</span>
+                    <span class="ar-act-rank__track"><span class="ar-act-rank__bar" :style="{ width: pct(s.hits, listMax(refTopSources)) }"></span></span>
+                    <span class="ar-act-rank__n">{{ s.hits }}</span>
+                  </button>
                 </li>
               </ul>
             </div>
@@ -847,9 +950,18 @@ export default {
               <h3 class="ar-ai__sub">Top landing pages</h3>
               <ul v-if="refTopPages.length" class="ar-act-rank">
                 <li v-for="p in refTopPages" :key="p.path">
-                  <span class="ar-act-rank__label"><code>{{ p.path }}</code></span>
-                  <span class="ar-act-rank__track"><span class="ar-act-rank__bar" :style="{ width: pct(p.hits, listMax(refTopPages)) }"></span></span>
-                  <span class="ar-act-rank__n">{{ p.hits }}</span>
+                  <button
+                    type="button"
+                    class="ar-act-rank__btn"
+                    :aria-label="`Open the AI traffic report filtered to ${p.path}`"
+                    @click="$emit('navigate', { tab: 'ai-traffic', ai: { path: p.path } })"
+                    @mouseenter="showUaTip($event, refShareTip(p.hits), 'Click for the full report', 'cursor')"
+                    @mouseleave="hideUaTip"
+                  >
+                    <span class="ar-act-rank__label"><code>{{ p.path }}</code></span>
+                    <span class="ar-act-rank__track"><span class="ar-act-rank__bar" :style="{ width: pct(p.hits, listMax(refTopPages)) }"></span></span>
+                    <span class="ar-act-rank__n">{{ p.hits }}</span>
+                  </button>
                 </li>
               </ul>
               <p v-else class="ar-wd-empty">No pages yet.</p>

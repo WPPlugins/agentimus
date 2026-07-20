@@ -28,7 +28,6 @@ export function createApi(boot) {
   }
 
   const request = (path, options = {}) => requestUrl(`${base}${path}`, options);
-
   return {
     getSettings: () => request('/settings'),
     saveSettings: (settings) =>
@@ -98,6 +97,49 @@ export function createApi(boot) {
     // confirm it parses as a real range file before the entry is accepted.
     probeRanges: (url) =>
       request('/verifier/probe-ranges', { method: 'POST', body: JSON.stringify({ url }) }),
+    // Dismiss the once-per-release "What's new" card.
+    markWhatsNewSeen: () => request('/whatsnew-seen', { method: 'POST' }),
+    // The writing assistant: first the cheap skeleton (title + sections) the
+    // owner can shape before any real writing happens…
+    assistantOutline: (prompt) =>
+      request('/assistant/outline', { method: 'POST', body: JSON.stringify({ prompt }) }),
+    // …then one structured generation, optionally gated by that approved
+    // outline as a contract (writes nothing either way)…
+    assistantCompose: (prompt, outline) =>
+      request('/assistant/compose', {
+        method: 'POST',
+        body: JSON.stringify(outline ? { prompt, outline } : { prompt }),
+      }),
+    // …or the staged pipeline: the CLIENT is the parallelism — it fires one
+    // request per part (intro, each outline section, closing) plus one small
+    // dressing call, all at once, and assembles them in outline order…
+    assistantComposeSection: (prompt, outline, part, index = -1) =>
+      request('/assistant/compose-section', {
+        method: 'POST',
+        body: JSON.stringify({ prompt, outline, part, index }),
+      }),
+    assistantComposeMeta: (prompt, outline) =>
+      request('/assistant/compose-meta', { method: 'POST', body: JSON.stringify({ prompt, outline }) }),
+    // …one image for one slot, on one explicit click (scene-describe → render →
+    // media-library import)…
+    assistantGenerateImage: (alt, title) =>
+      request('/assistant/generate-image', { method: 'POST', body: JSON.stringify({ alt, title }) }),
+    // …a targeted revision of the held draft ("add a section on caching")…
+    assistantRefine: (draft, instruction) =>
+      request('/assistant/refine', { method: 'POST', body: JSON.stringify({ draft, instruction }) }),
+    // …and the explicit materialise step (drafts/pending only, never publish).
+    assistantCreate: (payload) =>
+      request('/assistant/create', { method: 'POST', body: JSON.stringify(payload) }),
+    // Edit-existing: search the owner's posts (each with an honest can-edit
+    // verdict), fetch one as an editable document, and the explicit update —
+    // which NEVER carries a status: the assistant edits content, not visibility.
+    assistantPosts: (q) => request('/assistant/posts?q=' + encodeURIComponent(q || '')),
+    assistantPost: (id) => request('/assistant/post/' + id),
+    assistantUpdate: (payload) =>
+      request('/assistant/update', { method: 'POST', body: JSON.stringify(payload) }),
+    // The full changelog for the in-admin dialog — parsed from the bundled readme,
+    // no outbound call.
+    getChangelog: () => request('/changelog'),
     // Short-lived token the readiness live checks carry (X-Agentimus-Selfcheck) so the
     // owner's own anonymous verification fetches stay out of the visit log.
     mintSelfcheckToken: () => request('/activity/selfcheck-token', { method: 'POST' }),
