@@ -156,11 +156,17 @@ final class Admin {
 	 * @return string
 	 */
 	public static function brand_title( $text ) {
-		$icon = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false" style="flex:none">'
+		$icon = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false" style="flex:none;margin-top:2px">'
 			. '<rect x="1.2" y="1.2" width="21.6" height="21.6" rx="6" fill="#1b1913" stroke="#146b64" stroke-width="1.5"/>'
 			. '<path d="M7.35 17.3 12 6.7 16.65 17.3" stroke="#f3f0e7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>'
 			. '<path d="M9.5 13H14.5" stroke="#ad7b18" stroke-width="1.9" stroke-linecap="round"/></svg>';
-		return '<span style="display:inline-flex;align-items:center;gap:5px;white-space:nowrap">' . $icon . esc_html( $text ) . '</span>';
+		// No white-space:nowrap here: the h2 shares its flex row with WP's own
+		// header controls (move/collapse, wider since 7.1 wrapped them in
+		// tooltips), and an unshrinkable title pushes those controls out past
+		// the box edge in the 280px sidebar. Long titles wrap to a second line
+		// instead; flex-start + the icon's top margin keep the mark aligned
+		// with the first line when they do.
+		return '<span style="display:inline-flex;align-items:flex-start;gap:5px">' . $icon . '<span>' . esc_html( $text ) . '</span></span>';
 	}
 
 	/**
@@ -423,6 +429,10 @@ final class Admin {
 		// gates (a week present, 3+ visits, 1+ real action) — see Review::eligible().
 		Review::touch();
 
+		// The media modal, for the "Default share image" picker in Search basics —
+		// our screen only (the gate above), so no other admin page pays for it.
+		wp_enqueue_media();
+
 		$js  = AGENTIMUS_DIR . 'assets/admin/app.js';
 		$css = AGENTIMUS_DIR . 'assets/admin/app.css';
 
@@ -644,19 +654,38 @@ final class Admin {
 			'show'    => $show,
 			'items'   => array(
 				array(
-					'title' => 'A weekly note about your site’s AI week',
-					'text'  => 'Once a week, Agentimus emails you a short note: how often AI agents read your site, readers arriving from AI answers, impostors caught, your readiness score and its move, and one thing worth doing. Built only from data already on your site — no images, no tracking, nothing else leaves your server. Quiet weeks send nothing, and every email carries a one-click stop link, so turning it off never needs a settings screen. Settings → Weekly email holds the address and a test button.',
+					'title' => 'With an SEO plugin — or instead of one',
+					'text'  => 'No SEO plugin? Agentimus now covers the search basics itself: per-page SEO titles, social share cards (with a default share image you pick in Settings), canonical links, and a sitemap that carries last-changed dates. Running Yoast, Rank Math, SEOPress, AIOSEO or The SEO Framework? Nothing changes — Agentimus detects it, steps aside on every overlapping surface, and the readiness report names who is doing what. The switch is automatic, both directions.',
 				),
 				array(
-					'title' => 'The review queue shows itself',
-					'text'  => 'The count of clients awaiting your review now rides the Agentimus entry in the admin menu — the same red bubble core uses — visible from every admin screen and kept current while you work. When the queue empties, it disappears.',
+					'title' => 'The weekly email arrives when you say',
+					'text'  => 'Settings → Weekly email gained a day-and-time picker — the note lands on the day and hour you choose, your site’s clock, instead of always Monday morning.',
 				),
 				array(
-					'title' => 'Coming from 1.26 or earlier?',
-					'text'  => 'Then 1.27 is new to you too: a one-time, quiet review ask that never nags, and setup that ends with proof — the finishing screen lists what just went live, clickable addresses included. The full changelog on this card tells that story.',
+					'title' => 'The review queue answers faster and explains itself',
+					'text'  => 'Blocking or allowing a client updates the menu’s count bubble the moment you click. Cards with no one-click Allow/Block now say why — a real search engine’s name can’t be safely blocked by name — and the dashboard’s downward trend arrows wear a calm amber instead of error-red.',
+				),
+				array(
+					'title' => 'Coming from 1.27 or earlier?',
+					'text'  => 'Then 1.28 is new to you too: a short weekly email about what AI did on your site — quiet weeks send nothing, one-click stop inside every email — and the review queue’s count on the admin menu from every screen. The full changelog on this card tells that story.',
 				),
 			),
 		);
+	}
+
+	/**
+	 * Thumbnail URL of the saved default share image, '' when unset or the
+	 * attachment is gone (a stale ID must degrade to "none", same as emission).
+	 *
+	 * @return string
+	 */
+	private function social_default_image_url() {
+		$id = (int) $this->settings->get( 'social_default_image', 0 );
+		if ( $id < 1 || ! function_exists( 'wp_get_attachment_image_src' ) ) {
+			return '';
+		}
+		$src = wp_get_attachment_image_src( $id, 'thumbnail' );
+		return ( is_array( $src ) && ! empty( $src[0] ) ) ? (string) $src[0] : '';
 	}
 
 	private function bootstrap_data() {
@@ -672,6 +701,16 @@ final class Admin {
 			// prints reads like the rest of this admin (see wpDate.js for the renderer).
 			'dateFormat'  => get_option( 'date_format' ) ? get_option( 'date_format' ) : 'F j, Y',
 			'timeFormat'  => get_option( 'time_format' ) ? get_option( 'time_format' ) : 'g:i a',
+			// Where the weekly email actually goes when its override is empty — shown
+			// as the recipient field's placeholder, so "the site admin email" is a real
+			// address on screen, not a riddle. Admin-only payload; it's the owner's own.
+			'adminEmail'  => sanitize_email( (string) get_option( 'admin_email', '' ) ),
+			// The solo/coexist verdict ({mode, plugin}) — the dashboard companion
+			// card and the wizard summary word themselves around it.
+			'seo'         => SeoContext::resolve(),
+			// Thumbnail of the saved default share image, so the picker previews
+			// on load without a REST round trip (the setting itself is only an ID).
+			'socialDefaultImageUrl' => $this->social_default_image_url(),
 			'readiness'   => $readiness = ( new Readiness( $this->settings ) )->report(),
 			'score'       => $score = $this->aeo_score( $readiness ), // AEO/GEO score + action plan, from the same readiness run.
 			'discovery'   => Discovery\Hub::data( $this->settings, Discovery\Registry::instance() ),
