@@ -21,9 +21,11 @@
  * And it never claims to protect anything. It is a camera, not a lock: nothing here blocks.
  */
 import { formatStamp } from '../wpDate.js';
+import { uaTip } from '../uaTip.js';
 
 export default {
   name: 'AgentAccess',
+  mixins: [uaTip],
   props: {
     api: { type: Object, default: null },
     // Rendered with v-show, so it stays mounted across tab switches. Fetch on first reveal.
@@ -50,6 +52,7 @@ export default {
       trail: [],
       perPage: 100,
       retention: 90,
+      headline: { abilities: 0, registered: 0, lastAt: '' },
       maxRows: 5000,
       coverage: '',
       hasAbilities: false,
@@ -174,6 +177,7 @@ export default {
         });
         this.unseen = data.unseen || 0;
         this.total = data.total || 0;
+        this.headline = data.headline || { abilities: 0, registered: 0, lastAt: '' };
         this.retention = data.retention || this.retention;
         this.maxRows = data.maxRows || this.maxRows;
         this.coverage = data.coverage || '';
@@ -233,6 +237,45 @@ export default {
     // One sentence per kind. The wording says what HAPPENED, not what it might mean — we have
     // no IP and no location, so we are in no position to judge intent, and pretending otherwise
     // would be the dishonesty this whole screen exists to avoid.
+    // The event's KIND — the quiet first line. It repeats down the table, so it
+    // reads as a label rather than as news.
+    eventKind(e) {
+      switch (e.kind) {
+        case 'apppw_created':  return 'New application password';
+        // "First used", not "used": the event fires ONCE, on a key's first
+        // authentication (Module::on_password_used bails when last_used is set),
+        // so plain "used" would imply a per-use log that deliberately doesn't exist.
+        case 'apppw_used':     return 'Application password first used';
+        case 'apppw_renamed':  return 'Application password renamed';
+        case 'apppw_deleted':  return 'Application password revoked';
+        case 'ability_used':   return 'Ability used';
+        case 'ability_refused':return 'Ability refused';
+        case 'ability_probed': return 'Probed for abilities that don’t exist';
+        default:               return 'Event';
+      }
+    },
+    // What the name in the subject line IS. "verify-tax" tells an admin nothing
+    // unless they happen to remember creating it, so say where it came from and
+    // where they can go act on it.
+    subjectHint(e) {
+      if (0 === String(e.kind).indexOf('apppw_')) {
+        return 'The name given to this application password when it was created. You’ll find it under Users → Profile → Application passwords, where it can also be revoked.';
+      }
+      if (0 === String(e.kind).indexOf('ability_')) {
+        return 'The name of the ability that was called — the machine-readable action an AI assistant asked your site to run.';
+      }
+      return '';
+    },
+    // A key for a password name, a spark for an ability: the row's family is
+    // recognisable before a word is read.
+    subjectIcon(e) {
+      return 0 === String(e.kind).indexOf('apppw_') ? 'key' : 'ability';
+    },
+    // What it was about — the line that actually varies, so it carries the weight.
+    eventSubject(e) {
+      if (e.kind === 'ability_probed') return '';
+      return e.subject || '(unnamed)';
+    },
     label(e) {
       const name = e.subject || '(unnamed)';
       switch (e.kind) {
@@ -256,31 +299,43 @@ export default {
     },
     // The WHO line under a row. Everything here is the owner's own data (their user, their
     // password label) resolved live by the server — still no IP, no location, no guessing.
-    // Whatever no longer resolves is said plainly rather than hidden ("since revoked",
-    // "since deleted"): the row happened, the thing is gone, both facts stand.
+    // Whatever no longer resolves is said plainly rather than hidden ("(revoked)",
+    // "(deleted)"): the row happened, the thing is gone, both facts stand.
     //
     // Password-LIFECYCLE rows deliberately say "on X's account", not "by X": the stored
     // user is the key's OWNER, and an admin can create or revoke a key on someone else's
     // profile — "by" would claim an actor we didn't record.
     who(e) {
+      const person = this.whoPerson(e);
+      const cred = this.whoCred(e);
+      return cred ? `${person} · ${cred}` : person;
+    },
+    // WHO, split in two: the person on one line, what they came in WITH on the
+    // next. One sentence joined by a middot made the eye parse a punctuation
+    // mark to find where the second fact started.
+    whoPerson(e) {
       if (!e.userId) return '';
       const gone = !e.user;
-      if (e.kind && e.kind.indexOf('apppw_') === 0) {
-        // The used-row label already quotes the key's name; repeating it here would be noise.
-        if (e.kind === 'apppw_used') {
-          return gone ? `by a since-deleted user (#${e.userId})` : `by ${e.user}`;
-        }
-        return gone
-          ? `on a since-deleted user’s account (#${e.userId})`
-          : `on ${e.user}’s account`;
+      const user = gone ? `user #${e.userId} (deleted)` : e.user;
+      // A password's own lifecycle row names the account it happened ON: the
+      // stored user owns the key, and an admin can add or revoke one on someone
+      // else's profile, so "by" would claim an actor we never recorded.
+      if (e.kind && 0 === e.kind.indexOf('apppw_') && 'apppw_used' !== e.kind) {
+        return gone ? `on user #${e.userId}’s account (deleted)` : `on ${e.user}’s account`;
       }
-      const user = gone ? `a since-deleted user (#${e.userId})` : e.user;
+      return `by ${user}`;
+    },
+    // What the request came in with. Password lifecycle rows get none — the
+    // subject line above already names the key.
+    whoCred(e) {
+      if (!e.userId || (e.kind && 0 === e.kind.indexOf('apppw_'))) return '';
       if (e.cred) {
-        return e.credName
-          ? `by ${user} · app password “${e.credName}”`
-          : `by ${user} · app password (since revoked)`;
+        // "(revoked)", not "(since revoked)": every row here is a past event with
+        // its own timestamp, so "revoked" can only mean "by now" — and it matches
+        // how a deleted account is marked one line up.
+        return e.credName ? `via ${e.credName}` : 'via an app password (revoked)';
       }
-      return `by ${user} · logged-in session`;
+      return 'via a logged-in session';
     },
     // Shown on a created password and nowhere else. Deliberately unconditional: we have no
     // honest basis for deciding WHICH new password is suspicious (no IP, no location), so we
@@ -292,6 +347,19 @@ export default {
     // A refusal or a probe is qualitatively different from "your Zapier key was used": it is the
     // first thing here that might mean someone is actually trying it on. It gets a warn tone — but
     // never the word "attack", because we cannot know that and will not pretend to.
+    // The advisory for this row, if any — the text that used to occupy a third line.
+    note(e) {
+      if (this.isNewKey(e)) {
+        return 'Didn’t create this? Revoke it. An application password keeps working even after you change your password.';
+      }
+      if (this.revokeAdvice(e)) {
+        return 'A key you issued tried to run something it isn’t allowed to. If you don’t recognise this, revoke that application password.';
+      }
+      if (e.kind === 'ability_probed') {
+        return 'Nobody advertises these names, so someone is guessing them. One or two is noise; a large count is not.';
+      }
+      return '';
+    },
     isRefusal(e) {
       return e.kind === 'ability_refused' || e.kind === 'ability_probed';
     },
@@ -307,6 +375,19 @@ export default {
     // stops a row losing its pill just because a later event arrived and triggered a refresh.
     isHighlighted(e) {
       return !e.seen || this.highlighted.includes(e.id);
+    },
+    // "3 minutes ago" beats a timestamp for the one question this line answers:
+    // is anything happening? The exact moment is a hover away on every row below.
+    lastActivity() {
+      const t = Date.parse(this.headline.lastAt || '');
+      if (!t) return 'never';
+      const mins = Math.round((Date.now() - t) / 60000);
+      if (mins < 1) return 'just now';
+      if (mins < 60) return `${mins} minute${1 === mins ? '' : 's'} ago`;
+      const hrs = Math.round(mins / 60);
+      if (hrs < 24) return `${hrs} hour${1 === hrs ? '' : 's'} ago`;
+      const days = Math.round(hrs / 24);
+      return `${days} day${1 === days ? '' : 's'} ago`;
     },
     when(iso) {
       if (!iso) return '';
@@ -343,6 +424,24 @@ export default {
         <h3 class="ar-aa__statetitle">{{ coverageCopy.title }}</h3>
         <p>{{ coverageCopy.body }}</p>
         <p v-if="coverageCopy.action" class="ar-aa__action">{{ coverageCopy.action }}</p>
+        <!-- What the watching has actually SEEN. The sentence above is true but
+             abstract; without these an owner cannot tell a quiet site from a
+             broken one, which is the exact confusion this screen exists to
+             prevent. Honest at zero: it says nothing has run yet. -->
+        <p v-if="loaded" class="ar-aa__facts">
+          <template v-if="total > 0">
+            <!-- Each fact is its own unit, with the separator drawn in CSS — so a
+                 narrow screen can stack them instead of breaking a phrase in half
+                 ("last activity" on one line, "3 days ago" on the next). -->
+            <span class="ar-aa__fact"><strong>{{ total.toLocaleString() }}</strong> {{ total === 1 ? 'event' : 'events' }} recorded</span>
+            <span class="ar-aa__fact">
+              <strong>{{ headline.abilities }}</strong><template v-if="headline.registered"> of {{ headline.registered }}</template>
+              {{ headline.abilities === 1 && !headline.registered ? 'ability' : 'abilities' }} used
+            </span>
+            <span class="ar-aa__fact">last activity <strong>{{ lastActivity() }}</strong></span>
+          </template>
+          <template v-else>Nothing has run yet — this list fills as agents act on your site.</template>
+        </p>
       </div>
     </div>
 
@@ -363,53 +462,83 @@ export default {
 
     <!-- The wrapper scrolls the table sideways on narrow screens; the table itself
          never widens the page. -->
-    <div v-if="hasEvents" class="ar-aa__tablewrap">
-    <table class="ar-act-table ar-aa__table">
-      <thead>
-        <tr>
-          <th scope="col">What happened</th>
-          <th scope="col">Used</th>
-          <th scope="col">First seen</th>
-          <th scope="col">Last seen</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="e in events" :key="e.id" :class="{ 'is-unseen': isHighlighted(e), 'is-refusal': isRefusal(e) }">
-          <td>
-            <span class="ar-aa__what">
-              {{ label(e) }}
-              <!-- The row the nav badge sent them here to find. A tint alone is too easy to
-                   miss on a long list, and "which one is new?" is the only question they
-                   arrived with. -->
-              <span v-if="isHighlighted(e)" class="ar-aa__new">New</span>
-            </span>
-            <!-- WHO did it — the question the row exists to answer. -->
-            <span v-if="who(e)" class="ar-aa__who">{{ who(e) }}</span>
-            <!-- The payload sentence. An application password survives a password change, so
-                 this is the one thing an owner must know about a key they don't recognise. -->
-            <span v-if="isNewKey(e)" class="ar-aa__hint">
-              Didn't create this? Revoke it. An application password keeps working even after
-              you change your password.
-            </span>
-            <!-- The sharpest thing this feature ever says, and the only unambiguous one: a key the
-                 OWNER issued asked for something it isn't allowed to do. -->
-            <span v-if="revokeAdvice(e)" class="ar-aa__hint ar-aa__hint--warn">
-              A key you issued tried to run something it isn't allowed to. If you don't recognise
-              this, revoke that application password.
-            </span>
-            <!-- No IP, so no honest advice to give. Say what we saw and let the count speak. -->
-            <span v-else-if="e.kind === 'ability_probed'" class="ar-aa__hint">
-              Nobody advertises these names, so someone is guessing them. One or two is noise; a
-              large count is not.
-            </span>
-          </td>
-          <td>{{ e.hits > 1 ? `${e.hits} times` : 'once' }}</td>
-          <td>{{ when(e.firstSeen) }}</td>
-          <td>{{ when(e.lastSeen) }}</td>
-        </tr>
-      </tbody>
-    </table>
-    </div>
+    <!-- A feed of event cards rather than a table: these rows are heterogeneous
+         (an ability run, a key created, a probe turned away), and each one is
+         read on its own rather than compared down a column. Every fact keeps a
+         fixed position inside the card, so the eye still lands in the same place
+         on every row. -->
+    <ul v-if="hasEvents" class="ar-aa__feed">
+      <li
+        v-for="e in events"
+        :key="e.id"
+        class="ar-aa__card"
+        :class="{ 'is-unseen': isHighlighted(e), 'is-refusal': isRefusal(e) }"
+      >
+        <span class="ar-aa__mark" :class="`is-${subjectIcon(e)}`" aria-hidden="true">
+          <svg
+            v-if="subjectIcon(e) === 'key'"
+            viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor"
+            stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"
+          ><circle cx="5.5" cy="10.5" r="2.6" /><path d="M7.4 8.6 13 3" /><path d="M11.2 4.8l1.5 1.5" /></svg>
+          <svg
+            v-else
+            viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor"
+            stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"
+          ><path d="M8.6 1.8 3.4 9h3.4l-1.4 5.2L13 6.6H9.4z" /></svg>
+        </span>
+
+        <div class="ar-aa__ev">
+          <span class="ar-aa__kindline">{{ eventKind(e) }}</span>
+          <span
+            class="ar-aa__what"
+            @mouseenter="showUaTip($event, subjectHint(e), '')"
+            @mouseleave="hideUaTip"
+          >{{ eventSubject(e) || eventKind(e) }}<span v-if="isHighlighted(e)" class="ar-aa__new">New</span></span>
+        </div>
+
+        <div class="ar-aa__whoblk">
+          <span class="ar-aa__who">
+            <svg class="ar-aa__lineicon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="5.2" r="2.6" /><path d="M3.2 13.4a4.8 4.8 0 0 1 9.6 0" /></svg>
+            {{ whoPerson(e) || 'not recorded' }}
+            <button
+              v-if="note(e)"
+              type="button"
+              class="ar-aa__noteicon"
+              :class="{ 'is-warn': !!revokeAdvice(e) }"
+              :aria-label="note(e)"
+              @mouseenter="showUaTip($event, note(e), '')"
+              @mouseleave="hideUaTip"
+              @focus="showUaTip($event, note(e), '')"
+              @blur="hideUaTip"
+            >i</button>
+          </span>
+          <span v-if="whoCred(e)" class="ar-aa__cred">
+            <svg v-if="e.cred" class="ar-aa__lineicon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5.5" cy="10.5" r="2.6" /><path d="M7.4 8.6 13 3" /><path d="M11.2 4.8l1.5 1.5" /></svg>
+            <svg v-else class="ar-aa__lineicon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="3" width="11.6" height="8" rx="1.2" /><path d="M6 13.4h4" /></svg>
+            {{ whoCred(e) }}
+          </span>
+        </div>
+
+        <div class="ar-aa__usesblk">
+          <span class="ar-aa__uses">{{ e.hits > 1 ? `${e.hits} uses` : '1 use' }}</span>
+        </div>
+
+        <div class="ar-aa__seenblk">
+          <span class="ar-aa__seenlab">First seen</span>
+          <span class="ar-aa__seenval">
+            <svg class="ar-aa__lineicon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.4" y="3.2" width="11.2" height="10.4" rx="1.4" /><path d="M2.4 6.4h11.2M5.6 1.8v2.4M10.4 1.8v2.4" /></svg>
+            {{ when(e.firstSeen) }}
+          </span>
+        </div>
+        <div class="ar-aa__seenblk">
+          <span class="ar-aa__seenlab">Last seen</span>
+          <span class="ar-aa__seenval">
+            <svg class="ar-aa__lineicon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.4" y="3.2" width="11.2" height="10.4" rx="1.4" /><path d="M2.4 6.4h11.2M5.6 1.8v2.4M10.4 1.8v2.4" /></svg>
+            {{ when(e.lastSeen) }}
+          </span>
+        </div>
+      </li>
+    </ul>
 
     <!-- Phase 3 EARNED this sentence. It used to have to confess that WordPress only tells us an
          ability ran after it has already ALLOWED it, so a refused probe left no trace — meaning a
@@ -454,5 +583,20 @@ export default {
       can name the key that was used but not the person or machine using it. We also only see
       machine logins — someone signing in with your normal password won't appear here.
     </p>
+
+    <!-- The uaTip mixin positions THIS element; without it the marker's hover is a no-op. -->
+    <Teleport to="body">
+      <transition name="ar-tip">
+        <div
+          v-if="uaTip.show"
+          ref="uaTipEl"
+          class="ar-act-uatip"
+          :class="{ 'is-below': uaTip.below }"
+          :style="{ left: uaTip.x + 'px', top: uaTip.y + 'px' }"
+          role="tooltip"
+          aria-hidden="true"
+        ><span class="ar-act-uatip__ua">{{ uaTip.text }}</span><span v-if="uaTip.hint" class="ar-act-uatip__hint">{{ uaTip.hint }}</span><span class="ar-act-uatip__caret" :style="{ left: uaTip.caret + 'px' }"></span></div>
+      </transition>
+    </Teleport>
   </section>
 </template>

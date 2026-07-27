@@ -62,7 +62,33 @@ final class Recorder {
 	 *
 	 * @param string $endpoint Short endpoint label (e.g. "discovery.json").
 	 */
-	public static function record( $endpoint ) {
+	/**
+	 * Record a request that was TURNED AWAY at the door, never served.
+	 *
+	 * The log's promise is "what agents fetched", so a refusal must never be
+	 * mistaken for a read: these rows carry `refused = 1` and are excluded from
+	 * every read total (hits per day, by endpoint, top clients). What they DO
+	 * feed is the record the owner actually wants — the review queue and the
+	 * weekly digest — because "someone impersonated OpenAI on your site and was
+	 * refused" is exactly the event enforcement used to swallow in silence.
+	 *
+	 * Deliberately narrow: only PROVEN-IDENTITY refusals (a forged signature, or
+	 * a claimed crawler whose operator's own check says it isn't). An ordinary
+	 * denylist block is a rule the owner already knows about, and logging a
+	 * blocked scanner's every retry would bury the signal in noise.
+	 *
+	 * @param string $endpoint Endpoint label the client tried to fetch.
+	 * @return void
+	 */
+	public static function record_refusal( $endpoint ) {
+		self::record( $endpoint, true );
+	}
+
+	/**
+	 * @param string $endpoint Endpoint label.
+	 * @param bool   $refused  True when the request was refused, not served.
+	 */
+	public static function record( $endpoint, $refused = false ) {
 		if ( ! self::enabled() ) {
 			return;
 		}
@@ -117,6 +143,17 @@ final class Recorder {
 		} else {
 			$verdict = self::verdict( $ua );
 		}
+		// A Web Bot Auth signature outranks both claim-based paths: verified math from
+		// a recognised operator is a stronger "1" than any DNS inference, and failed
+		// math is a stronger "2". Unsigned/unknown/indeterminate leaves the claim-based
+		// verdict exactly as it was — most crawlers don't sign yet, and never lose
+		// standing for it.
+		$sig_verdict = self::signature_verdict();
+		$signer      = '';
+		if ( 0 !== $sig_verdict ) {
+			$verdict = $sig_verdict;
+			$signer  = \Agentimus\BotSignature::face();
+		}
 		$is_spoof = Classifier::is_spoof( $ua );
 
 		global $wpdb;
@@ -128,9 +165,11 @@ final class Recorder {
 				'ua'       => substr( $ua, 0, 255 ),
 				'verdict'  => $verdict,
 				'network'  => substr( $network, 0, 128 ),
+				'signer'   => substr( $signer, 0, 64 ),
+				'refused'  => $refused ? 1 : 0,
 				'hit_at'   => current_time( 'mysql', true ), // GMT.
 			),
-			array( '%s', '%s', '%s', '%d', '%s', '%s' )
+			array( '%s', '%s', '%s', '%d', '%s', '%s', '%d', '%s' )
 		);
 
 		// OPT-IN, minimised IP capture. Only when the owner turned it on, and only for a
@@ -199,6 +238,25 @@ final class Recorder {
 			return 0;
 		}
 		return self::client_verdict( $ua, Guard::client_ip() );
+	}
+
+	/**
+	 * The current request's Web Bot Auth verdict in activity-table vocabulary:
+	 * 1 = the signature verifies AND the signer is a recognised operator;
+	 * 2 = the signature conclusively fails (a forged claim);
+	 * 0 = everything else — unsigned, unknown signer, or indeterminate — which
+	 * must never override the claim-based verdict either way.
+	 *
+	 * @return int
+	 */
+	private static function signature_verdict() {
+		if ( ! Guard::verification_on() ) {
+			return 0;
+		}
+		if ( \Agentimus\BotSignature::conclusively_failed() ) {
+			return 2;
+		}
+		return '' !== \Agentimus\BotSignature::verified_known_label() ? 1 : 0;
 	}
 
 	/**

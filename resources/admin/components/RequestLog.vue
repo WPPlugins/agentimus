@@ -16,6 +16,7 @@
  */
 import SelectMenu from './SelectMenu.vue';
 import { uaTip } from '../uaTip.js';
+import { formatStamp } from '../wpDate.js';
 
 export default {
   name: 'RequestLog',
@@ -40,6 +41,8 @@ export default {
       hasMore: false,
       cursor: null,
       retentionDays: 30,
+      verifyOn: false,
+      identifyOn: false,
       autoPrune: true,
       maxRows: 50000,
       perPage: 50,
@@ -79,7 +82,22 @@ export default {
         { value: '1', label: 'Verified' },
         { value: '2', label: 'Spoofed' },
         { value: '0', label: 'Unchecked' },
+        { value: 'refused', label: 'Refused (not served)' },
       ];
+    },
+    // Why a row shows a dash. Two honest reasons, and the wording must not imply
+    // the client passed anything: most visitors simply have no identity to check.
+    nomarkTip() {
+      return this.verifyOn
+        ? 'No identity check — this client claims no crawler that can be verified (browsers and scripts never do). It was served normally.'
+        : 'No identity check — “Verify bot identities” is off, so no client’s claim was checked. Turn it on in Settings → AI access.';
+    },
+    // Why a row has no network. Two honest cases again: the lookup wasn't run at
+    // all, or it ran and couldn't attribute this address to an organisation.
+    networkTip() {
+      return this.identifyOn
+        ? 'No network — the lookup couldn’t attribute this visitor to an organisation. Common for home broadband, small hosts and anything behind a privacy proxy.'
+        : 'No network — “Identify every bot” is off, so visitors aren’t looked up. Turn it on in Settings → AI access to see which organisation each one belongs to.';
     },
     pageFrom() {
       return this.rows.length ? this.trail.length * this.perPage + 1 : 0;
@@ -137,6 +155,8 @@ export default {
         this.hasMore = !!res.hasMore;
         this.cursor = res.cursor || null;
         this.retentionDays = res.retentionDays || 30;
+        this.verifyOn = !!res.verifyOn;
+        this.identifyOn = !!res.identifyOn;
         this.autoPrune = res.autoPrune !== false;
         this.maxRows = res.maxRows || 50000;
         this.before = before;
@@ -180,6 +200,50 @@ export default {
       if (v === 1) return 'verified';
       if (v === 2) return 'spoofed';
       return '';
+    },
+    // ONE mark per row — the row's outcome, not a pile of labels. A refusal
+    // outranks everything: whatever the identity story was, "it got nothing" is
+    // the fact that matters, and the hover carries the why. Ordinary rows show a
+    // dash rather than an empty cell, the same way the Network column already
+    // reads when there's nothing to say.
+    statusMark(r) {
+      if (r.refused) {
+        const why = r.signer
+          ? `Its signature claimed ${r.signer} and failed the maths.`
+          : 'It claimed a crawler its operator’s own check disproved.';
+        return {
+          text: 'refused',
+          cls: 'is-refused',
+          tip: `Turned away — refused before anything was served, so it counts toward none of your read totals. ${why}`,
+        };
+      }
+      if (r.verdict === 2) {
+        return {
+          text: r.signer ? 'forged' : 'spoofed',
+          cls: 'is-spoofed' + (r.signer ? ' is-signed' : ''),
+          tip: r.signer
+            ? `Signature failed — it claimed ${r.signer} but the maths didn’t check out.`
+            : 'Failed the identity check — an impostor.',
+        };
+      }
+      if (r.verdict === 1) {
+        return {
+          text: r.signer ? 'signed' : 'verified',
+          cls: 'is-verified' + (r.signer ? ' is-signed' : ''),
+          tip: r.signer
+            ? `Cryptographically verified — signed by ${r.signer}.`
+            : 'Verified — the address really belongs to this operator.',
+        };
+      }
+      // No verdict is still an ANSWER, so it gets a word like every other row —
+      // a dash makes the reader guess, and most rows land here.
+      return { text: 'unchecked', cls: 'is-none', tip: this.nomarkTip };
+    },
+    // The exact moment, in the site's own date/time format. formatStamp takes a
+    // DATE, not an ISO string — handing it the string rendered an empty cell.
+    stamp(iso) {
+      const d = new Date(iso);
+      return Number.isNaN(d.getTime()) ? '' : formatStamp(d);
     },
     ago(iso) {
       const t = Date.parse(iso);
@@ -281,14 +345,19 @@ export default {
           <thead>
             <tr>
               <th scope="col">Client</th>
+              <!-- Identity/outcome marks get their OWN column so they line up down
+                   the table instead of drifting with each client name's length. -->
+              <th scope="col" class="ar-log__statuscol">Status</th>
               <th scope="col">Endpoint</th>
               <th v-if="hasNetwork" scope="col">Network</th>
               <th scope="col">User-Agent</th>
-              <th scope="col">Seen</th>
+              <!-- "Requested at", not "Seen": a refused row was requested but never
+                   served, and the column must be true for both kinds of row. -->
+              <th scope="col">Requested at</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(r, i) in rows" :key="i" :class="{ 'is-spoofed': r.verdict === 2 }">
+            <tr v-for="(r, i) in rows" :key="i" :class="{ 'is-spoofed': r.verdict === 2, 'is-refused': r.refused }">
               <td class="ar-act-table__agent">
                 <button
                   type="button"
@@ -298,9 +367,14 @@ export default {
                   @mouseleave="hideUaTip"
                   @click="pivot('agent', r.agent)"
                 >{{ r.agent }}</button>
-                <span v-if="verdictLabel(r.verdict)" class="ar-log__verdict" :class="`is-${verdictLabel(r.verdict)}`">
-                  {{ verdictLabel(r.verdict) }}
-                </span>
+              </td>
+              <td class="ar-log__statuscol">
+                <span
+                  class="ar-log__mark"
+                  :class="statusMark(r).cls"
+                  @mouseenter="showUaTip($event, statusMark(r).tip, '')"
+                  @mouseleave="hideUaTip"
+                >{{ statusMark(r).text }}</span>
               </td>
               <td>
                 <button
@@ -314,7 +388,14 @@ export default {
               </td>
               <td v-if="hasNetwork">
                 <span v-if="r.network" class="ar-act-feed__net">{{ r.network }}</span>
-                <span v-else class="ar-act-table__dash" aria-label="not identified">—</span>
+                <!-- A word, not a dash: the reader should never have to interpret
+                     punctuation to learn we simply don't know. -->
+                <span
+                  v-else
+                  class="ar-log__mark is-none"
+                  @mouseenter="showUaTip($event, networkTip, '')"
+                  @mouseleave="hideUaTip"
+                >unknown</span>
               </td>
               <td>
                 <!-- Truncated in the cell, so the bubble carries the whole string and a
@@ -329,7 +410,13 @@ export default {
                 >{{ r.ua }}</code>
                 <span v-else class="ar-act-table__dash">—</span>
               </td>
-              <td class="ar-log__seen">{{ ago(r.at) }}</td>
+              <!-- The column says "at", so it shows the actual moment, in the site's
+                   own Settings → General formats. "How recent?" moves to the hover. -->
+              <td
+                class="ar-log__seen"
+                @mouseenter="showUaTip($event, ago(r.at), '')"
+                @mouseleave="hideUaTip"
+              >{{ stamp(r.at) }}</td>
             </tr>
           </tbody>
         </table>

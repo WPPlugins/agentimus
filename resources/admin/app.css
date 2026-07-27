@@ -900,7 +900,7 @@
 /* No underline-on-hover — feedback is the colour shift (brightened on the dark
    readiness card), so the next-step line reads as an affordance, not a hyperlink. */
 .ar-rail-link:hover { color: var(--ar-ink-soft); }
-.ar-rail-allgood { margin: 9px 0 0; font-size: 12px; color: var(--ar-good); }
+.ar-rail-allgood { margin: 9px 0 0; font-size: 12px; color: var(--ar-good); text-align: center; }
 /* Registration status — its own compact one-line card, separate from the black card.
    Inherits .ar-rail-card (bg/border/radius) with tighter padding for a single row; the
    → is always visible. Green ✓ when valid, amber throughout when a registration breaks. */
@@ -2748,28 +2748,48 @@ button.ar-wd-stat:focus-visible { outline: 2px solid var(--ar-accent); outline-o
    rung's destination). Reuses .ar-checkgroup / .ar-check; each issue lists the pages
    that trip it as edit links, matching the rung → tab-section model of the others. */
 .ar-optcheck__n { font-family: var(--ar-mono); font-size: 11px; font-weight: 400; color: var(--ar-warn); }
+.ar-optcheck__head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.ar-optcheck__asided { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.ar-optcheck__asided .ar-optcheck__page { flex: none; max-width: 100%; }
+.ar-optcheck__flags { font-family: var(--ar-mono); font-size: 11px; color: var(--ar-ink-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ar-optcheck__pages { display: flex; flex-direction: column; gap: 5px; margin: 8px 0 0; }
 .ar-optcheck__row { display: flex; align-items: center; gap: 12px; }
-.ar-optcheck__page { flex: 1 1 auto; min-width: 0; font-size: 13px; color: var(--ar-accent); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* flex 0-grow: the link hugs its own text, so only the words hover — not the empty
+   run of row beside them. shrink 1 + min-width 0 keep long titles truncating. */
+.ar-optcheck__page { flex: 0 1 auto; min-width: 0; font-size: 13px; color: var(--ar-accent); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ar-optcheck__page:hover, .ar-optcheck__page:focus-visible { text-decoration: underline; }
 .ar-optcheck__page--muted { color: var(--ar-ink-soft); }
 .ar-optcheck__more { margin: 7px 0 0; font-family: var(--ar-mono); font-size: 11px; color: var(--ar-ink-faint); }
-/* Set-aside / restore actions — always visible, pinned to the right of the row. */
+/* Set-aside / set-all-aside / restore actions — one treatment for all three: a quiet
+   uppercase accent label, right-pinned, no chrome. Identical padding is what keeps every
+   right edge on the same vertical line, from the section header down through each row.
+   Hover darkens to ink rather than underlining — these are buttons, not links. */
 .ar-optcheck__aside, .ar-optcheck__restore {
   flex: 0 0 auto; margin-left: auto; appearance: none; background: none; cursor: pointer;
-  padding: 3px 9px; font-family: var(--ar-mono); font-size: 11px; white-space: nowrap;
-  border-radius: 6px; transition: color 0.15s ease, border-color 0.15s ease;
+  border: 0; padding: 3px 4px; font-family: var(--ar-mono); font-size: 10px;
+  letter-spacing: 0.08em; text-transform: uppercase; white-space: nowrap;
+  color: var(--ar-accent); transition: color 0.15s ease;
 }
-.ar-optcheck__aside { border: 1px solid var(--ar-line); color: var(--ar-ink-soft); }
-.ar-optcheck__aside:hover, .ar-optcheck__aside:focus-visible { border-color: var(--ar-ink-faint); color: var(--ar-ink); }
-.ar-optcheck__restore { border: 0; color: var(--ar-accent); padding: 3px 4px; }
-.ar-optcheck__restore:hover, .ar-optcheck__restore:focus-visible { text-decoration: underline; }
+.ar-optcheck__aside:hover, .ar-optcheck__aside:focus-visible,
+.ar-optcheck__restore:hover, .ar-optcheck__restore:focus-visible { color: var(--ar-ink); }
 .ar-optcheck__aside:disabled, .ar-optcheck__restore:disabled { opacity: 0.4; cursor: default; }
 .ar-optcheck__clear { margin: 4px 0 0; font-size: 13px; color: var(--ar-ink-soft); }
-/* Set-aside block: a quiet, dashed-off list under the issues so it reads as "parked". */
+/* Set-aside block: a quiet, dashed-off list under the issues so it reads as "parked".
+   Each parked page is its own small card — title + its flags inside one boundary, the
+   Restore pinned right — so the list reads as tidy rows, not interleaved lines. */
 .ar-setaside { margin: 16px 0 0; padding: 14px 0 0; border-top: 1px dashed var(--ar-line); }
-.ar-setaside__head { margin: 0 0 8px; font-family: var(--ar-mono); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ar-ink-faint); }
-.ar-setaside__note { text-transform: none; letter-spacing: 0; margin-left: 6px; }
+/* The head reads like the issue headers above it — a dark title with a warn-mono count —
+   so the parked block registers as a section, not a footnote. */
+.ar-setaside__head { display: flex; align-items: baseline; gap: 8px; margin: 0 0 10px; }
+.ar-setaside__title { font-size: 14px; color: var(--ar-ink); }
+.ar-setaside__note { font-family: var(--ar-mono); font-size: 11px; color: var(--ar-ink-faint); }
+/* Restore All sits on the header line, on the same right edge as every row's RESTORE. */
+.ar-setaside__restoreall { margin-left: auto; }
+.ar-setaside .ar-optcheck__pages { gap: 8px; }
+.ar-setaside .ar-optcheck__row {
+  background: var(--ar-surface-2); border: 1px solid var(--ar-line); border-radius: 6px;
+  padding: 9px 12px;
+}
 
 /* Day-report modal: a wider panel; header with prev/next + a day dropdown. */
 /* Fixed height, not content-sized: the day report renders in two beats (spinner,
@@ -3785,7 +3805,7 @@ a.ar-about-proto__v:hover { text-decoration: underline; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .ar-log .ar-act-table { min-width: 0; }
-.ar-log .ar-act-table td:last-child, .ar-log .ar-act-table th:last-child { text-align: right; padding-right: 10px; }
+.ar-log .ar-act-table td:last-child, .ar-log .ar-act-table th:last-child { text-align: right; padding-right: 10px; width: 24ch; min-width: 24ch; }
 
 .ar-log__filters {
   padding: 14px 16px; margin-bottom: 18px;
@@ -3837,17 +3857,44 @@ a.ar-about-proto__v:hover { text-decoration: underline; }
 .ar-log__pivot:hover { border-bottom-color: var(--ar-accent); }
 .ar-log__pivot:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; }
 
-.ar-log__verdict {
-  margin-left: 8px; padding: 1px 6px; border-radius: 3px;
-  font-family: var(--ar-mono); font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase;
+/* Identity/outcome marks live in their own narrow column, so every mark starts
+   at the same x down the whole table instead of drifting after each client
+   name. Slim by design: one short word, hairline border, no fill — the table is
+   scanned, and a row of loud chips is harder to read than a quiet column. */
+.ar-log__statuscol { width: 92px; white-space: nowrap; }
+.ar-log__mark {
+  display: block; width: max-content; padding: 0 5px; border-radius: 3px;
+  font-family: var(--ar-mono); font-size: 9.5px; line-height: 16px; letter-spacing: 0.06em;
+  text-transform: uppercase; cursor: help;
 }
-/* Quiet chips: full-strength colored borders shouted from every row — the tone still
-   reads, but mixed toward the hairline color so the table stays calm. */
-.ar-log__verdict.is-verified { color: color-mix(in srgb, var(--ar-good) 80%, var(--ar-ink-soft)); border: 1px solid color-mix(in srgb, var(--ar-good) 38%, var(--ar-line)); }
-.ar-log__verdict.is-spoofed  { color: color-mix(in srgb, var(--ar-bad) 85%, var(--ar-ink-soft));  border: 1px solid color-mix(in srgb, var(--ar-bad) 38%, var(--ar-line)); }
+/* One mark per row by design; a row with nothing to say shows a dash, the
+   same way the Network column does, so the column never looks broken. */
+/* "unchecked" / "unknown" are answers too, so they get a word like every other
+   row — but the quietest one on the screen: no border, muted ink, and a dotted
+   underline that says "there's more if you want it" without competing with the
+   verdicts around it. */
+.ar-log__mark.is-none {
+  color: var(--ar-ink-soft); border: 1px solid transparent;
+  border-bottom: 1px dotted var(--ar-line-strong); border-radius: 0;
+  padding: 0; opacity: 0.85;
+}
+.ar-log__mark.is-none:hover { opacity: 1; border-bottom-color: var(--ar-accent); }
+.ar-log__mark.is-verified { color: color-mix(in srgb, var(--ar-good) 80%, var(--ar-ink-soft)); border: 1px solid color-mix(in srgb, var(--ar-good) 38%, var(--ar-line)); }
+.ar-log__mark.is-spoofed  { color: color-mix(in srgb, var(--ar-bad) 85%, var(--ar-ink-soft));  border: 1px solid color-mix(in srgb, var(--ar-bad) 38%, var(--ar-line)); }
+/* Proof outranks inference, so a signature-backed mark gets a faint wash — still
+   quiet, but distinguishable from a DNS-based verdict at a glance. */
+.ar-log__mark.is-verified.is-signed { background: color-mix(in srgb, var(--ar-good) 10%, transparent); border-color: color-mix(in srgb, var(--ar-good) 50%, var(--ar-line)); }
+.ar-log__mark.is-spoofed.is-signed  { background: color-mix(in srgb, var(--ar-bad) 10%, transparent);  border-color: color-mix(in srgb, var(--ar-bad) 50%, var(--ar-line)); }
+/* "Refused" is an OUTCOME, not one more verification state — the only solid mark
+   in the column, so it reads as different in kind, not merely in colour. */
+.ar-log__mark.is-refused {
+  color: var(--ar-paper); background: color-mix(in srgb, var(--ar-bad) 82%, var(--ar-ink));
+  border: 1px solid transparent;
+}
+.ar-act-table tr.is-refused td { opacity: 0.72; }
 .ar-act-table tr.is-spoofed td { background: color-mix(in srgb, var(--ar-bad) 5%, transparent); }
 
-.ar-log__seen { color: var(--ar-ink-faint); font-family: var(--ar-mono); font-size: 11px; }
+.ar-log__seen { color: var(--ar-ink-faint); font-family: var(--ar-mono); font-size: 11px; letter-spacing: -0.02em; white-space: nowrap; cursor: help; font-variant-numeric: tabular-nums; }
 
 .ar-log__empty, .ar-log__error {
   padding: 28px 0; color: var(--ar-ink-soft); font-size: 13px; text-align: center;
@@ -4062,6 +4109,19 @@ a.ar-about-proto__v:hover { text-decoration: underline; }
   color: var(--ar-ink-soft); white-space: nowrap;
 }
 .ar-aa__statebody { min-width: 0; }
+/* The headline facts under the coverage sentence: quiet, mono, one line where
+   there's room. The separator is drawn in CSS rather than typed between the
+   values, so a narrow screen can stack whole facts instead of wrapping one in
+   half — "last activity" and "3 days ago" must never land on separate lines. */
+.ar-aa__facts { margin: 6px 0 0; display: flex; flex-wrap: wrap; gap: 2px 8px; font-family: var(--ar-mono); font-size: 11.5px; letter-spacing: -0.02em; color: var(--ar-ink-soft); }
+.ar-aa__facts strong { color: var(--ar-ink); font-weight: 600; }
+.ar-aa__fact { white-space: nowrap; }
+.ar-aa__fact:not(:last-child)::after { content: '·'; margin-left: 8px; color: var(--ar-ink-faint); }
+@media (max-width: 782px) {
+  /* Stacked: one fact per line, no dangling separators. */
+  .ar-aa__facts { flex-direction: column; gap: 3px; }
+  .ar-aa__fact:not(:last-child)::after { content: none; }
+}
 .ar-aa__statebody p { margin: 4px 0 0; font-size: 13px; line-height: 1.55; color: var(--ar-ink-soft); }
 .ar-aa__statetitle { margin: 0; font-family: var(--ar-sans); font-size: 14px; font-weight: 600; color: var(--ar-ink); }
 /* The actionable line — the point of showing an unavailable state at all. */
@@ -4069,7 +4129,7 @@ a.ar-about-proto__v:hover { text-decoration: underline; }
 
 /* On a phone the four columns exceed the card: scroll the table inside its own box
    rather than letting it widen (or get clipped by) the page — columns stay reachable. */
-.ar-aa__tablewrap { overflow-x: auto; margin: 0 0 16px; }
+
 /* The access log wears the Request Log's table dress (.ar-act-table on the same
    element), so the two logs read and behave as one family — same header band, same
    cell rhythm, same sideways scroll on narrow screens instead of crushed columns.
@@ -4077,16 +4137,103 @@ a.ar-about-proto__v:hover { text-decoration: underline; }
    sentences (with a floor so the wrapper scrolls rather than the column collapsing),
    and multi-line rows align to the top. */
 .ar-aa__table { width: 100%; border-collapse: collapse; margin: 0; }
-.ar-aa__table td { font-size: 13px; color: var(--ar-ink-soft); border-bottom: 1px solid var(--ar-line); vertical-align: top; }
-.ar-aa__table td:first-child { white-space: normal; min-width: 340px; }
+/* Rows breathe: a security record read once a week is not a spreadsheet, and
+   9px of vertical padding made five facts feel like one block. 16px each side —
+   the critique suggested 24, which on an 80-row log is a lot of scrolling for
+   air. */
+.ar-aa__table td { font-size: 13px; color: var(--ar-ink-soft); border-bottom: 1px solid var(--ar-line); vertical-align: top; padding-top: 16px; padding-bottom: 16px; }
+/* The count earns a shape rather than a sentence — same beige, no new colour. */
+.ar-aa__uses {
+  display: inline-block; font-family: var(--ar-mono); font-size: 11px;
+  letter-spacing: -0.02em; color: var(--ar-ink-soft);
+  background: var(--ar-surface-2); padding: 2px 8px; border-radius: 999px; white-space: nowrap;
+}
+.ar-aa__table td:first-child { white-space: normal; min-width: 260px; }
+/* The third line, folded into a marker on the who line: same words, one hover
+   away, and every row is two lines tall whatever the event. */
+.ar-aa__noteicon {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: 0 0 auto; width: 15px; height: 15px; margin-right: 6px; padding: 0; border-radius: 50%;
+  border: 1px solid var(--ar-line-strong); background: transparent; cursor: help;
+  font-family: var(--ar-mono); font-size: 10px; line-height: 1; color: var(--ar-ink-soft);
+  vertical-align: -2px;
+}
+.ar-aa__noteicon:hover, .ar-aa__noteicon:focus-visible { border-color: var(--ar-accent); color: var(--ar-accent); }
+/* The one advisory that is a warning, not a note, keeps its weight. */
+.ar-aa__noteicon.is-warn { border-color: color-mix(in srgb, var(--ar-warn) 55%, var(--ar-line)); color: var(--ar-warn); }
 /* Unlike the Request Log, a footer sentence follows this table — keep the last row's
    rule so the table visibly ends before it. */
 .ar-aa__table tbody tr:last-child td { border-bottom: 1px solid var(--ar-line); }
 .ar-aa__table tr.is-unseen td { background: color-mix(in srgb, var(--ar-accent) 4.5%, transparent); }
-.ar-aa__what { display: block; font-weight: 600; color: var(--ar-ink); }
+/* Two lines, two jobs: the kind is a quiet label that repeats down the table,
+   the subject is the part that varies and carries the weight. */
+/* Typographically identical to the timestamp columns — same face, same 11px,
+   same -0.02em tracking, same faint tone and normal weight. Only the uppercase
+   remains, because that is what makes it read as a label rather than a value. */
+/* LEVEL 3 — the kind, now a subtitle under the name it describes. The name is
+   what varies and what you scan for; the kind repeats down the table, so it sits
+   below and quieter. */
+.ar-aa__kindline {
+  display: block; margin-top: 2px; font-family: var(--ar-mono); font-size: 10.5px;
+  letter-spacing: 0.02em; text-transform: uppercase;
+  color: var(--ar-ink-faint); font-weight: 400;
+}
+/* ONE face for both kinds of subject — that is what fixes the mismatched
+   weights (mono sits lighter than the prose face, so "the same" weight wasn't).
+   No chip: in the request log those boxes are one column among five and read as
+   secondary, but here the subject IS the row, and boxing every one makes the
+   column read boxy while adding height for nothing. The label line above already
+   says whether it names an ability or a key. */
+/* LEVEL 1 — the hero. The one thing on the row that is unique to it. */
+.ar-aa__what {
+  display: flex; align-items: center; gap: 7px;
+  font-family: var(--ar-mono); font-size: 14px; letter-spacing: -0.01em;
+  font-weight: 600; color: var(--ar-ink);
+  overflow-wrap: anywhere; cursor: help;
+}
+/* A key or a spark ahead of the name: the row's family is recognisable before a
+   word is read, and hovering says what the name IS and where to act on it —
+   "verify-tax" alone tells an admin nothing. */
+.ar-aa__whaticon { flex: 0 0 auto; color: var(--ar-ink-faint); }
+.ar-aa__what:hover .ar-aa__whaticon { color: var(--ar-accent); }
 
 /* WHO did it — quieter than the hint sentences, but always present when known. */
-.ar-aa__who { display: block; margin-top: 2px; font-size: 12px; color: var(--ar-ink-soft); }
+/* WHO has its own column now, so the row is a single line. Never truncated —
+   hiding "app password (since revoked)" hides the part that matters; if a value
+   is genuinely long the table scrolls, which at least keeps it readable. */
+/* Marker and person on one line; the credential drops beneath. */
+.ar-aa__whotop { display: flex; align-items: center; gap: 0; }
+/* LEVEL 2 — metadata. */
+.ar-aa__who { font-size: 12.5px; color: var(--ar-ink-soft); }
+/* What the request came in WITH — the quieter half of "who", on its own line so
+   the eye doesn't have to find a middot to know where the second fact starts.
+   Mono, like every other machine-side value in these tables. */
+.ar-aa__cred {
+  display: block; margin-top: 2px; font-family: var(--ar-mono); font-size: 11px;
+  letter-spacing: -0.02em; color: var(--ar-ink-faint);
+}
+.ar-aa__who--none { opacity: 0.6; }
+.ar-aa__whocol { white-space: nowrap; }
+/* Timestamps right-align, header included — a column of dates reads as a column
+   when its edges line up. Scoped through .ar-act-table so it out-specifies that
+   table's blanket `text-align: left` (the reason a bare .ar-aa__seencol rule did
+   nothing), exactly how the request log pins its own last column.
+   Same mono face, size and tone as the log's "Requested at", so a timestamp
+   looks the same wherever it appears. */
+/* Fixed width, in ch of the mono face, so both date columns are the SAME width
+   and neither reflows when "9:39 pm" becomes "10:33 pm". tabular-nums keeps the
+   digits themselves on a common grid, so the values line up down the column
+   rather than shimmering row to row. */
+/* 22ch is the width of a full "July 15, 2026 10:33 pm" in this face — wide
+   enough that the two columns stay identical and never reflow, tight enough
+   that right-aligning doesn't park a column of dead space between them (24ch
+   left ~3 characters of slack on each, which read as a gap). */
+.ar-act-table th.ar-aa__seencol, .ar-act-table td.ar-aa__seencol {
+  text-align: right; white-space: nowrap; width: 22ch; min-width: 22ch;
+  padding-right: 8px; font-variant-numeric: tabular-nums;
+}
+.ar-act-table td.ar-aa__seencol { color: var(--ar-ink-faint); font-family: var(--ar-mono); font-size: 11px; letter-spacing: -0.02em; }
+.ar-act-table th.ar-aa__seencol:last-child, .ar-act-table td.ar-aa__seencol:last-child { padding-right: 10px; }
 
 /* The sentence the whole feature exists to deliver: an application password keeps working
    after a password change, so an unrecognised one has to be revoked, not just noted. */
@@ -4168,3 +4315,47 @@ a.ar-about-proto__v:hover { text-decoration: underline; }
    The thumb is a fixed square so a portrait pick can't stretch the row. */
 .ar-media-pick { display: flex; align-items: center; gap: 10px; margin: 6px 0 4px; }
 .ar-media-pick__thumb { width: 48px; height: 48px; object-fit: cover; border-radius: 6px; border: 1px solid var(--ar-line); }
+
+
+/* ---- Agent Access: the event feed ----------------------------------------
+   Cards, not table rows. These events are heterogeneous — an ability run, a key
+   created, a probe turned away — and each is read on its own rather than
+   compared down a column, which is the one job a table does better. Every fact
+   still holds a fixed position inside the card, so the eye lands in the same
+   place on every row. Same palette throughout: one beige, one ink, no new hues. */
+.ar-aa__feed { list-style: none; margin: 14px 0 16px; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.ar-aa__card {
+  display: grid; align-items: center; gap: 14px;
+  grid-template-columns: 40px minmax(190px, 1.3fr) minmax(190px, 1.1fr) 82px 23ch 23ch;
+  padding: 14px 16px; border: 1px solid var(--ar-line); border-radius: var(--ar-radius);
+  background: var(--ar-surface);
+}
+.ar-aa__card.is-unseen { background: color-mix(in srgb, var(--ar-accent) 4.5%, var(--ar-surface)); }
+.ar-aa__card.is-refusal { border-left: 2px solid var(--ar-warn); }
+/* The kind's glyph in a soft disc — recognisable before a word is read. */
+.ar-aa__mark {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 34px; height: 34px; border-radius: 50%;
+  background: var(--ar-surface-2); color: var(--ar-ink-soft);
+}
+.ar-aa__ev { min-width: 0; }
+.ar-aa__whoblk { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.ar-aa__usesblk { display: flex; justify-content: flex-start; }
+/* The two stamps: a quiet label with the value beneath, fixed width so the pair
+   still lines up down the feed. */
+.ar-aa__seenblk { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.ar-aa__seenlab { font-size: 11px; color: var(--ar-ink-soft); }
+.ar-aa__seenval {
+  display: flex; align-items: center; gap: 6px;
+  font-family: var(--ar-mono); font-size: 11.5px; letter-spacing: -0.02em;
+  color: var(--ar-ink); font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.ar-aa__lineicon { flex: 0 0 auto; color: var(--ar-ink-faint); }
+/* Phones and narrow admin columns: the card stacks instead of scrolling
+   sideways — a card can reflow, which is exactly why it beats a table here. */
+@media (max-width: 1100px) {
+  .ar-aa__card { grid-template-columns: 40px minmax(0, 1fr) auto; }
+  .ar-aa__whoblk { grid-column: 2 / -1; }
+  .ar-aa__usesblk { grid-column: 2 / -1; }
+  .ar-aa__seenblk { grid-column: 2 / -1; flex-direction: row; align-items: baseline; gap: 8px; }
+}

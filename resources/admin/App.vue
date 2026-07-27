@@ -369,7 +369,7 @@ export default {
           },
           log: {
             title: 'Request Log',
-            description: 'Every request an agent made — filter by client and endpoint to see exactly what one bot fetched.',
+            description: 'Every request an agent made — filter by client and endpoint to see exactly what one bot fetched. Anything marked “refused” was turned away, not served.',
           },
           'agent-access': {
             title: 'Agent Access',
@@ -1794,7 +1794,7 @@ export default {
             @mouseenter="showRailTip($event, aeoNextTip)"
             @mouseleave="hideUaTip"
           >Next: {{ aeoNext.title }}</p>
-          <p v-else class="ar-rail-allgood">All rungs complete.</p>
+          <p v-else class="ar-rail-allgood"><span aria-hidden="true">✓</span> All good — nothing left to fix.</p>
         </div>
 
         <div class="ar-rail-card">
