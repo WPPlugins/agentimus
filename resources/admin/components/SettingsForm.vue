@@ -4,6 +4,7 @@ import SelectMenu from './SelectMenu.vue';
 import IpChecker from './IpChecker.vue';
 import ClientManager from './ClientManager.vue';
 import { bindDocEsc } from '../docEsc.js';
+import { confirm } from '../confirm.js';
 import { uaTip } from '../uaTip.js';
 import { formatDate, formatTime } from '../wpDate.js';
 
@@ -17,6 +18,9 @@ export default {
   mixins: [uaTip],
   props: {
     settings: { type: Object, required: true },
+    // Reveal signal (the form stays mounted behind v-show). Arriving re-fetches the
+    // token's last-used line, which otherwise sits frozen at its page-load state.
+    active: { type: Boolean, default: false },
     retentionChoices: { type: Array, default: () => [7, 14, 30, 60, 90, 180, 365] },
     maxRowsChoices: { type: Array, default: () => [10000, 25000, 50000, 100000, 250000] },
     busy: { type: Boolean, default: false },
@@ -76,6 +80,26 @@ export default {
       oauthChecking: false,
       oauthCheck: null,
       mcpCopied: false,
+      // The connection token (the primary connect path). `mcpTokenPlain` holds the
+      // plaintext for THIS page life only — the server keeps a fingerprint and can
+      // never show it again, so a reload legitimately loses it.
+      mcpToken: null,
+      mcpTokenPlain: '',
+      mcpTokenScope: 'read',
+      mcpTokenBusy: false,
+      mcpTokenError: '',
+      mcpTokenCopied: false,
+      // Connected agents — the OAuth grants the owner approved on the consent
+      // page. Each carries its own scope and its own revoke.
+      oauthGrants: [],
+      oauthBusy: '',
+      oauthError: '',
+      // The live last-call fact from /mcp-status; overrides the page-load copy.
+      mcpLiveLastCall: null,
+      // Which assistant's setup steps the help fold is showing.
+      mcpSetupPick: 'claude',
+      mcpRecipeCopied: false,
+      mcpCardCopied: '',
       // The MCP connect helper. The pasted/minted application password lives ONLY
       // in this component's state — never saved, never sent anywhere except into
       // the config text the user copies. Navigating away forgets it.
@@ -102,13 +126,21 @@ export default {
   },
   mounted() {
     window.addEventListener('resize', this.updateScrollHint);
+    window.addEventListener('focus', this.onWindowFocus);
+    document.addEventListener('visibilitychange', this.onWindowFocus);
     // Status probe for the MCP card — only meaningful for the SAVED state; a
     // freshly flipped toggle shows "turns on when you save" instead.
     this.mcpSavedEnabled = !!(this.settings && this.settings.enable_mcp_server);
-    if (this.mcpSavedEnabled) this.probeMcpStatus();
+    if (this.mcpSavedEnabled) {
+      this.probeMcpStatus();
+      this.loadMcpToken();
+      this.loadOauthGrants();
+    }
   },
   beforeUnmount() {
     window.removeEventListener('resize', this.updateScrollHint);
+    window.removeEventListener('focus', this.onWindowFocus);
+    document.removeEventListener('visibilitychange', this.onWindowFocus);
     if (this._unEscReset) this._unEscReset();
     if (this._unEscTaken) this._unEscTaken();
     if (this._unEscScope) this._unEscScope();
@@ -125,8 +157,25 @@ export default {
     busy(now, was) {
       if (was && !now) {
         this.mcpSavedEnabled = !!(this.settings && this.settings.enable_mcp_server);
-        if (this.mcpSavedEnabled) this.probeMcpStatus();
+        if (this.mcpSavedEnabled) {
+          this.probeMcpStatus();
+          this.loadMcpToken();
+          this.loadOauthGrants();
+        }
       }
+    },
+    // Same catch-up rule as the Agent Access screen: arriving at Settings re-reads
+    // the token's metadata, so "Not used yet" / "Last used…" tells today's truth,
+    // not the page-load's. (The plaintext is untouched — it only exists at creation.)
+    active(on) {
+      if (!on || !this.mcpSavedEnabled) return;
+      this.loadMcpToken();
+      this.loadOauthGrants(); // A connect approved in another tab shows up on arrival.
+    },
+    // Turning the write tier off must not leave a "read and write" choice
+    // selected — the walls moved, so the key's request follows them down.
+    'settings.enable_agent_writes'(on) {
+      if (!on && 'write' === this.mcpTokenScope) this.mcpTokenScope = 'read';
     },
     // A different key invalidates any test verdict on screen.
     mcpPassword() {
@@ -228,6 +277,201 @@ export default {
     // endpoint, username and the encoded login are all filled in here, in the
     // browser. Hand-computing base64 was the step users actually failed on
     // (and the shell trick for it doesn't exist on Windows).
+    // The connection-token cards. Each says how one client is added; the ones
+    // needing OAuth (Wave 2) are listed as coming, not hidden — the owner should
+    // see the whole map. `cmd` cards copy a line; `deep` cards open the editor.
+    mcpConnectCards() {
+      const url = (this.mcpServer && this.mcpServer.endpoint) || '';
+      const tok = this.mcpTokenPlain;
+      const auth = tok ? `Authorization: Bearer ${tok}` : 'Authorization: Bearer <TOKEN>';
+      return [
+        {
+          key: 'claude-code',
+          label: 'Claude Code',
+          kind: 'Terminal',
+          steps: ['Copy the command.', 'Run it in your terminal. Done.'],
+          copy: `claude mcp add --transport http agentimus ${url} --header "${auth}"`,
+        },
+        {
+          key: 'claude-desktop',
+          label: 'Claude Desktop',
+          kind: 'App',
+          steps: ['Settings → Connectors → Add custom connector.', 'Paste the address, then add the token when asked.'],
+          copy: url,
+        },
+        {
+          key: 'cursor',
+          label: 'Cursor',
+          kind: 'Editor',
+          steps: ['Click the button — Cursor opens, already filled in.', 'Confirm the install inside Cursor.'],
+          deeplink: this.cursorDeeplink,
+          deeplinkLabel: 'Add to Cursor',
+          note: 'Needs a recent Cursor — old versions ignore the button and show nothing.',
+        },
+        {
+          key: 'vscode',
+          label: 'VS Code',
+          kind: 'Editor',
+          steps: ['Click the button — VS Code opens, already filled in.', 'Confirm the install inside VS Code.'],
+          deeplink: this.vscodeDeeplink,
+          deeplinkLabel: 'Add to VS Code',
+        },
+        {
+          key: 'claude-ai',
+          label: 'Claude on claude.ai',
+          kind: 'Web · Mobile',
+          soon: 'Coming next: connect with a one-time approval — no token to paste.',
+        },
+        {
+          key: 'chatgpt',
+          label: 'ChatGPT',
+          kind: 'Web',
+          soon: 'Coming next: connect with a one-time approval — no token to paste.',
+        },
+        {
+          key: 'other',
+          label: 'Any MCP client',
+          kind: 'Generic',
+          steps: ['Server address: the line below.', `Send the token as ${auth}`],
+          copy: url,
+        },
+      ];
+    },
+    // One line per assistant that can reach this site — OAuth grants first
+    // (each its own identity), then the shared token as one row. The card's
+    // whole point: every key that opens the door is listed in ONE place, with
+    // the same exit next to it.
+    mcpConnections() {
+      const rows = this.oauthGrants.map((g) => ({
+        kind: 'grant',
+        id: g.clientId,
+        name: g.name,
+        host: g.host,
+        when: this.grantWhen(g),
+        live: !!g.lastUsed,
+        scope: g.scope,
+        grant: g,
+      }));
+      if (this.mcpToken) {
+        rows.push({
+          kind: 'token',
+          id: 'shared-token',
+          name: 'Shared token',
+          host: 'any assistant holding it',
+          when: this.mcpTokenLastUsedText
+            ? `Created ${this.mcpTokenCreatedText} · ${this.mcpTokenLastUsedText.replace(/^Last used /, 'last used ')}`
+            : `Created ${this.mcpTokenCreatedText} · not used yet`,
+          live: !!(this.mcpToken && this.mcpToken.last_used_at),
+          scope: this.mcpToken.scope,
+        });
+      }
+      return rows;
+    },
+    // "Running · 15 tools · last call 2 minutes ago" — the three status facts
+    // that used to be spread over a strip, a paragraph and a hint.
+    mcpToolCount() {
+      const n = this.mcpServer && this.mcpServer.toolCount;
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    },
+    // The setup recipe for the assistant picked in the help fold. Most entries
+    // are now "paste the address" — that is what OAuth bought us — so the
+    // token only appears where a client genuinely can't ask for approval.
+    mcpRecipe() {
+      const url = (this.mcpServer && this.mcpServer.endpoint) || '';
+      const tok = this.mcpTokenPlain;
+      const map = {
+        claude: {
+          title: 'Claude — web, desktop, mobile',
+          steps: [
+            'Settings → Connectors → Add custom connector.',
+            'Paste the address above. Claude opens a page on this site asking for your approval.',
+            'Approve, and Claude appears in Connected assistants.',
+          ],
+        },
+        'claude-code': {
+          title: 'Claude Code — terminal',
+          steps: ['Run this command.', 'Start Claude Code — it sends you here to approve.'],
+          copy: `claude mcp add --transport http agentimus ${url}`,
+        },
+        cursor: {
+          title: 'Cursor — editor',
+          steps: [
+            'Settings → MCP → add a server with the address above, no key.',
+            'Ask Cursor something about your site; it shows an Authenticate button.',
+            'Approve here, and Cursor is connected.',
+          ],
+          note: 'Needs a recent Cursor — old versions ignore MCP install links and show nothing.',
+        },
+        vscode: {
+          title: 'VS Code — editor',
+          steps: [
+            'Command Palette → MCP: Add Server → HTTP → paste the address above.',
+            'Confirm, then approve here when it asks.',
+          ],
+        },
+        chatgpt: {
+          title: 'ChatGPT — web, desktop & Codex',
+          steps: [
+            'In ChatGPT: Settings → Security → turn on “Developer mode”. It unlocks custom connectors (ChatGPT pauses its memory feature while it is on).',
+            'Plugins → the “+” button → paste the address above, keep Authentication on “OAuth”, and Create.',
+            '“Sign in with Agentimus” opens a page on this site — approve, and ChatGPT appears in Connected assistants.',
+            'Codex can’t ask for approval: create a token under “Shared token” below and send it as this header.',
+          ],
+          copy: tok ? `Authorization: Bearer ${tok}` : 'Authorization: Bearer <create a token below>',
+          note: 'Site behind Cloudflare? Free-plan “Bot Fight Mode” blocks ChatGPT’s calls with a 403 — turn it off for this to work. Verified July 2026.',
+        },
+        other: {
+          title: 'Any MCP client',
+          steps: [
+            'Give it the address above, over HTTP transport.',
+            'If it can ask for approval, it sends you here. If it cannot, create one under “Shared token” below and send it as a Bearer header.',
+          ],
+          copy: tok ? `Authorization: Bearer ${tok}` : '',
+        },
+      };
+      return map[this.mcpSetupPick] || map.claude;
+    },
+    // Cursor takes base64-encoded JSON; VS Code takes URL-encoded JSON. Both
+    // carry the header so the client arrives already authenticated.
+    mcpDeeplinkConfig() {
+      return {
+        type: 'http',
+        url: (this.mcpServer && this.mcpServer.endpoint) || '',
+        headers: { Authorization: `Bearer ${this.mcpTokenPlain}` },
+      };
+    },
+    cursorDeeplink() {
+      if (!this.mcpTokenPlain) return '';
+      const json = JSON.stringify(this.mcpDeeplinkConfig);
+      let b64;
+      try {
+        b64 = btoa(json);
+      } catch (e) {
+        b64 = btoa(unescape(encodeURIComponent(json)));
+      }
+      return `cursor://anysphere.cursor-deeplink/mcp/install?name=agentimus&config=${encodeURIComponent(b64)}`;
+    },
+    vscodeDeeplink() {
+      if (!this.mcpTokenPlain) return '';
+      const cfg = encodeURIComponent(JSON.stringify({ name: 'agentimus', ...this.mcpDeeplinkConfig }));
+      return `vscode:mcp/install?${cfg}`;
+    },
+    // "Read and write" can only be offered when the write tier is actually on —
+    // the token is a door key, the settings are the walls.
+    mcpWritesAvailable() {
+      return !!this.settings.enable_agent_writes;
+    },
+    mcpTokenCreatedText() {
+      if (!this.mcpToken) return '';
+      return formatDate(new Date(this.mcpToken.created_at * 1000));
+    },
+    // The line ThinkRank can't print: our own request log knows who called last.
+    mcpTokenLastUsedText() {
+      if (!this.mcpToken || !this.mcpToken.last_used_at) return '';
+      const who = (this.mcpToken.last_used_ua || '').trim();
+      const when = this.relTime(new Date(this.mcpToken.last_used_at * 1000).toISOString());
+      return who ? `Last used ${when} by ${who}` : `Last used ${when}`;
+    },
     mcpClients() {
       // Desktop-app agents lead (most Agentimus owners aren't coders), the
       // developer CLIs follow. Code editors (Cursor, VS Code, Windsurf) are
@@ -335,12 +579,21 @@ export default {
     // access, external clients only (credentialed runs). Silent when the site
     // can't know (no Abilities API hooks): absence of a claim, not a claim of absence.
     mcpLastCallText() {
-      const l = this.mcpServer && this.mcpServer.lastToolCall;
+      const l = this.mcpLiveLastCall || (this.mcpServer && this.mcpServer.lastToolCall);
       if (!l || !l.known) return '';
       if (!l.call) return 'No AI client has called a tool yet.';
       const key = l.call.key ? `key “${l.call.key}”` : 'a since-revoked key';
       const user = l.call.user ? ` (${l.call.user})` : '';
       return `Last AI tool call: ${this.relTime(l.call.at)} — ${key}${user}.`;
+    },
+    // The same fact, shortened for the status rail: the rail is scanned, not
+    // read, so it carries when and who — the full sentence lives in the log.
+    mcpRailCallText() {
+      const l = this.mcpLiveLastCall || (this.mcpServer && this.mcpServer.lastToolCall);
+      if (!l || !l.known) return '';
+      if (!l.call) return 'no assistant has called yet';
+      const who = l.call.key ? ` by ${l.call.key}` : '';
+      return `last call ${this.relTime(l.call.at)}${who}`;
     },
     // Where the config goes and what to do next — the part each tool does differently.
     mcpSnippetHint() {
@@ -886,6 +1139,131 @@ export default {
       clearTimeout(this._mcpCopyTimer);
       this._mcpCopyTimer = setTimeout(() => { this.mcpCopied = false; }, 2000);
     },
+    /* ---- connected agents (OAuth grants) -------------------------------- */
+    async loadOauthGrants() {
+      try {
+        const res = await this.api.getOauthGrants();
+        this.oauthGrants = (res && res.grants) || [];
+      } catch (e) {
+        this.oauthGrants = [];
+      }
+    },
+    // One assistant out, the others untouched — the reason per-agent grants
+    // exist at all. Same danger dialog as the token's kill switch.
+    async confirmRevokeGrant(grant) {
+      const ok = await confirm({
+        title: `Disconnect ${grant.name}?`,
+        message: `${grant.name} loses access right away. Every other connected assistant keeps working. It can connect again by asking for your approval.`,
+        confirmLabel: 'Disconnect',
+        cancelLabel: 'Cancel',
+        tone: 'danger',
+      });
+      if (ok) this.revokeOauthGrant(grant);
+    },
+    async revokeOauthGrant(grant) {
+      if (this.oauthBusy) return;
+      this.oauthBusy = grant.clientId;
+      this.oauthError = '';
+      try {
+        const res = await this.api.revokeOauthGrant(grant.clientId);
+        this.oauthGrants = (res && res.grants) || [];
+      } catch (e) {
+        this.oauthError = e.message || 'Could not disconnect that assistant.';
+      } finally {
+        this.oauthBusy = '';
+      }
+    },
+    // "Approved today · last used 2 minutes ago" — one line, two facts, and it
+    // says "not used yet" rather than inventing a time.
+    grantWhen(grant) {
+      const approved = `Approved ${formatDate(new Date(grant.approved * 1000))}`;
+      if (!grant.lastUsed) return `${approved} · not used yet`;
+      return `${approved} · last used ${this.relTime(new Date(grant.lastUsed * 1000).toISOString())}`;
+    },
+
+    /* ---- connection token ---------------------------------------------- */
+    async loadMcpToken() {
+      try {
+        const res = await this.api.getMcpToken();
+        this.mcpToken = (res && res.token) || null;
+        if (this.mcpToken) this.mcpTokenScope = this.mcpToken.scope;
+      } catch (e) {
+        this.mcpToken = null;
+      }
+    },
+    // Create or rotate — the same act. Rotating ends every current connection,
+    // so the button that calls this says so.
+    async createMcpToken() {
+      if (this.mcpTokenBusy) return;
+      this.mcpTokenBusy = true;
+      this.mcpTokenError = '';
+      try {
+        const res = await this.api.createMcpToken(this.mcpTokenScope);
+        this.mcpTokenPlain = (res && res.plaintext) || '';
+        this.mcpToken = (res && res.token) || null;
+      } catch (e) {
+        this.mcpTokenError = e.message || 'Could not create the token.';
+      } finally {
+        this.mcpTokenBusy = false;
+      }
+    },
+    // Rotation is as final as disconnection for every currently connected
+    // assistant, so it earns the same dialog — and the warning lives THERE,
+    // not in a hint line beside the button.
+    async confirmRotateMcpToken() {
+      const ok = await confirm({
+        title: 'Rotate the connection token?',
+        message: 'Rotating ends every current connection at once. Assistants can only reconnect with the new token.',
+        confirmLabel: 'Rotate Token',
+        cancelLabel: 'Cancel',
+        tone: 'danger',
+      });
+      if (ok) this.createMcpToken();
+    },
+    // The kill switch goes through the shared danger dialog — a quiet inline
+    // confirm proved missable in the very first review walk.
+    async confirmRevokeMcpToken() {
+      const ok = await confirm({
+        title: 'Disconnect every assistant?',
+        message: 'The connection token stops working right away. Every assistant using it loses access until you create a new token.',
+        confirmLabel: 'Disconnect Everything',
+        cancelLabel: 'Cancel',
+        tone: 'danger',
+      });
+      if (ok) this.revokeMcpToken();
+    },
+    async revokeMcpToken() {
+      if (this.mcpTokenBusy) return;
+      this.mcpTokenBusy = true;
+      this.mcpTokenError = '';
+      try {
+        await this.api.revokeMcpToken();
+        this.mcpToken = null;
+        this.mcpTokenPlain = '';
+      } catch (e) {
+        this.mcpTokenError = e.message || 'Could not disconnect.';
+      } finally {
+        this.mcpTokenBusy = false;
+      }
+    },
+    async copyMcpTokenPlain() {
+      if (!(await this.copyPlainText(this.mcpTokenPlain))) return;
+      this.mcpTokenCopied = true;
+      clearTimeout(this._mcpTokenCopyTimer);
+      this._mcpTokenCopyTimer = setTimeout(() => { this.mcpTokenCopied = false; }, 2000);
+    },
+    async copyMcpRecipe() {
+      if (!(await this.copyPlainText(this.mcpRecipe.copy || ''))) return;
+      this.mcpRecipeCopied = true;
+      clearTimeout(this._mcpRecipeTimer);
+      this._mcpRecipeTimer = setTimeout(() => { this.mcpRecipeCopied = false; }, 2000);
+    },
+    async copyMcpCard(card) {
+      if (!card.copy || !(await this.copyPlainText(card.copy))) return;
+      this.mcpCardCopied = card.key;
+      clearTimeout(this._mcpCardCopyTimer);
+      this._mcpCardCopyTimer = setTimeout(() => { this.mcpCardCopied = ''; }, 2000);
+    },
     async copyMcpSnippet() {
       if (!(await this.copyPlainText(this.mcpSnippet))) return;
       this.mcpSnippetCopied = true;
@@ -935,11 +1313,24 @@ export default {
     // the browser logs as a red console error on every admin load. The status route
     // reports the same liveness (is our MCP route registered?) server-side, with a
     // clean 200 via the nonce — so the console stays quiet.
+    // Approving happens in ANOTHER window — the assistant's app, or a consent tab.
+    // So the moment this window gets focus back is exactly the moment the card is
+    // most likely to be lying. Cheaper and calmer than polling: no timers, no
+    // requests while the owner is elsewhere.
+    onWindowFocus() {
+      if (document.hidden || !this.active || !this.mcpSavedEnabled) return;
+      this.probeMcpStatus();
+      this.loadOauthGrants();
+      this.loadMcpToken();
+    },
     async probeMcpStatus() {
       this.mcpProbe = 'checking';
       try {
         const res = await this.api.getMcpStatus();
         this.mcpProbe = res && res.running ? 'running' : 'unreachable';
+        // The probe carries the live last-call fact too, so the status rail
+        // stops quoting whatever was true when the page loaded.
+        if (res && res.lastToolCall) this.mcpLiveLastCall = res.lastToolCall;
       } catch (e) {
         this.mcpProbe = 'unreachable';
       }
@@ -1616,54 +2007,16 @@ export default {
         </label>
       </section>
 
-      <!-- Browser tools (WebMCP) — master toggle + per-tool expose/hide - -->
-      <section id="ar-sec-webmcp" class="ar-card">
-        <h2 class="ar-card__title">Browser Tools <span class="ar-card__tag">experimental</span></h2>
-        <p class="ar-card__lead">
-          Lets an AI agent working inside a browser call your site’s read-only tools (like site
-          search) directly, via the emerging <strong>WebMCP</strong> browser standard. It adds a
-          tiny script that does nothing in browsers without support. Off by default — turn it on
-          only to be an early adopter.
-        </p>
-
-        <label id="ar-feat-enable_webmcp" class="ar-toggle">
-          <input v-model="settings.enable_webmcp" type="checkbox" />
-          <span class="ar-toggle__track" aria-hidden="true"></span>
-          <span class="ar-toggle__text">
-            <strong>Offer browser tools to AI agents</strong>
-            <small>Registers the read-only tools below with the browser, for agents that support WebMCP.</small>
-          </span>
-        </label>
-
-        <div :inert="!settings.enable_webmcp" class="ar-webmcp-tools">
-          <p v-if="!webmcpTools.length" class="ar-field__hint">No browser tools are registered yet.</p>
-          <template v-else>
-            <p class="ar-webmcp-tools__head">
-              Tools offered to agents — turn one off to hide it (it won’t be registered with the browser at all).
-            </p>
-            <label v-for="t in webmcpTools" :key="t.name" class="ar-toggle ar-toggle--nested">
-              <input type="checkbox" :checked="isToolExposed(t.name)" @change="toggleToolHidden(t.name)" />
-              <span class="ar-toggle__track" aria-hidden="true"></span>
-              <span class="ar-toggle__text">
-                <strong><code>{{ t.name }}</code></strong>
-                <small>{{ t.description }}</small>
-              </span>
-            </label>
-          </template>
-        </div>
-      </section>
-
       <!-- MCP server — master toggle + connection details --------------- -->
       <section id="ar-sec-mcp" class="ar-card">
         <h2 class="ar-card__title">MCP Server <span class="ar-card__tag">experimental</span></h2>
         <p class="ar-card__lead">
-          Lets AI tools you already use — Claude Desktop, the ChatGPT app (through its Codex
-          side), Claude Code, the Codex CLI — talk to this site over the
-          <strong>Model Context Protocol</strong>. A connected tool acts as your WordPress
-          user: it signs in first, and it can only do what that user could on these
-          screens — reading only, unless you also allow writing below. Nothing becomes
-          public. (ChatGPT’s own connector screen can’t connect — it’s OAuth-only; its
-          Codex side is the way in.)
+          Lets AI assistants you already use — Claude, Cursor, ChatGPT and others — use this
+          site’s tools over the <strong>Model Context Protocol</strong>. Most of them ask you
+          for approval and you say yes; the ones that can’t ask use a token instead. Either
+          way a connected assistant acts as your WordPress user: it can only do what that user
+          could on these screens — reading only, unless you allow writing below. Nothing
+          becomes public.
         </p>
 
         <p v-if="mcpServer.abilitiesAvailable === false" class="ar-field__hint">
@@ -1680,7 +2033,7 @@ export default {
           <span class="ar-toggle__track" aria-hidden="true"></span>
           <span class="ar-toggle__text">
             <strong>Run the Agentimus MCP server</strong>
-            <small>Every call needs a WordPress login (an application password works) and the same permissions as these admin screens. Read-only tools, unless you allow writing below.</small>
+            <small>Every call signs in first — by your approval, a token, or an application password — and gets the same permissions as these admin screens. Read-only tools, unless you allow writing below.</small>
           </span>
         </label>
 
@@ -1712,43 +2065,248 @@ export default {
           <!-- Status: is the server actually answering, and has anything used it?
                The probe runs in the browser because the adapter's state genuinely
                cannot be known during an admin page load (it boots on rest_api_init). -->
-          <div class="ar-mcp-status">
-            <p class="ar-mcp-status__state" :data-state="mcpStatus">
-              <span class="ar-mcp-status__dot" aria-hidden="true"></span>
-              <template v-if="mcpStatus === 'running'">Running — the address answers and asks callers to sign in.</template>
-              <template v-else-if="mcpStatus === 'unsaved'">Turns on when you save.</template>
-              <template v-else-if="mcpStatus === 'unreachable'">Not answering — the address returned “not found”. Re-save the settings; if it persists, something in front of the site may be caching REST responses.</template>
-              <template v-else>Checking the server…</template>
-            </p>
-            <p v-if="mcpLastCallText" class="ar-mcp-status__last">
-              {{ mcpLastCallText }} <a href="#agent-access">Agent Access →</a>
-            </p>
+          <div class="ar-mcp-rail" :data-state="mcpStatus">
+            <span class="ar-mcp-rail__dot" aria-hidden="true"></span>
+            <strong v-if="mcpStatus === 'running'">Running</strong>
+            <strong v-else-if="mcpStatus === 'unsaved'">Turns on when you save</strong>
+            <strong v-else-if="mcpStatus === 'unreachable'">Not answering</strong>
+            <strong v-else>Checking…</strong>
+            <template v-if="mcpStatus === 'running' && mcpToolCount">
+              <span class="ar-mcp-rail__sep" aria-hidden="true">·</span><span>{{ mcpToolCount }} tools</span>
+            </template>
+            <template v-if="mcpRailCallText">
+              <span class="ar-mcp-rail__sep" aria-hidden="true">·</span><span>{{ mcpRailCallText }}</span>
+            </template>
+            <a href="#agent-access">See every call in Agent Access →</a>
           </div>
-          <p v-if="mcpEndpointInsecure" class="ar-field__hint">
-            The address is plain <code>http://</code> — many AI clients refuse insecure
-            connections to anything but a local machine. Fine for local development; a live
-            site needs HTTPS (WordPress won’t issue application passwords without it anyway).
+          <p v-if="mcpStatus === 'unreachable'" class="ar-field__hint">
+            The address returned “not found”. Re-save the settings; if it persists, something in
+            front of the site may be caching REST responses.
           </p>
 
-          <!-- ① the tool -->
-          <div class="ar-mcp-step">
-            <p class="ar-mcp-step__head"><span class="ar-mcp-step__n" aria-hidden="true">1</span>Pick your AI tool</p>
-            <div class="ar-rev-tabs ar-mcp-tabs" role="tablist" aria-label="AI tool">
+          <!-- The address is the setup now: an assistant that can ask for approval
+               needs nothing else from this screen. -->
+          <div class="ar-mcp-addr">
+            <p class="ar-mcp-eyebrow">Your server address</p>
+            <div class="ar-mcp-addr__row">
+              <code class="ar-mcp-addr__url">{{ mcpServer.endpoint }}</code>
+              <button type="button" class="ar-btn ar-btn--ghost ar-btn--small" @click="copyMcpEndpoint">
+                {{ mcpCopied ? 'Copied' : 'Copy' }}
+              </button>
+            </div>
+            <p class="ar-field__hint ar-mcp-addr__hint">
+              Give this to an assistant and it asks you for approval — nothing to paste back.
+              Assistants that can’t do that need a token instead; see <em>Setting up an assistant</em> below.
+            </p>
+            <p v-if="mcpEndpointInsecure" class="ar-field__hint">
+              The address is plain <code>http://</code> — many AI clients refuse insecure
+              connections to anything but a local machine. Fine for local development; a live
+              site needs HTTPS.
+            </p>
+          </div>
+
+          <!-- The connection token: one revocable secret for every client.
+               Created here, shown once, and capped by the write tier above. -->
+          <!-- The roster: every key that can reach this site, in one place, each
+               with the same exit beside it. The loudest block on the card. -->
+          <div class="ar-mcp-roster">
+            <p class="ar-mcp-roster__head">
+              Connected assistants
+              <span class="ar-mcp-roster__count" :class="{ 'is-zero': !mcpConnections.length }">{{ mcpConnections.length }}</span>
+            </p>
+            <p v-if="mcpConnections.length" class="ar-field__hint ar-mcp-roster__note">
+              The assistants you approved, plus the shared token. Disconnecting one
+              leaves the others working. Application passwords have their own section below.
+            </p>
+
+            <ul v-if="mcpConnections.length" class="ar-grants">
+              <li v-for="c in mcpConnections" :key="c.id" class="ar-grant">
+                <span class="ar-grant__dot" :class="{ 'is-idle': !c.live }" aria-hidden="true"></span>
+                <span class="ar-grant__who">
+                  <strong>{{ c.name }}</strong>
+                  <span v-if="c.host" class="ar-grant__host">{{ c.host }}</span>
+                  <span class="ar-grant__how">{{ c.kind === 'token' ? 'token' : 'approval' }}</span>
+                  <small>{{ c.when }}</small>
+                </span>
+                <span
+                  class="ar-grant__scope"
+                  :class="{ 'is-write': c.scope === 'write', 'is-token': c.kind === 'token' }"
+                >{{ c.scope === 'write' ? 'Read · Write' : 'Read only' }}</span>
+                <button
+                  v-if="c.kind === 'grant'"
+                  type="button"
+                  class="ar-btn ar-btn--danger ar-btn--small"
+                  :disabled="oauthBusy === c.id"
+                  @click="confirmRevokeGrant(c.grant)"
+                >{{ oauthBusy === c.id ? 'Disconnecting…' : 'Disconnect' }}</button>
+                <button
+                  v-else
+                  type="button"
+                  class="ar-btn ar-btn--danger ar-btn--small"
+                  :disabled="mcpTokenBusy"
+                  @click="confirmRevokeMcpToken"
+                >Revoke</button>
+              </li>
+            </ul>
+
+            <p v-else class="ar-mcp-roster__empty">
+              <strong>No assistant is connected yet.</strong>
+              Give an assistant the address above — it will ask for your approval, and appear here.
+            </p>
+
+            <p v-if="oauthError" class="ar-field__hint ar-mcp-key__err" role="alert">{{ oauthError }}</p>
+            <p v-if="mcpToken" class="ar-field__hint ar-mcp-roster__note">
+              <em>Revoke</em> ends every connection using the shared token at once. To swap
+              it for a fresh secret instead, rotate it in the <em>Shared token</em> section below.
+            </p>
+          </div>
+
+          <!-- Setup help: folded, and only ever shows the steps for the ONE
+               assistant you picked. The owner never learns our taxonomy. -->
+          <details class="ar-mcp-adv">
+            <summary>Setting up an assistant <span class="ar-mcp-adv__aside">— pick yours for exact steps</span></summary>
+            <div class="ar-mcp-picker" role="group" aria-label="Your assistant">
               <button
-                v-for="c in mcpClients"
-                :key="c.key"
+                v-for="p in [
+                  { key: 'claude', label: 'Claude', kind: 'web · desktop · mobile' },
+                  { key: 'claude-code', label: 'Claude Code', kind: 'terminal' },
+                  { key: 'cursor', label: 'Cursor', kind: 'editor' },
+                  { key: 'vscode', label: 'VS Code', kind: 'editor' },
+                  { key: 'chatgpt', label: 'ChatGPT', kind: 'web · desktop · Codex' },
+                  { key: 'other', label: 'Something else', kind: 'any MCP client' },
+                ]"
+                :key="p.key"
                 type="button"
-                class="ar-rev-tab"
-                :class="{ 'is-active': mcpClient === c.key }"
-                role="tab"
-                :aria-selected="mcpClient === c.key"
-                @click="pickMcpClient(c.key)"
-              >{{ c.label }}</button>
+                class="ar-mcp-pick"
+                :class="{ 'is-on': mcpSetupPick === p.key }"
+                :aria-pressed="mcpSetupPick === p.key"
+                @click="mcpSetupPick = p.key"
+              >{{ p.label }}<small>{{ p.kind }}</small></button>
+            </div>
+            <div class="ar-mcp-recipe">
+              <p class="ar-mcp-eyebrow">{{ mcpRecipe.title }}</p>
+              <ol class="ar-mcp-recipe__steps">
+                <li v-for="(s, i) in mcpRecipe.steps" :key="i">{{ s }}</li>
+              </ol>
+              <div v-if="mcpRecipe.copy" class="ar-mcp-addr__row">
+                <code class="ar-mcp-addr__url">{{ mcpRecipe.copy }}</code>
+                <button type="button" class="ar-btn ar-btn--ghost ar-btn--small" @click="copyMcpRecipe">
+                  {{ mcpRecipeCopied ? 'Copied' : 'Copy' }}
+                </button>
+              </div>
+              <p v-if="mcpRecipe.note" class="ar-field__hint">{{ mcpRecipe.note }}</p>
+            </div>
+          </details>
+
+          <!-- Fallbacks for assistants that can't ask for approval themselves. -->
+          <details class="ar-mcp-adv">
+            <summary>Shared token <span class="ar-mcp-adv__aside">— for assistants that can’t ask for approval</span></summary>
+            <div class="ar-mcp-step ar-mcp-token">
+            <p class="ar-field__hint ar-mcp-token__lead">
+              A <strong>shared token</strong> is one secret any assistant can hold. Use it when an
+              assistant can’t ask for your approval itself.
+            </p>
+
+            <!-- No token yet: choose what it may do, then create it. -->
+            <template v-if="!mcpToken">
+              <div class="ar-mcp-scopes" role="radiogroup" aria-label="What the assistant may do">
+                <label class="ar-mcp-scope-opt" :class="{ 'is-sel': mcpTokenScope === 'read' }">
+                  <input v-model="mcpTokenScope" type="radio" value="read" name="ar-mcp-scope" />
+                  <span class="ar-mcp-scope-opt__body">
+                    <strong>Read only</strong>
+                    <small>The assistant can look things up. It can never change anything.</small>
+                  </span>
+                </label>
+                <label
+                  class="ar-mcp-scope-opt"
+                  :class="{ 'is-sel': mcpTokenScope === 'write', 'is-off': !mcpWritesAvailable }"
+                >
+                  <input v-model="mcpTokenScope" type="radio" value="write" name="ar-mcp-scope" :disabled="!mcpWritesAvailable" />
+                  <span class="ar-mcp-scope-opt__body">
+                    <strong>Read and write</strong>
+                    <small v-if="mcpWritesAvailable">Can also draft and edit — always within the write settings above.</small>
+                    <small v-else>Turn on “Let connected agents write” above to offer this.</small>
+                  </span>
+                </label>
+              </div>
+              <div class="ar-mcp-token__actions">
+                <button type="button" class="ar-btn" :disabled="mcpTokenBusy" @click="createMcpToken">
+                  {{ mcpTokenBusy ? 'Creating…' : 'Create connection token' }}
+                </button>
+              </div>
+            </template>
+
+            <!-- Just created: the one and only sighting of the secret. -->
+            <div v-if="mcpTokenPlain" class="ar-mcp-token__once">
+              <div class="ar-mcp-token__row">
+                <code class="ar-mcp-token__value">{{ mcpTokenPlain }}</code>
+                <button type="button" class="button button-small" @click="copyMcpTokenPlain">
+                  {{ mcpTokenCopied ? 'Copied' : 'Copy' }}
+                </button>
+              </div>
+              <p class="ar-field__hint">
+                <strong>Shown once.</strong> Copy it now — Agentimus keeps only a fingerprint, so it
+                cannot show it again. Lost it? Rotate and get a new one.
+              </p>
+            </div>
+
+            <!-- A token exists: it has its row in the roster above, so this is
+                 only the two dangerous buttons. -->
+            <template v-if="mcpToken">
+              <p class="ar-field__hint">
+                A shared token is active — see it in <strong>Connected assistants</strong> above.
+                Rotating gives you a fresh secret and ends every connection using the old one.
+              </p>
+              <div class="ar-mcp-token__actions">
+                <button type="button" class="ar-btn ar-btn--ghost" :disabled="mcpTokenBusy" @click="confirmRotateMcpToken">Rotate Token</button>
+                <button type="button" class="ar-btn ar-btn--danger" :disabled="mcpTokenBusy" @click="confirmRevokeMcpToken">Revoke Token</button>
+              </div>
+            </template>
+            <p v-if="mcpTokenError" class="ar-field__hint ar-mcp-key__err" role="alert">{{ mcpTokenError }}</p>
+            <p v-if="mcpToken && !mcpTokenPlain" class="ar-field__hint">
+              Setup lines that need the secret itself can only show it at creation.
+              Rotate for a fresh one — every connection using the old token ends when you do.
+            </p>
+            <div v-if="mcpTokenPlain" class="ar-mcp-cards">
+              <div v-for="card in mcpConnectCards.filter((c) => c.deeplink)" :key="card.key" class="ar-mcp-card">
+                <h4 class="ar-mcp-card__title">{{ card.label }} <span class="ar-mcp-card__kind">one-click, with this token</span></h4>
+                <div class="ar-mcp-card__copyrow">
+                  <a class="ar-btn ar-btn--ghost ar-mcp-card__deeplink" :href="card.deeplink">{{ card.deeplinkLabel }}</a>
+                </div>
+              </div>
             </div>
           </div>
 
-          <!-- ② the key. One click mints an application password for the signed-in
-               user via core's own endpoint; pasting an existing one works too. -->
+          </details>
+
+          <!-- The per-client path: one application password per tool, for owners
+               who want to revoke tools individually. Its own fold — it carries a
+               four-step setup, and burying that under a shared summary made one
+               fold look like two features wearing the same coat. -->
+          <details class="ar-mcp-adv">
+            <summary>Application passwords <span class="ar-mcp-adv__aside">— one key per assistant</span></summary>
+          <div class="ar-mcp-step ar-mcp-apppw">
+            <p class="ar-field__hint">
+              A separate WordPress application password per assistant. More to manage, but you can
+              revoke one assistant without disturbing the others.
+            </p>
+
+            <div class="ar-mcp-step">
+              <p class="ar-mcp-step__head"><span class="ar-mcp-step__n" aria-hidden="true">1</span>Pick your AI tool</p>
+              <div class="ar-rev-tabs ar-mcp-tabs" role="tablist" aria-label="AI tool">
+                <button
+                  v-for="c in mcpClients"
+                  :key="c.key"
+                  type="button"
+                  class="ar-rev-tab"
+                  :class="{ 'is-active': mcpClient === c.key }"
+                  role="tab"
+                  :aria-selected="mcpClient === c.key"
+                  @click="pickMcpClient(c.key)"
+                >{{ c.label }}</button>
+              </div>
+            </div>
+
           <div class="ar-mcp-step">
             <p class="ar-mcp-step__head">
               <span class="ar-mcp-step__n" aria-hidden="true">2</span>Give it a key
@@ -1913,23 +2471,57 @@ export default {
               the user and key it signed in with.
             </p>
           </div>
+          </div>
+          </details>
 
           <!-- The raw facts, for the 1% who need them. -->
           <details class="ar-mcp-adv">
-            <summary>Advanced — address &amp; transport</summary>
-            <p class="ar-mcp-connect__endpoint">
-              <code>{{ mcpServer.endpoint }}</code>
-              <button type="button" class="button button-small" @click="copyMcpEndpoint">
-                {{ mcpCopied ? 'Copied' : 'Copy' }}
-              </button>
-            </p>
+            <summary>Advanced <span class="ar-mcp-adv__aside">— transport &amp; sign-in</span></summary>
             <p class="ar-field__hint">
-              Transport: <strong>Streamable HTTP</strong> (MCP). Sign-in: <strong>HTTP Basic</strong> —
-              WordPress username + application password, as an <code>Authorization: Basic …</code>
-              header. The full facts, including a bridge for stdio-only tools, are under
-              “Other tools” in step 1.
+              Transport: <strong>Streamable HTTP</strong> (MCP). Sign-in, in the order the server
+              tries them: an <strong>approved connection</strong> (OAuth 2.1 with PKCE), the
+              <strong>shared token</strong> as a Bearer header, or an
+              <strong>application password</strong> over HTTP Basic. A stdio-only tool needs a
+              bridge — see the setup steps for “Something else”.
             </p>
           </details>
+        </div>
+      </section>
+
+      <!-- Browser tools (WebMCP) — master toggle + per-tool expose/hide - -->
+      <section id="ar-sec-webmcp" class="ar-card">
+        <h2 class="ar-card__title">Browser Tools <span class="ar-card__tag">experimental</span></h2>
+        <p class="ar-card__lead">
+          Lets an AI agent working inside a browser call your site’s read-only tools (like site
+          search) directly, via the emerging <strong>WebMCP</strong> browser standard. It adds a
+          tiny script that does nothing in browsers without support. Off by default — turn it on
+          only to be an early adopter.
+        </p>
+
+        <label id="ar-feat-enable_webmcp" class="ar-toggle">
+          <input v-model="settings.enable_webmcp" type="checkbox" />
+          <span class="ar-toggle__track" aria-hidden="true"></span>
+          <span class="ar-toggle__text">
+            <strong>Offer browser tools to AI agents</strong>
+            <small>Registers the read-only tools below with the browser, for agents that support WebMCP.</small>
+          </span>
+        </label>
+
+        <div :inert="!settings.enable_webmcp" class="ar-webmcp-tools">
+          <p v-if="!webmcpTools.length" class="ar-field__hint">No browser tools are registered yet.</p>
+          <template v-else>
+            <p class="ar-webmcp-tools__head">
+              Tools offered to agents — turn one off to hide it (it won’t be registered with the browser at all).
+            </p>
+            <label v-for="t in webmcpTools" :key="t.name" class="ar-toggle ar-toggle--nested">
+              <input type="checkbox" :checked="isToolExposed(t.name)" @change="toggleToolHidden(t.name)" />
+              <span class="ar-toggle__track" aria-hidden="true"></span>
+              <span class="ar-toggle__text">
+                <strong><code>{{ t.name }}</code></strong>
+                <small>{{ t.description }}</small>
+              </span>
+            </label>
+          </template>
         </div>
       </section>
 

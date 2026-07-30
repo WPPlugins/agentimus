@@ -53,6 +53,8 @@ use Agentimus\BotVerifier;
 use Agentimus\Activity\Referrals;
 use Agentimus\Activity\Repository;
 use Agentimus\AgentAccess\Module as AgentAccess;
+use Agentimus\McpToken;
+use Agentimus\Oauth;
 use Agentimus\Visibility\Store as VisibilityStore;
 use Agentimus\Visibility\Settings as VisibilitySettings;
 
@@ -91,6 +93,46 @@ final class Registrar {
 		add_action( 'wp_abilities_api_init', array( $this, 'register_abilities' ) );
 		// Expose the read set to external AI agents when the MCP Adapter is installed.
 		add_action( 'mcp_adapter_init', array( $this, 'register_mcp_server' ) );
+		// Hide write tools from a read-scoped caller. The server is registered before
+		// the request is authenticated, so the tool list can only be narrowed HERE,
+		// per request, once we know which key knocked.
+		add_filter( 'mcp_adapter_tools_list', array( $this, 'filter_tools_for_scope' ), 10, 1 );
+	}
+
+	/**
+	 * Narrow the advertised tool list to what THIS request may actually run.
+	 *
+	 * The permission gate already refuses a write from a read-only key, so this
+	 * changes no security boundary — it changes what the assistant is told. A
+	 * read-only Claude that can see "Create a post" will eventually try it and
+	 * collect a "Permission denied"; showing it nine honest tools instead of
+	 * fourteen half-open ones is the difference between a scope the owner chose
+	 * and a scope the assistant discovers by bumping into walls.
+	 *
+	 * @param array $tools Tool DTOs the adapter is about to return.
+	 * @return array
+	 */
+	public function filter_tools_for_scope( $tools ) {
+		if ( McpToken::request_allows_writes() && Oauth\Server::request_allows_writes() ) {
+			return $tools;
+		}
+		$write = array();
+		foreach ( self::WRITE_SLUGS as $slug ) {
+			// Tool names reach the wire with the category separator normalised.
+			$write[] = self::CATEGORY . '/' . $slug;
+			$write[] = self::CATEGORY . '-' . $slug;
+		}
+		return array_values(
+			array_filter(
+				(array) $tools,
+				static function ( $tool ) use ( $write ) {
+					if ( ! is_object( $tool ) || ! method_exists( $tool, 'getName' ) ) {
+						return true; // Unknown shape — never drop it on a guess.
+					}
+					return ! in_array( $tool->getName(), $write, true );
+				}
+			)
+		);
 	}
 
 	/**
@@ -769,9 +811,12 @@ final class Registrar {
 	 * owner turned the write tier on), filterable so an owner can trim what leaves
 	 * the admin boundary.
 	 *
+	 * Public so the settings card can state how many tools an assistant would
+	 * actually get — the same list, never a second hard-coded count.
+	 *
 	 * @return string[]
 	 */
-	private function mcp_abilities() {
+	public function mcp_abilities() {
 		$names = array(
 			self::CATEGORY . '/read-readiness',
 			self::CATEGORY . '/read-ai-visibility',
@@ -782,6 +827,11 @@ final class Registrar {
 			self::CATEGORY . '/preview-schema',
 			self::CATEGORY . '/preview-markdown',
 			self::CATEGORY . '/scan-exposed-files',
+			// Promised to agents since 1.30.0 ("connected agents get the same
+			// suggestions through a read-only MCP tool") but never added to this
+			// list, so the tool the release notes described did not exist on the
+			// server. Read-only and permission-gated like the rest.
+			self::CATEGORY . '/suggest-internal-links',
 		);
 		if ( $this->settings->enabled( 'enable_agent_writes' ) ) {
 			foreach ( self::WRITE_SLUGS as $slug ) {
@@ -889,6 +939,15 @@ final class Registrar {
 			AgentAccess::observe_own_ability( $name );
 			return $execute( $input );
 		};
+
+		// The scope caps: a read-only connection token or a read-only OAuth
+		// grant cannot run ANY write ability, current or future — enforced
+		// here so no individual ability ever has to remember it. The two
+		// gates compose; every other auth path passes through both untouched.
+		if ( ! $readonly ) {
+			$permission = McpToken::gate_write_permission( $permission );
+			$permission = Oauth\Server::gate_write_permission( $permission );
+		}
 
 		wp_register_ability(
 			$name,

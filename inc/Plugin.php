@@ -90,8 +90,12 @@ final class Plugin {
 		CachePurge::boot();
 		MarkdownCache::register();
 		BotRanges::boot(); // Daily refresh of published bot-IP-range files (self-heals its schedule).
+		RouteProbe::watch(); // Async self-check of /llms.txt and the home <head>; re-queued when the plugin/theme mix changes.
+		McpToken::watch(); // Bearer connection-token auth, honored only on the MCP route.
+		Oauth\Server::watch(); // OAuth access-token auth — same route, next seat in the inspector line.
 
 		( new Endpoints( $this->settings ) )->register();
+		( new Oauth\Consent( $this->settings ) )->register(); // The /agentimus/connect consent page.
 		( new Tombstones() )->register(); // Records removals for the change feed (self-gates on enable_changes).
 		( new Schema( $this->settings ) )->register();
 		( new Seo( $this->settings ) )->register(); // Solo-mode head output (per-page SEO title; cards + canonical land here). Stands down at request time when an SEO suite is active.
@@ -275,7 +279,12 @@ final class Plugin {
 		$nested = Discovery\WellKnown::nested_routes();
 		sort( $routed );
 		sort( $nested );
-		return AGENTIMUS_VERSION . ':' . md5( implode( ',', $routed ) . '|' . implode( ',', $nested ) );
+		// The OAuth consent page is a rewrite too. Version alone would carry a
+		// release across, but a rule that isn't in the fingerprint is a rule
+		// that can change without healing — and a consent page that 404s is a
+		// connect flow that dies with no error to read.
+		$pages = array( Oauth\Consent::QUERY_VAR );
+		return AGENTIMUS_VERSION . ':' . md5( implode( ',', $routed ) . '|' . implode( ',', $nested ) . '|' . implode( ',', $pages ) );
 	}
 
 	/**
@@ -341,6 +350,7 @@ final class Plugin {
 		Visibility\Module::unschedule();
 		Digest\Module::unschedule();
 		BotRanges::clear_schedule();
+		RouteProbe::clear_schedule();
 		wp_clear_scheduled_hook( 'agentimus_warm_llms_full' );
 		wp_clear_scheduled_hook( Visibility\Module::HOOK_ONCE ); // the one-off "run now" event, if queued.
 		self::flush_rewrites_in_context();
