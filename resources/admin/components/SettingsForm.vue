@@ -69,6 +69,35 @@ export default {
       verAddBusy: false, // Probing the ranges URL server-side before accepting it.
       verAddError: '', // The probe's verdict when the URL didn't check out.
       digestTestSending: false, // The weekly-email "send a test" button's in-flight lock.
+      // The Cloudflare data source (Data sources group). Status is fetched lazily,
+      // the first time that group is opened — most visits never need it.
+      cf: null, // The /cloudflare status payload, or null before the first load.
+      cfToken: '', // The paste field. Sent once on Connect, then cleared — never stored client-side.
+      cfConnecting: false,
+      cfDisconnecting: false,
+      cfError: '', // The last connect/disconnect failure, shown above the field.
+      cfJustConnected: false, // Shows the "first numbers are in" pointer right after a connect.
+      cfChecked: false, // False until the first status read answers — the UI must not claim "Not connected" while still asking.
+      cfConflicts: [], // EVERY active conflict, hidden-on-log or not — this ledger empties only when situations really end.
+      bing: null, // Bing connection status (never the key).
+      bingChecked: false, // Same three-state honesty as the Cloudflare rail.
+      bingCode: '', // The msvalidate paste field; cleared after save.
+      bingKey: '', // The API key paste field. Sent once on Connect, then cleared.
+      bingSavingCode: false,
+      bingConnecting: false,
+      bingDisconnecting: false,
+      bingError: '',
+      bingJustConnected: false,
+      google: null, // Google connection status (never the key).
+      googleChecked: false,
+      googleKey: '', // The service-account JSON — read from the chosen file (or pasted). Sent once on Connect, then cleared.
+      googleKeyName: '', // The chosen file's name, so the row shows what was picked.
+      googleFileError: '',
+      googlePasteOpen: false, // The paste fallback, for anyone who can't reach the file.
+      googleConnecting: false,
+      googleDisconnecting: false,
+      googleError: '',
+      googleJustConnected: false,
       typeQuery: '',
       catQuery: '',
       nsQuery: '',
@@ -146,6 +175,16 @@ export default {
     if (this._unEscScope) this._unEscScope();
   },
   watch: {
+    // The Cloudflare status is only visible inside this group, so it loads on
+    // first arrival. No re-fetch-on-return tricks needed: the warnings list
+    // shows every ACTIVE conflict whether or not the owner hid its pin on the
+    // Request Log, so a hide over there cannot make this list stale — the set
+    // only changes when a situation starts or really ends.
+    group(key) {
+      if (key === 'sources' && !this.cf) this.loadCloudflare();
+      if (key === 'sources' && !this.bing) this.loadBing();
+      if (key === 'sources' && !this.google) this.loadGoogle();
+    },
     // Document-level Esc while the reset dialog is open — the panel-scoped
     // handler dies as soon as focus leaves the panel (e.g. a backdrop click).
     showReset(open) {
@@ -193,6 +232,20 @@ export default {
     },
   },
   computed: {
+    // The service account's address, read out of the pasted key file in the
+    // browser (nothing is sent). It is what Search Console must be told about,
+    // and it is otherwise buried in a wall of JSON — the step people get stuck
+    // on. A half-typed or wrong-shaped paste simply yields '' rather than throwing.
+    googleKeyEmail() {
+      const raw = (this.googleKey || '').trim();
+      if (raw.length < 20 || raw[0] !== '{') return '';
+      try {
+        const data = JSON.parse(raw);
+        return data && data.type === 'service_account' && data.client_email ? String(data.client_email) : '';
+      } catch (e) {
+        return ''; // Still typing, or not a key file — say nothing rather than guess.
+      }
+    },
     // The Verified-bots registry as one list: built-ins (toggleable) then the owner's
     // custom entries (removable). Mirrors VerifierRegistry::entries() server-side.
     verifierRows() {
@@ -618,6 +671,7 @@ export default {
         { key: 'discovery', label: 'Discovery', hint: 'Files & data AI can read' },
         { key: 'access', label: 'AI access', hint: 'What bots may do — and who to block' },
         { key: 'exposure', label: 'Exposure', hint: 'Limit what your site reveals to bots & scanners' },
+        { key: 'sources', label: 'Data sources', hint: 'Outside services Agentimus reads from — optional, read-only' },
         { key: 'advanced', label: 'Advanced', hint: 'Trust, developer & maintenance' },
       ];
     },
@@ -755,10 +809,9 @@ export default {
         { key: 'enable_page_checks', label: 'AI readability tips', hint: 'Adds an “AI Readability” panel in the post editor with per-page tips (headings, summary, thin content, image alt). Editor-only — nothing is shown to visitors.' },
         { key: 'enable_share_copy', label: 'Share drafts', hint: 'Adds a “Share” tab in the post editor with ready-to-post drafts for X, Facebook, LinkedIn, WhatsApp, Telegram and Reddit — written from the post itself, polished with AI per card if a provider is set up. Editor-only; nothing is ever posted for you.' },
         { key: 'enable_ask_ai', label: 'Ask-AI buttons', hint: 'A small “Ask AI about this post” row after each post: one click opens ChatGPT, Claude, Perplexity, Google AI Mode or Grok pre-filled with the post’s address — and the assistant’s visit shows up in your request log. Plain links, no script; nothing is sent until a reader clicks.' + this.askAiPolicyNote },
-        // Named for the screen it unlocks, with what it literally does in a quieter aside —
-        // "Track AI citations" describes the mechanism, "AI Visibility" is what you look for
-        // in the nav. `sub` is optional; no other feature needs one yet.
-        { key: 'enable_visibility', label: 'AI Visibility', sub: '(Track AI citations)', hint: 'Shows the AI Visibility screen and adds the “Cited” rung to your score — measures whether AI engines actually name your site in their answers. Off by default: it needs your own AI provider key and spends your credit to run checks.' },
+        // Citation checks deliberately have NO row here: their key hangs inside
+        // their own door — the Citations tab on the always-on AI Visibility
+        // screen — exactly like the data sources activate by their own setup.
         { key: 'enable_sitemap', label: 'Sitemap', hint: 'With no SEO plugin installed, Agentimus serves your sitemap — including the last-changed dates WordPress core’s own leaves out. With an SEO plugin, it steps aside and only fills the gap when nothing else provides one.' },
         { key: 'enable_changes', label: 'Change feed', hint: 'A JSON feed of recently added or updated pages so assistants can re-check just what changed, instead of re-reading your whole site. (file: agentimus-changes.json)' },
         { key: 'enable_signing', label: 'Verified responses', hint: 'Digitally signs your AI files so assistants can confirm they really came from your site and weren’t tampered with on the way. On by default; no setup needed.' },
@@ -1108,6 +1161,230 @@ export default {
       const i = arr.indexOf(name);
       if (i === -1) arr.push(name);
       else arr.splice(i, 1);
+    },
+    // ── Cloudflare data source ─────────────────────────────────────────────
+    async loadCloudflare() {
+      if (!this.api) return;
+      try {
+        this.cf = await this.api.getCloudflareStatus();
+      } catch (e) {
+        // Leave cf null — the card renders its connect state; a failed status
+        // read is not worth a banner.
+      } finally {
+        this.cfChecked = true;
+      }
+      this.loadCfConflicts();
+    },
+    // The full ledger: visible AND hidden conflicts, warns first. Hiding a pin
+    // on the Request Log is a display choice over there — it never removes a
+    // conflict from here; only a really-ended situation does.
+    async loadCfConflicts() {
+      if (!this.api || !this.cf || !this.cf.connected) {
+        this.cfConflicts = [];
+        return;
+      }
+      try {
+        const s = await this.api.getCloudflareSummary(7);
+        const shown = (s.conflicts || []).map((c) => ({ ...c, hiddenOnLog: false }));
+        const hidden = (s.hiddenConflicts || []).map((c) => ({ ...c, hiddenOnLog: true }));
+        this.cfConflicts = [...shown, ...hidden].sort(
+          (a, b) => (a.level === 'warn' ? 0 : 1) - (b.level === 'warn' ? 0 : 1)
+        );
+      } catch (e) {
+        this.cfConflicts = [];
+      }
+    },
+    async connectCloudflare() {
+      const token = this.cfToken.trim();
+      if (!token || this.cfConnecting || !this.api) return;
+      this.cfConnecting = true;
+      this.cfError = '';
+      try {
+        // The server verifies the token, finds the zone, then runs a first poll
+        // inline — so success means there are already numbers to look at.
+        this.cf = await this.api.connectCloudflare(token);
+        this.cfToken = '';
+        this.cfJustConnected = true;
+      } catch (e) {
+        this.cfError = e && e.message ? e.message : 'Could not connect to Cloudflare.';
+      } finally {
+        this.cfConnecting = false;
+      }
+    },
+    async disconnectCloudflare() {
+      if (this.cfDisconnecting || !this.api) return;
+      const ok = await confirm({
+        title: 'Disconnect Cloudflare?',
+        message: 'Agentimus forgets the token and stops polling right away. The Cloudflare numbers already stored stay in your database, and reconnecting resumes where it left off.',
+        confirmLabel: 'Disconnect',
+        cancelLabel: 'Cancel',
+        tone: 'danger',
+      });
+      if (!ok) return;
+      this.cfDisconnecting = true;
+      this.cfError = '';
+      try {
+        this.cf = await this.api.disconnectCloudflare();
+        this.cfJustConnected = false;
+      } catch (e) {
+        this.cfError = e && e.message ? e.message : 'Could not disconnect.';
+      } finally {
+        this.cfDisconnecting = false;
+      }
+    },
+    // The last poll, in the site's own date/time format (never toLocale*).
+    cfPolledText() {
+      if (!this.cf || !this.cf.lastPollAt) return '';
+      const d = new Date(this.cf.lastPollAt * 1000);
+      return `${formatDate(d)} ${formatTime(d)}`;
+    },
+    // ── Bing data source ───────────────────────────────────────────────────
+    async loadBing() {
+      if (!this.api) return;
+      try {
+        this.bing = await this.api.getBingStatus();
+      } catch (e) {
+        // Leave bing null — a failed status read is not worth a banner.
+      } finally {
+        this.bingChecked = true;
+      }
+    },
+    async saveBingCode() {
+      const code = this.bingCode.trim();
+      if (!code || this.bingSavingCode || !this.api) return;
+      this.bingSavingCode = true;
+      this.bingError = '';
+      try {
+        this.bing = await this.api.saveBingCode(code);
+        this.bingCode = '';
+      } catch (e) {
+        this.bingError = (e && e.message) || 'Could not save the verification code.';
+      } finally {
+        this.bingSavingCode = false;
+      }
+    },
+    async connectBing() {
+      const key = this.bingKey.trim();
+      if (!key || this.bingConnecting || !this.api) return;
+      this.bingConnecting = true;
+      this.bingError = '';
+      try {
+        this.bing = await this.api.connectBing(key);
+        this.bingKey = '';
+        this.bingJustConnected = true;
+      } catch (e) {
+        this.bingError = (e && e.message) || 'Could not connect to Bing.';
+      } finally {
+        this.bingConnecting = false;
+      }
+    },
+    async loadGoogle() {
+      if (!this.api) return;
+      try {
+        this.google = await this.api.getGoogleStatus();
+      } catch (e) {
+        // Leave google null — a failed status read is not worth a banner.
+      }
+      this.googleChecked = true;
+    },
+    // Read the chosen key file in the browser. Nothing is uploaded: the text
+    // becomes the same value a paste would have produced, and only Connect
+    // sends it — to this site's own REST route.
+    readGoogleKeyFile(event) {
+      const file = event.target && event.target.files && event.target.files[0];
+      if (!file) return;
+      this.googleFileError = '';
+      if (file.size > 64 * 1024) {
+        this.googleFileError = 'That file is far larger than a service-account key. Choose the small .json file Google downloaded.';
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        this.googleKey = String(reader.result || '').trim();
+        this.googleKeyName = file.name;
+        this.googlePasteOpen = false;
+        if (!this.googleKeyEmail) {
+          this.googleFileError = 'That file doesn’t look like a service-account key — it should start with {"type": "service_account". Check you picked the JSON key, not another download.';
+        }
+      };
+      reader.onerror = () => {
+        this.googleFileError = 'That file could not be read. Try choosing it again.';
+      };
+      reader.readAsText(file);
+    },
+    async connectGoogle() {
+      const keyJson = this.googleKey.trim();
+      if (!keyJson || this.googleConnecting || !this.api) return;
+      this.googleConnecting = true;
+      this.googleError = '';
+      try {
+        this.google = await this.api.connectGoogle(keyJson);
+        this.googleKey = '';
+        this.googleKeyName = '';
+        this.googleFileError = '';
+        this.googlePasteOpen = false;
+        this.googleJustConnected = true;
+      } catch (e) {
+        this.googleError = (e && e.message) || 'Could not connect to Google.';
+      } finally {
+        this.googleConnecting = false;
+      }
+    },
+    async disconnectGoogle() {
+      if (this.googleDisconnecting || !this.api) return;
+      const ok = await confirm({
+        title: 'Disconnect Google?',
+        message: 'Agentimus forgets the service-account key and stops polling right away. The numbers already stored stay in your database — reconnecting is one paste.',
+        confirmLabel: 'Disconnect',
+        cancelLabel: 'Cancel',
+        tone: 'danger',
+      });
+      if (!ok) return;
+      this.googleDisconnecting = true;
+      this.googleError = '';
+      try {
+        this.google = await this.api.disconnectGoogle();
+        this.googleJustConnected = false;
+      } catch (e) {
+        this.googleError = (e && e.message) || 'Could not disconnect.';
+      } finally {
+        this.googleDisconnecting = false;
+      }
+    },
+    googlePolledText() {
+      if (!this.google || !this.google.lastPollAt) return '';
+      const d = new Date(this.google.lastPollAt * 1000);
+      return `${formatDate(d)} ${formatTime(d)}`;
+    },
+    async disconnectBing() {
+      if (this.bingDisconnecting || !this.api) return;
+      const ok = await confirm({
+        title: 'Disconnect Bing?',
+        message: 'Agentimus forgets the key and stops polling right away. The Bing numbers already stored stay in your database, and the printed verification tag stays too — reconnecting is one paste.',
+        confirmLabel: 'Disconnect',
+        cancelLabel: 'Cancel',
+        tone: 'danger',
+      });
+      if (!ok) return;
+      this.bingDisconnecting = true;
+      this.bingError = '';
+      try {
+        this.bing = await this.api.disconnectBing();
+        this.bingJustConnected = false;
+      } catch (e) {
+        this.bingError = (e && e.message) || 'Could not disconnect.';
+      } finally {
+        this.bingDisconnecting = false;
+      }
+    },
+    bingHost() {
+      const url = (this.bing && this.bing.siteUrl) || '';
+      return url.replace(/^https?:\/\//, '').replace(/\/$/, '');
+    },
+    bingPolledText() {
+      if (!this.bing || !this.bing.lastPollAt) return '';
+      const d = new Date(this.bing.lastPollAt * 1000);
+      return `${formatDate(d)} ${formatTime(d)}`;
     },
     async copyPlainText(text) {
       if (!text) return false;
@@ -2060,6 +2337,16 @@ export default {
             </label>
           </div>
         </div>
+
+        <!-- The off-state must narrate the order, or an arriving link ("allow
+             writing", "approve ChatGPT") strands the reader in front of greyed
+             switches and an invisible connect block. -->
+        <p v-if="!settings.enable_mcp_server" class="ar-card__note ar-card__note--wide">
+          Everything here is off right now. The order: turn on the server above and save —
+          your connect address and setup steps appear on this card, assistants like ChatGPT
+          and Claude can then ask for your approval, and each one you approve is listed here.
+          After that, allow writing above if you want them drafting.
+        </p>
 
         <div v-show="settings.enable_mcp_server" class="ar-mcp-connect">
           <!-- Status: is the server actually answering, and has anything used it?
@@ -3368,6 +3655,376 @@ export default {
     <!-- ============================================================ -->
     <!-- ADVANCED — trust, developer & maintenance                    -->
     <!-- ============================================================ -->
+    <div v-show="group === 'sources'" class="ar-group" data-group="sources">
+      <!-- Cloudflare — the first data source. Setup lives here; the numbers it
+           produces render on the Request Log screen, next to the log they explain.
+           Future sources (Search Console, Analytics) join this group as sections. -->
+      <section id="ar-sec-cloudflare" class="ar-card">
+        <h2 class="ar-card__title">Cloudflare</h2>
+        <p class="ar-card__lead">
+          Cloudflare stands in front of your site. It answers many AI requests from its cache
+          and blocks some — your server never sees those. Connect it and the
+          <a href="#log">Request Log</a> screen shows what Cloudflare saw, and warns you
+          when Cloudflare and your site policy disagree.
+        </p>
+
+        <!-- Three states, not two: "still asking" must not flash as "Not
+             connected" — an untrue word, even for 200ms, reads as a glitch. -->
+        <div class="ar-mcp-rail" :data-state="cf && cf.connected ? 'running' : (cfChecked ? 'unsaved' : 'idle')">
+          <span class="ar-mcp-rail__dot" aria-hidden="true"></span>
+          <template v-if="cf && cf.connected">
+            <strong>Connected</strong>
+            <span class="ar-mcp-rail__sep" aria-hidden="true">·</span><span>zone {{ cf.zoneName }}</span>
+            <template v-if="cfPolledText()">
+              <span class="ar-mcp-rail__sep" aria-hidden="true">·</span><span>numbers as of {{ cfPolledText() }}</span>
+            </template>
+            <template v-if="cf.lastError">
+              <span class="ar-mcp-rail__sep" aria-hidden="true">·</span><span class="ar-warn">Last poll failed: {{ cf.lastError }}.</span>
+            </template>
+          </template>
+          <template v-else-if="cfChecked">
+            <strong>Not connected.</strong>
+            <span class="ar-mcp-rail__sep" aria-hidden="true">·</span>
+            <span>Read-only — Agentimus never changes your Cloudflare settings.</span>
+          </template>
+          <template v-else>
+            <span>Checking the connection…</span>
+          </template>
+        </div>
+
+        <p v-if="cfError" class="ar-field__hint ar-warn">{{ cfError }}</p>
+
+        <template v-if="cfChecked && (!cf || !cf.connected)">
+          <p class="ar-mcp-eyebrow">Connect Cloudflare</p>
+          <div class="ar-cf-row">
+            <input
+              v-model="cfToken"
+              class="ar-input"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Paste your Cloudflare API token"
+              aria-label="Cloudflare API token"
+              @keyup.enter="connectCloudflare"
+            />
+            <button type="button" class="ar-btn" :disabled="cfConnecting || !cfToken.trim()" @click="connectCloudflare">
+              {{ cfConnecting ? 'Connecting…' : 'Connect' }}
+            </button>
+          </div>
+          <p class="ar-field__hint">
+            Stored like your other secrets — encrypted, never shown again, and sent nowhere
+            except Cloudflare’s own API.
+          </p>
+          <div class="ar-mcp-recipe">
+            <ol class="ar-mcp-recipe__steps">
+              <li>In Cloudflare, open <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener"><code>My Profile → API Tokens</code></a> → Create Token.</li>
+              <li>Give it one permission: <code>Zone → Analytics → Read</code>, for this site’s zone only.</li>
+              <li>Paste it here. Agentimus finds the zone by itself.</li>
+            </ol>
+          </div>
+        </template>
+
+        <template v-else-if="cf && cf.connected">
+          <p v-if="cfJustConnected" class="ar-field__hint">
+            <strong>First numbers are in.</strong> See them on the <a href="#log">Request Log</a> screen.
+          </p>
+          <p class="ar-field__hint">
+            One scoped token, analytics read-only, one hourly poll. Numbers are stored in your
+            own database, so your history outlives Cloudflare’s short Free-plan window.
+          </p>
+          <button type="button" class="ar-btn ar-btn--danger ar-btn--small" :disabled="cfDisconnecting" @click="disconnectCloudflare">
+            {{ cfDisconnecting ? 'Disconnecting…' : 'Disconnect' }}
+          </button>
+          <!-- The warnings ledger: EVERY active conflict, always — hiding a pin
+               on the Request Log hides it THERE only. A card leaves this list
+               when its situation really ends, never by hand.
+               Empty = no block, no separator. -->
+          <div v-if="cfConflicts.length" class="ar-cf-hiddenblk">
+            <p class="ar-mcp-eyebrow">Warnings</p>
+            <p class="ar-field__hint">
+              Everything Cloudflare and your site policy disagree about right now — including
+              warnings you hid on the Request Log screen. A card leaves this list only when
+              its situation is really fixed.
+            </p>
+            <div class="ar-edge-pins">
+              <div v-for="c in cfConflicts" :key="c.id" class="ar-edge-pin" :class="`ar-edge-pin--${c.level}`">
+                <span class="ar-edge-pin__badge">{{ c.level === 'warn' ? 'Conflict' : 'Not enforced' }}</span>
+                <p class="ar-edge-pin__title">{{ c.title }}</p>
+                <p class="ar-edge-pin__body">{{ c.body }}</p>
+                <div class="ar-edge-pin__actions">
+                  <a class="ar-linkbtn" :href="c.url" target="_blank" rel="noopener">Review in Cloudflare →</a>
+                  <span v-if="c.hiddenOnLog" class="ar-cf-hiddenmark">hidden on the Request Log</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </template>
+
+      </section>
+
+      <!-- Bing — the second data source: the index ChatGPT search reads today.
+           Setup is two pastes; the verification tag is printed by Agentimus
+           itself, so there is no file upload and no DNS. -->
+      <section id="ar-sec-google" class="ar-card">
+        <h2 class="ar-card__title">Google</h2>
+        <p class="ar-card__lead">
+          Google Search Console knows which queries bring your pages to searchers — and
+          which pages under-earn their rankings. Connect it and
+          <a href="#readiness">Search Opportunities</a> turns those numbers into a worklist,
+          each entry wired to the exact field that fixes it — and the AI Visibility screen
+          checks daily that your key pages are actually in Google's index, the index
+          AI Overviews and Gemini read.
+        </p>
+
+        <div class="ar-mcp-rail" :data-state="google && google.connected ? 'running' : (googleChecked ? 'unsaved' : 'idle')">
+          <span class="ar-mcp-rail__dot" aria-hidden="true"></span>
+          <template v-if="google && google.connected">
+            <strong>Connected</strong>
+            <span class="ar-mcp-rail__sep" aria-hidden="true">·</span><span>{{ google.property }}</span>
+            <template v-if="googlePolledText()">
+              <span class="ar-mcp-rail__sep" aria-hidden="true">·</span><span>numbers as of {{ googlePolledText() }}</span>
+            </template>
+            <template v-if="google.lastError">
+              <span class="ar-mcp-rail__sep" aria-hidden="true">·</span><span class="ar-warn">Last poll failed: {{ google.lastError }}.</span>
+            </template>
+          </template>
+          <template v-else-if="googleChecked">
+            <strong>Not connected.</strong>
+            <span class="ar-mcp-rail__sep" aria-hidden="true">·</span>
+            <span>Read-only — a key you mint, talking straight to Google. No middleman, ever.</span>
+          </template>
+          <template v-else>
+            <span>Checking the connection…</span>
+          </template>
+        </div>
+
+        <p v-if="googleError" class="ar-field__hint ar-warn">{{ googleError }}</p>
+
+        <template v-if="googleChecked && (!google || !google.connected)">
+          <p class="ar-mcp-eyebrow">Your service-account key file</p>
+          <!-- A downloaded file should be CHOSEN, not copy-pasted: the key is a
+               2 KB JSON file, and a textarea full of it reads as a wall of noise.
+               Read in the browser (FileReader) — the contents never leave this
+               page until Connect. Pasting stays available for anyone who can't
+               reach the file (a remote admin, a locked-down machine). -->
+          <div class="ar-google__pick">
+            <label class="ar-btn ar-google__choose">
+              <input
+                type="file"
+                accept="application/json,.json"
+                class="ar-google__file"
+                aria-label="Google service-account key file"
+                @change="readGoogleKeyFile"
+              />
+              Choose key file…
+            </label>
+            <span v-if="googleKeyName" class="ar-google__filename">{{ googleKeyName }}</span>
+            <button v-if="!googlePasteOpen && !googleKey" type="button" class="ar-linkbtn ar-google__pastelink" @click="googlePasteOpen = true">
+              or paste it instead
+            </button>
+          </div>
+          <p v-if="googleFileError" class="ar-field__hint ar-warn">{{ googleFileError }}</p>
+          <textarea
+            v-if="googlePasteOpen && !googleKeyName"
+            v-model="googleKey"
+            class="ar-input ar-google__key"
+            rows="3"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder='Paste the whole key file — it starts {"type": "service_account", …}'
+            aria-label="Google service-account key JSON"
+          ></textarea>
+          <!-- The moment the key is pasted, read its address out of the file and
+               put it on screen. Step 4 asks the owner to grant THIS address access
+               in Search Console, and hunting for it inside a JSON file is the step
+               people get stuck on. Parsed in the browser; nothing is sent. -->
+          <div v-if="googleKeyEmail" class="ar-google__found">
+            <p class="ar-google__found-lead">
+              <strong>Key read.</strong> It belongs to this address — the one Search Console needs to know:
+            </p>
+            <div class="ar-google__found-row">
+              <code class="ar-google__email">{{ googleKeyEmail }}</code>
+              <button type="button" class="ar-btn ar-btn--small" @click="copyPlainText(googleKeyEmail)">Copy</button>
+            </div>
+            <p class="ar-google__found-lead">
+              Add it in
+              <a href="https://search.google.com/search-console/users" target="_blank" rel="noopener">Search Console → Settings → Users and permissions</a>
+              (choose <strong>Restricted</strong>), then connect below. If you connect first,
+              nothing breaks — Agentimus will just tell you this same thing.
+            </p>
+            <button type="button" class="ar-btn ar-google__connect" :disabled="googleConnecting" @click="connectGoogle">
+              {{ googleConnecting ? 'Connecting…' : 'Connect' }}
+            </button>
+          </div>
+          <!-- A pasted-but-unreadable key still needs a way forward: the server's
+               error message is more specific than anything guessed here. -->
+          <div v-else-if="googleKey.trim()" class="ar-google__pick">
+            <button type="button" class="ar-btn" :disabled="googleConnecting" @click="connectGoogle">
+              {{ googleConnecting ? 'Connecting…' : 'Connect' }}
+            </button>
+          </div>
+          <p class="ar-field__hint">
+            Stored like your other secrets — encrypted, never shown again, and sent nowhere
+            except Google’s own API. Unlike other plugins, there is no “connect with Google”
+            button here on purpose: those route your data through the plugin maker’s server.
+            This key is yours, minted in your own Google Cloud, revocable there any time.
+          </p>
+          <p class="ar-field__hint ar-google__reassure">
+            <strong>Five minutes, once.</strong> It looks like a lot because it happens in Google’s
+            console, but nothing here costs money, nothing touches your website, and every step is
+            undoable — you’re creating a robot account and letting it <em>read</em> your search
+            statistics. Delete the key any time and this stops working; nothing else changes.
+          </p>
+          <p class="ar-field__hint">
+            <strong>Before you start:</strong> your site needs to be a verified property in
+            <a href="https://search.google.com/search-console" target="_blank" rel="noopener">Search Console</a>
+            already — that’s where the numbers come from. If you’ve never set it up there, do that first.
+          </p>
+          <div class="ar-mcp-recipe">
+            <ol class="ar-mcp-recipe__steps">
+              <li>Open <a href="https://console.cloud.google.com/iam-admin/serviceaccounts" target="_blank" rel="noopener"><code>console.cloud.google.com</code></a> and create a <strong>service account</strong>. Any project works — a fresh one keeps this tidy and separate from anything else you run. Name it anything (“agentimus” is fine); steps 2 and 3 are marked optional, so <strong>Create and close</strong> finishes it in one click. <em>No billing details are asked for.</em></li>
+              <li>Turn on the <a href="https://console.cloud.google.com/apis/library/searchconsole.googleapis.com" target="_blank" rel="noopener"><strong>Search Console API</strong></a> for that same project — the blue Enable button, one click.</li>
+              <li>Back on your service account, open the <code>Keys</code> tab → <code>Add key</code> → <code>Create new key</code> → <strong>JSON</strong>. A small file downloads: that’s the key. Google shows a yellow warning about key files here — it’s advice for code running <em>inside</em> Google Cloud, which can borrow an identity instead. Your WordPress server isn’t, so a key file is the correct path.</li>
+              <li>Click <strong>Choose key file…</strong> above and pick that downloaded file. Agentimus reads it here in your browser and shows you the robot’s email address, with a Copy button.</li>
+              <li>In <a href="https://search.google.com/search-console/users" target="_blank" rel="noopener">Search Console → Settings → Users and permissions</a>, click <strong>Add user</strong>, paste that address, choose <strong>Restricted</strong>, and confirm. Then press Connect — Agentimus finds your site’s property on its own.</li>
+            </ol>
+          </div>
+        </template>
+
+        <template v-else-if="google && google.connected">
+          <p v-if="googleJustConnected" class="ar-field__hint">
+            <strong>First numbers are in.</strong> <a href="#readiness">Search Opportunities →</a>
+          </p>
+          <p class="ar-field__hint">
+            One key, read-only, one daily poll of query-level search performance. Numbers are
+            stored in your own database, so your history keeps growing where Google’s own
+            window ends. The key stays revocable in your Google Cloud console; the granted
+            access stays visible in Search Console’s user list<template v-if="google.saEmail"> under
+            <code>{{ google.saEmail }}</code></template>.
+          </p>
+          <button type="button" class="ar-btn ar-btn--danger ar-btn--small" :disabled="googleDisconnecting" @click="disconnectGoogle">
+            {{ googleDisconnecting ? 'Disconnecting…' : 'Disconnect' }}
+          </button>
+        </template>
+      </section>
+
+      <section id="ar-sec-bing" class="ar-card">
+        <h2 class="ar-card__title">Bing</h2>
+        <p class="ar-card__lead">
+          Bing is the index ChatGPT search reads today — Microsoft Copilot too. If Bing can
+          see your pages, AI search can find them. Connect it and the
+          <a href="#visibility">AI Visibility</a> screen shows how much of your site is in
+          that index, and warns you when something keeps Bing’s crawler out.
+        </p>
+
+        <div class="ar-mcp-rail" :data-state="bing && bing.connected ? 'running' : (bingChecked ? 'unsaved' : 'idle')">
+          <span class="ar-mcp-rail__dot" aria-hidden="true"></span>
+          <template v-if="bing && bing.connected">
+            <strong>Connected</strong>
+            <span class="ar-mcp-rail__sep" aria-hidden="true">·</span><span>{{ bingHost() }}</span>
+            <template v-if="bingPolledText()">
+              <span class="ar-mcp-rail__sep" aria-hidden="true">·</span><span>numbers as of {{ bingPolledText() }}</span>
+            </template>
+            <template v-if="bing.lastError">
+              <span class="ar-mcp-rail__sep" aria-hidden="true">·</span><span class="ar-warn">Last poll failed: {{ bing.lastError }}.</span>
+            </template>
+          </template>
+          <template v-else-if="bingChecked">
+            <strong>Not connected.</strong>
+            <span class="ar-mcp-rail__sep" aria-hidden="true">·</span>
+            <span>Read-only — Agentimus never changes your Bing settings.</span>
+          </template>
+          <template v-else>
+            <span>Checking the connection…</span>
+          </template>
+        </div>
+
+        <p v-if="bingError" class="ar-field__hint ar-warn">{{ bingError }}</p>
+
+        <template v-if="bingChecked && (!bing || !bing.connected)">
+          <p class="ar-mcp-eyebrow">Step 1 · Show Bing this site is yours</p>
+          <div class="ar-cf-row">
+            <input
+              v-model="bingCode"
+              class="ar-input"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Paste your verification code (msvalidate.01)"
+              aria-label="Bing verification code"
+              @keyup.enter="saveBingCode"
+            />
+            <button type="button" class="ar-btn" :disabled="bingSavingCode || !bingCode.trim()" @click="saveBingCode">
+              {{ bingSavingCode ? 'Saving…' : 'Save' }}
+            </button>
+          </div>
+          <p class="ar-field__hint">
+            Agentimus prints the verification tag on your pages for you — nothing to upload.
+            In Bing, pick the <strong>HTML Meta Tag</strong> verification option and paste
+            its code (or the whole tag) here. Already verified in Bing — for example through
+            a Google Search Console import? Skip this step.
+          </p>
+          <div v-if="bing && bing.hasMsvalidate" class="ar-bing__code">&lt;meta name="msvalidate.01" content="…" /&gt; — printed on your pages now</div>
+
+          <p class="ar-mcp-eyebrow">Step 2 · Paste your API key</p>
+          <div class="ar-cf-row">
+            <input
+              v-model="bingKey"
+              class="ar-input"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Paste your Bing Webmaster API key"
+              aria-label="Bing Webmaster API key"
+              @keyup.enter="connectBing"
+            />
+            <button type="button" class="ar-btn" :disabled="bingConnecting || !bingKey.trim()" @click="connectBing">
+              {{ bingConnecting ? 'Connecting…' : 'Connect' }}
+            </button>
+          </div>
+          <p class="ar-field__hint">
+            Stored like your other secrets — encrypted, never shown again, and sent nowhere
+            except Bing’s own API.
+          </p>
+          <div class="ar-mcp-recipe">
+            <ol class="ar-mcp-recipe__steps">
+              <li>Open <a href="https://www.bing.com/webmasters" target="_blank" rel="noopener"><code>bing.com/webmasters</code></a> — a Microsoft, Google or Facebook account works.</li>
+              <li>Add this site, or import your sites from Google Search Console in one click.</li>
+              <li>Open <code>Settings → API Access → Generate API Key</code> and paste the key here. Agentimus finds the site and asks Bing to verify it by itself.</li>
+            </ol>
+          </div>
+        </template>
+
+        <template v-else-if="bing && bing.connected">
+          <!-- Names the CARD, not the screen — the lead one paragraph up already
+               links "AI Visibility", and two identical links read as a glitch. -->
+          <p v-if="bingJustConnected" class="ar-field__hint">
+            <strong>First numbers are in.</strong> <a href="#visibility">Found by AI Search →</a>
+          </p>
+          <p class="ar-field__hint">
+            One key, read-only, one daily poll. Numbers are stored in your own database, so
+            your history keeps growing where Bing’s own window ends.
+          </p>
+          <!-- The setup steps fold away on connect; say so, or the missing code
+               field reads as LOST rather than folded (his catch). -->
+          <p class="ar-field__hint">
+            The setup steps are folded away while connected.
+            <template v-if="bing.hasMsvalidate">Your verification tag stays printed on your pages.</template>
+            <template v-else>Your site was already verified in Bing, so no verification tag was needed.</template>
+            Disconnecting brings the steps back.
+          </p>
+          <button type="button" class="ar-btn ar-btn--danger ar-btn--small" :disabled="bingDisconnecting" @click="disconnectBing">
+            {{ bingDisconnecting ? 'Disconnecting…' : 'Disconnect' }}
+          </button>
+        </template>
+
+        <p class="ar-card__note ar-cf-note">
+          More sources will join here later — always under the same rules: optional,
+          read-only, your database.
+        </p>
+      </section>
+    </div>
+
     <div v-show="group === 'advanced'" class="ar-group" data-group="advanced">
       <!-- Security.txt ------------------------------------------------- -->
       <section id="ar-sec-security" class="ar-card">

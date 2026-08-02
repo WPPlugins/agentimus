@@ -49,6 +49,7 @@ use Agentimus\InternalLinks;
 use Agentimus\Schema;
 use Agentimus\Markdown;
 use Agentimus\Exposure;
+use Agentimus\Search\Report as SearchReport;
 use Agentimus\BotVerifier;
 use Agentimus\Activity\Referrals;
 use Agentimus\Activity\Repository;
@@ -57,6 +58,12 @@ use Agentimus\McpToken;
 use Agentimus\Oauth;
 use Agentimus\Visibility\Store as VisibilityStore;
 use Agentimus\Visibility\Settings as VisibilitySettings;
+use Agentimus\Cloudflare\Settings as CloudflareSettings;
+use Agentimus\Cloudflare\Summary as CloudflareSummary;
+use Agentimus\Bing\Settings as BingSettings;
+use Agentimus\Bing\Summary as BingSummary;
+use Agentimus\Google\Settings as GoogleSettings;
+use Agentimus\Google\Index as GoogleIndex;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -97,6 +104,34 @@ final class Registrar {
 		// the request is authenticated, so the tool list can only be narrowed HERE,
 		// per request, once we know which key knocked.
 		add_filter( 'mcp_adapter_tools_list', array( $this, 'filter_tools_for_scope' ), 10, 1 );
+		// The adapter's initialize advertises resources + prompts capabilities
+		// unconditionally; this server registers neither. A capability advertised
+		// and then empty reads as broken to clients (and to scanners, which score
+		// "advertises resources but resources/list has none" as a failure while a
+		// tool-only server scores n/a) — so the handshake tells the truth.
+		add_filter( 'mcp_adapter_initialize_response', array( $this, 'trim_initialize_capabilities' ), 10, 2 );
+	}
+
+	/**
+	 * Drop the resources/prompts capabilities from OUR server's initialize answer —
+	 * it exposes tools only. Other servers on the same adapter are left alone.
+	 *
+	 * @param object $result The InitializeResult DTO.
+	 * @param object $server The MCP server answering.
+	 * @return object
+	 */
+	public function trim_initialize_capabilities( $result, $server ) {
+		if ( ! is_object( $server ) || ! method_exists( $server, 'get_server_id' ) || 'agentimus' !== (string) $server->get_server_id() ) {
+			return $result;
+		}
+		try {
+			$data = $result->toArray();
+			unset( $data['capabilities']['resources'], $data['capabilities']['prompts'] );
+			$class = get_class( $result );
+			return $class::fromArray( $data );
+		} catch ( \Throwable $e ) {
+			return $result; // Adapter DTO drift → the stock answer, never a broken handshake.
+		}
 	}
 
 	/**
@@ -116,23 +151,36 @@ final class Registrar {
 		if ( McpToken::request_allows_writes() && Oauth\Server::request_allows_writes() ) {
 			return $tools;
 		}
-		$write = array();
-		foreach ( self::WRITE_SLUGS as $slug ) {
-			// Tool names reach the wire with the category separator normalised.
-			$write[] = self::CATEGORY . '/' . $slug;
-			$write[] = self::CATEGORY . '-' . $slug;
-		}
 		return array_values(
 			array_filter(
 				(array) $tools,
-				static function ( $tool ) use ( $write ) {
+				static function ( $tool ) {
 					if ( ! is_object( $tool ) || ! method_exists( $tool, 'getName' ) ) {
 						return true; // Unknown shape — never drop it on a guess.
 					}
-					return ! in_array( $tool->getName(), $write, true );
+					return ! self::is_write_tool_name( $tool->getName() );
 				}
 			)
 		);
+	}
+
+	/**
+	 * Whether a wire-shape tool name is one of OUR write tools — the single
+	 * source of truth for every surface that narrows a list to the read tier
+	 * (the per-request scope filter above, the anonymous read-surface).
+	 *
+	 * @param string $name Tool name as it reaches the wire.
+	 * @return bool
+	 */
+	public static function is_write_tool_name( $name ) {
+		$name = (string) $name;
+		foreach ( self::WRITE_SLUGS as $slug ) {
+			// Tool names reach the wire with the category separator normalised.
+			if ( self::CATEGORY . '/' . $slug === $name || self::CATEGORY . '-' . $slug === $name ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -376,6 +424,466 @@ final class Registrar {
 		);
 
 		$this->add(
+			'read-edge-traffic',
+			__( 'Get edge traffic from Cloudflare', 'agentimus' ),
+			'Returns what Cloudflare saw from AI crawlers BEFORE this server did, when the owner has '
+				. 'connected a Cloudflare zone: per-crawler totals (requests at the edge, served from cache, '
+				. 'reached the server, blocked at the edge, bytes out), per-company rollups, and any conflicts '
+				. 'between the edge\'s observed behaviour and the site\'s declared AI policy — e.g. the edge '
+				. 'blocking a crawler the policy welcomes. The request log only sees what reached the server; '
+				. 'this is the missing before-the-server half. Returns connected=false when no zone is connected.',
+			self::obj(
+				array(
+					'days' => self::i( 'Window in days, 1-30. Default 7.' ),
+				)
+			),
+			self::obj(
+				array(
+					'connected'   => self::b( 'False = no Cloudflare zone is connected; the data fields are then absent.' ),
+					'zoneName'    => self::s(),
+					'connectedAt' => self::i(),
+					'lastPollAt'  => self::i( 'Unix time of the newest numbers; 0 = never polled.' ),
+					'lastError'   => self::s( 'The most recent poll failure, empty after a clean poll.' ),
+					'days'        => self::i(),
+					'totals'      => self::obj(
+						array(
+							'requests' => self::i(),
+							'cached'   => self::i(),
+							'origin'   => self::i(),
+							'blocked'  => self::i(),
+							'bytes'    => self::i(),
+						)
+					),
+					'crawlers'    => self::arr(
+						array(
+							'ua'           => self::s( 'Stable crawler token — same vocabulary as the request log.' ),
+							'name'         => self::s(),
+							'operator'     => self::s( 'The company behind the crawler.' ),
+							'requests'     => self::i(),
+							'cached'       => self::i(),
+							'origin'       => self::i( 'Requests that reached this server.' ),
+							'blocked'      => self::i( 'Requests the edge turned away without contacting this server.' ),
+							'bytes'        => self::i(),
+							'blockedByYou' => self::b( 'Whether the owner deliberately blocks this crawler at the origin.' ),
+						)
+					),
+					'companies'   => self::arr(
+						array(
+							'operator' => self::s(),
+							'requests' => self::i(),
+							'bytes'    => self::i(),
+						)
+					),
+					'conflicts'   => self::arr(
+						array(
+							'id'    => self::s(),
+							'level' => self::s( 'warn = the edge contradicts the declared policy; info = a declared preference is not enforced.' ),
+							'title' => self::s(),
+							'body'  => self::s(),
+							'url'   => self::s( 'Cloudflare dashboard deep link where the owner can act.' ),
+						)
+					),
+					'hiddenConflicts' => self::arr(
+						array(
+							'id'    => self::s(),
+							'level' => self::s(),
+							'title' => self::s(),
+							'body'  => self::s(),
+							'url'   => self::s(),
+						)
+					),
+					'dashUrl'     => self::s(),
+				)
+			),
+			function ( $input ) {
+				$days = isset( $input['days'] ) ? (int) $input['days'] : 7;
+				$days = ( $days >= 1 && $days <= 30 ) ? $days : 7;
+				return CloudflareSummary::build( new CloudflareSettings(), $this->settings, $days );
+			},
+			$manage
+		);
+
+		$this->add(
+			'read-search-visibility',
+			__( 'Get AI-search visibility from Bing', 'agentimus' ),
+			'Returns how much of this site sits in Bing\'s index and how cleanly Bing\'s crawler '
+				. 'gets in, when the owner has connected Bing Webmaster Tools. Bing\'s index is what '
+				. 'ChatGPT search reads today (Microsoft Copilot too), so this is the closest measurable '
+				. 'answer to "can AI search find this site": pages in the index (daily trend), pages '
+				. 'crawled, crawl errors, robots.txt blocks as Bing sees them, plus conflicts between '
+				. 'Bing\'s view and the site\'s declared policy. Returns connected=false when no key is connected.',
+			self::obj(
+				array(
+					'days' => self::i( 'Window in days, 1-90. Default 30.' ),
+				)
+			),
+			self::obj(
+				array(
+					'connected'      => self::b( 'False = no Bing key is connected; the data fields are then absent.' ),
+					'siteUrl'        => self::s( 'The site as Bing Webmaster Tools stores it.' ),
+					'hasMsvalidate'  => self::b( 'Whether the site prints the msvalidate verification tag.' ),
+					'connectedAt'    => self::i(),
+					'lastPollAt'     => self::i( 'Unix time of the newest numbers; 0 = never polled.' ),
+					'lastError'      => self::s( 'The most recent poll failure, empty after a clean poll.' ),
+					'lastQueryError' => self::s( 'The most recent query-stats poll failure, empty after a clean run. Separate from lastError so healthy crawl numbers cannot hide it.' ),
+					'days'           => self::i(),
+					'totals'         => self::obj(
+						array(
+							'inIndex'         => self::i( 'Pages in Bing\'s index on the most recent day.' ),
+							'crawledLatest'   => self::i( 'Pages Bing crawled on the most recent day.' ),
+							'crawlErrors'     => self::i( '4xx + 5xx answers Bing got over the window.' ),
+							'blockedByRobots' => self::i( 'Pages robots.txt closes to Bing, most recent day.' ),
+						)
+					),
+					'trend'          => self::arr(
+						array(
+							'date'            => self::s( 'Y-m-d.' ),
+							'inIndex'         => self::i(),
+							'crawled'         => self::i(),
+							'ok'              => self::i( '2xx answers.' ),
+							'redirects'       => self::i( '301 + 302 answers.' ),
+							'clientErrors'    => self::i( '4xx answers.' ),
+							'serverErrors'    => self::i( '5xx answers.' ),
+							'blockedByRobots' => self::i(),
+						)
+					),
+					'conflicts'      => self::arr(
+						array(
+							'id'    => self::s(),
+							'level' => self::s(),
+							'title' => self::s(),
+							'body'  => self::s(),
+							'url'   => self::s( 'Where the owner can act.' ),
+						)
+					),
+				)
+			),
+			function ( $input ) {
+				$days = isset( $input['days'] ) ? (int) $input['days'] : 30;
+				$days = ( $days >= 1 && $days <= 90 ) ? $days : 30;
+				return BingSummary::build( new BingSettings(), $this->settings, $days );
+			},
+			$manage
+		);
+
+		// One row shape, used for the watchlist rows AND the site-sweep problem
+		// rows — a single definition so the two can never drift apart.
+		$index_row = array(
+			'url'              => self::s(),
+			'postId'           => self::i( '0 when the URL maps to no post (the homepage, an archive).' ),
+			'title'            => self::s(),
+			'reason'           => self::s( 'Why this page was checked: "home", "new" (newest posts), "busy" (busiest in Google) or "site" (the whole-site rotation).' ),
+			'verdict'          => self::s( '"pass" = on Google, "neutral"/"fail" = not on Google, "" = not checked yet.' ),
+			'state'            => self::s( 'Google\'s own coverage sentence, e.g. "Crawled - currently not indexed".' ),
+			'lastCrawl'        => self::i( 'Unix time Googlebot last visited; 0 = never.' ),
+			'robotsBlocked'    => self::b( 'robots.txt closes this URL to Google.' ),
+			'noindex'          => self::b( 'A noindex tag or header asks Google to skip this URL.' ),
+			'fetchState'       => self::s( 'How Google\'s last fetch of the page went, e.g. SUCCESSFUL, SOFT_404, NOT_FOUND, SERVER_ERROR; empty when unknown.' ),
+			'canonicalDiffers' => self::b( 'Google treats a different URL as this page\'s real address.' ),
+			'googleCanonical'  => self::s( 'The canonical Google chose; empty when unknown.' ),
+			'inSitemap'        => self::b( 'Whether a sitemap Google knows lists this URL — false on an unindexed page means nobody told Google it exists.' ),
+			'referrers'        => self::i( 'Pages Google knows link to this URL (at least — Google caps what it reports); 0 on an unindexed page names the other discovery gap: nothing points here.' ),
+			'stateKey'         => self::s( 'The problem bucket this row counts under: error | canonical | unknown | discovered | crawled | blocked | other; groups and site.problemStates share these keys.' ),
+			'richIssues'       => self::i( 'Rich-result issues Google reports on this page; 0 = none.' ),
+			'richTypes'        => self::s( 'Rich-result types Google detected, comma-separated; empty = none.' ),
+			'gscLink'          => self::s( 'Deep link to this URL\'s inspection in Search Console — where "Request indexing" lives (that button has no API).' ),
+			'inspectedAt'      => self::i( 'Unix time THIS row was last inspected — older than checkedAt means a quota-cut sweep kept its previous answer.' ),
+			'error'            => self::s( 'This row\'s own inspection failure, if any.' ),
+		);
+
+		$this->add(
+			'read-google-index',
+			__( 'Get Google index status for this site', 'agentimus' ),
+			'Returns whether Google\'s index holds this site\'s pages, when the owner has connected '
+				. 'Google Search Console. Google\'s index is what AI Overviews, AI Mode and Gemini '
+				. 'grounding read — the Google counterpart of "Bing\'s index is what ChatGPT search '
+				. 'reads". Two tiers share Google\'s 2,000-inspections/day budget (there is no bulk '
+				. 'index report): a WATCHLIST (homepage, busiest pages, newest posts — every answer in '
+				. 'rows) checked daily, and a WHOLE-SITE ROTATION walking every published URL in daily '
+				. 'slices — its healthy pages become the site counts, only its problems appear in '
+				. 'site.problems. On sites small enough the rotation covers everything every day; '
+				. 'site.cycleDays states the honest cadence. Presence only, no traffic '
+				. '(read-search-performance has the traffic). Returns connected=false with empty rows '
+				. 'when no key is connected.',
+			self::no_input(),
+			self::obj(
+				array(
+					'connected' => self::b( 'False = Google Search Console is not connected; rows is then empty.' ),
+					'property'  => self::s( 'The Search Console property the answers come from.' ),
+					'checkedAt' => self::i( 'Unix time of the newest sweep; 0 = never checked.' ),
+					'lastError' => self::s( 'The most recent sweep failure, empty after a clean sweep.' ),
+					'quotaHit'  => self::b( 'True when Google\'s daily inspection budget ran out mid-sweep — unreached rows keep their last good answers (see each row\'s inspectedAt).' ),
+					'pending'   => self::i( 'Pages of the current sweep still waiting — the sweep runs in short budgeted chunks so no web request runs long. 0 = the last sweep finished; rows not yet reached carry their previous answers.' ),
+					'watched'   => self::obj(
+						array(
+							'busiest'       => self::i( 'How many busiest-in-Google pages the watchlist covers at most.' ),
+							'newest'        => self::i( 'How many newest posts the watchlist covers at most.' ),
+							'rotationDaily' => self::i( 'How many whole-site URLs the rotation inspects per day.' ),
+							'dailyCap'      => self::i( 'Google\'s documented inspections-per-day budget for the property.' ),
+						)
+					),
+					'counts'    => self::obj(
+						array(
+							'checked'          => self::i( 'Watchlist pages with an answer.' ),
+							'onGoogle'         => self::i( 'Watchlist pages Google confirms are in its index.' ),
+							'notOnGoogle'      => self::i( 'Watchlist pages Google confirms are NOT in its index — each row\'s state says why in Google\'s own words.' ),
+							'errors'           => self::i( 'Watchlist pages whose inspection itself failed.' ),
+							'canonicalDiffers' => self::i( 'Watchlist pages where Google chose a different canonical URL than the one checked.' ),
+						)
+					),
+					'site'      => self::obj(
+						array(
+							'totalUrls'   => self::i( 'Every published URL plus the homepage — what "the whole site" means here; 0 until the first rotation ran.' ),
+							'checked'     => self::i( 'Distinct site URLs with an answer so far (watchlist included).' ),
+							'onGoogle'    => self::i( 'Of those, how many Google confirms are in its index.' ),
+							'notOnGoogle' => self::i( 'Of those, how many are not (or failed their check).' ),
+							'cycleDays'   => self::i( 'How many days one full pass over the site takes at the daily rotation size — 1 = every page is checked every day.' ),
+							'problems'    => self::arr( $index_row ),
+							'problemsTotal' => self::i( 'Problem pages found across the site in total — `problems` is capped at 50 rows, this count is not.' ),
+							'problemStates' => self::obj(
+								array(
+									'error'      => self::i( 'Checks that failed.' ),
+									'canonical'  => self::i( 'Google chose a different address.' ),
+									'unknown'    => self::i( 'Never seen by Google.' ),
+									'discovered' => self::i( 'Discovered, not yet crawled.' ),
+									'crawled'    => self::i( 'Crawled, but not indexed.' ),
+									'blocked'    => self::i( 'Blocked by robots.txt or noindex.' ),
+									'other'      => self::i( 'Anything else not on Google.' ),
+								)
+							),
+						)
+					),
+					'sitemaps'  => self::obj(
+						array(
+							'checkedAt'  => self::i( 'Unix time the registered-sitemaps list was last read from Search Console; 0 = never looked yet (says nothing about the site).' ),
+							'liveUrl'    => self::s( 'The sitemap URL this site actually serves today — the address worth registering.' ),
+							'registered' => self::arr(
+								array(
+									'path'      => self::s( 'The sitemap URL as registered in Search Console — possibly years ago, possibly an address nothing serves anymore.' ),
+									'pending'   => self::b( 'Submitted but not yet processed by Google.' ),
+									'lastRead'  => self::i( 'Unix time Google last downloaded it; 0 = never. A registration whose live file moved keeps its old date forever — the silent way sitemaps die.' ),
+									'errors'    => self::i( 'Errors Google reports for this sitemap\'s contents.' ),
+									'warnings'  => self::i( 'Warnings Google reports for this sitemap\'s contents.' ),
+									'submitted' => self::i( 'URLs the sitemap declared at Google\'s last read.' ),
+								)
+							),
+						)
+					),
+					'rows'      => self::arr( $index_row ),
+				)
+			),
+			function () {
+				return GoogleIndex::view( new GoogleSettings() );
+			},
+			$manage
+		);
+
+		$this->add(
+			'read-search-performance',
+			__( 'Get classic-search performance', 'agentimus' ),
+			'Returns what classic search actually sent this site over the reported window: total times '
+				. 'shown, visits, click rate and impression-weighted average rank, plus the top searches '
+				. 'people used and the top pages they landed on. Numbers are the engine\'s own — Google '
+				. 'Search Console and/or Bing Webmaster Tools, whichever the owner connected — never '
+				. 'estimated, and never blended (the two count different searchers). Use it to answer '
+				. '"how is this site doing in search?". Returns source="" when no engine has reported yet. '
+				. 'When source="bing", totals and topPages come from two separate Bing reports counted '
+				. 'differently — they never quite reconcile, and one page can show more clicks than '
+				. 'totals.clicks. Neither is an error: state the split rather than reconciling the numbers.',
+			self::obj(
+				array(
+					'source' => self::s( 'Which engine to read: "google" or "bing". Omit for the richer one that has data.' ),
+				)
+			),
+			self::obj(
+				array(
+					'source'  => self::s( 'The engine these numbers came from; empty when none has data yet.' ),
+					'range'   => self::obj(
+						array(
+							'start' => self::s( 'Y-m-d, first day of the reported window.' ),
+							'end'   => self::s( 'Y-m-d, last day.' ),
+						)
+					),
+					'sources' => self::obj(
+						array(
+							'google' => self::obj(
+								array(
+									'connected' => self::b(),
+									'hasData'   => self::b(),
+									'lastError' => self::s(),
+									'pageCap'   => self::i( '0 — Google reports query x page directly, so no page-level sampling applies.' ),
+								)
+							),
+							'bing'   => self::obj(
+								array(
+									'connected' => self::b(),
+									'hasData'   => self::b(),
+									'lastError' => self::s(),
+									'pageCap'   => self::i( 'Page-level figures cover only this many of the busiest pages — Bing has no query x page report, so the poll samples. State this scope before generalising about "the site".' ),
+								)
+							),
+						)
+					),
+					'totals'  => self::obj(
+						array(
+							'impressions' => self::i( 'Times a page of this site appeared in results.' ),
+							'clicks'      => self::i( 'Visits that came from those appearances.' ),
+							'ctr'         => array( 'type' => 'number', 'description' => 'Click rate as a percentage.' ),
+							'position'    => array( 'type' => 'number', 'description' => 'Impression-weighted average rank; 1 is the top result.' ),
+							'probeShare'  => self::i(
+								'Percentage of these impressions that came from search-operator probes (site:, intext:) run by scrapers '
+								. 'rather than people. Nothing is subtracted — these are the engine\'s own totals — but a high share means '
+								. 'the click rate above understates how people actually respond. Say so before drawing conclusions from it.'
+							),
+						)
+					),
+					'counts'     => self::obj(
+						array(
+							'queries' => self::i( 'Distinct searches in the window — topQueries is only the largest few of these.' ),
+							'pages'   => self::i( 'Pages the engine attributed traffic to — topPages is only the largest few.' ),
+						)
+					),
+					'topQueries' => self::arr(
+						array(
+							'query'       => self::s(),
+							'isProbe'     => self::b( 'True when this is a search-operator probe, not a person\'s search.' ),
+							'impressions' => self::i(),
+							'clicks'      => self::i(),
+							'ctr'         => array( 'type' => 'number' ),
+							'position'    => array( 'type' => 'number' ),
+						)
+					),
+					'topPages'   => self::arr(
+						array(
+							'title'       => self::s(),
+							'url'         => self::s(),
+							'postId'      => self::i( '0 when the URL maps to no post (an archive, a removed page).' ),
+							'impressions' => self::i(),
+							'clicks'      => self::i(),
+							'ctr'         => array( 'type' => 'number' ),
+							'position'    => array( 'type' => 'number' ),
+						)
+					),
+					'daily'      => self::arr(
+						array(
+							'date'        => self::s( 'Y-m-d.' ),
+							'impressions' => self::i(),
+							'clicks'      => self::i(),
+						),
+						'Clicks and impressions per day, oldest first — Google only (Bing\'s API has no daily split; empty there). History accumulates locally beyond Google\'s own window; the payload ships the most recent 112 days.'
+					),
+					'weekly'     => self::obj(
+						array(
+							'ready'    => self::b( 'True only when 14 days of history exist — before that a week-on-week claim would be a guess, so the numbers below stay zero and mean NOTHING.' ),
+							'thisWeek' => self::obj( array( 'impressions' => self::i(), 'clicks' => self::i() ) ),
+							'lastWeek' => self::obj( array( 'impressions' => self::i(), 'clicks' => self::i() ) ),
+						)
+					),
+					'updatedAt'  => self::i( 'Unix time the daily series last refreshed successfully; 0 = never. Older than a few days = the trend is last-good data, not current — say so.' ),
+					'discover'   => self::obj(
+						array(
+							'impressions' => self::i( 'Times shown in Google Discover this window — a feed, not a search; most sites honestly sit at 0.' ),
+							'clicks'      => self::i(),
+						)
+					),
+				)
+			),
+			function ( $input ) {
+				return SearchReport::performance( $this->settings, isset( $input['source'] ) ? (string) $input['source'] : '' );
+			},
+			$manage
+		);
+
+		$this->add(
+			'read-search-opportunities',
+			__( 'Get search pages worth improving', 'agentimus' ),
+			'Returns the pages that already rank in classic search but under-earn — the worklist behind '
+				. 'the Search Opportunities screen. Two groups: "almostThere" (ranking 8–20, one improvement '
+				. 'from page one) and "seenNotClicked" (already on page one, but a click rate well under THIS '
+				. 'site\'s own page-one median — never an industry benchmark). Each page carries its searches, '
+				. 'its totals, and whether it qualified on a single search or on the page\'s combined demand. '
+				. 'Pair it with write-description / update-content to act on what it finds. Returns state '
+				. '"not_connected", "collecting" or "too_thin" when no honest verdict is possible.',
+			self::obj(
+				array(
+					'source' => self::s( 'Which engine to read: "google" or "bing". Omit for the richer one that has data.' ),
+				)
+			),
+			self::obj(
+				array(
+					'state'     => self::s( 'ready | not_connected | collecting | too_thin | clear.' ),
+					'source'    => self::s( 'The engine these numbers came from; empty when none has data yet.' ),
+					'sources'   => self::obj(
+						array(
+							'google' => self::obj(
+								array(
+									'connected' => self::b(),
+									'hasData'   => self::b(),
+									'lastError' => self::s(),
+									'pageCap'   => self::i( '0 — Google reports query x page directly, so no page-level sampling applies.' ),
+								)
+							),
+							'bing'   => self::obj(
+								array(
+									'connected' => self::b(),
+									'hasData'   => self::b(),
+									'lastError' => self::s(),
+									'pageCap'   => self::i( 'Page-level figures cover only this many of the busiest pages — Bing has no query x page report, so the poll samples. State this scope before generalising about "the site".' ),
+								)
+							),
+						)
+					),
+					'medianCtr' => array(
+						'type'        => array( 'number', 'null' ),
+						'description' => 'This site\'s own page-one median click rate (percentage) — the bar "seenNotClicked" is measured against. Null when no honest bar can be set, in which case that group stays empty and medianReason says why.',
+					),
+					'ctrBar'      => array(
+						'type'        => array( 'number', 'null' ),
+						'description' => 'The click-rate threshold actually applied to "seenNotClicked" (percentage): a page must fall BELOW this, '
+							. 'not merely below medianCtr. Quote this, never medianCtr, when stating what "not clicked enough" means.',
+					),
+					'medianRows'  => self::i( 'How many page-one results carried enough views to measure a click rate.' ),
+					'medianNeeds' => self::i( 'How many it takes before a bar is computed at all.' ),
+					'medianReason' => self::s(
+						'Why there is no bar, when medianCtr is null: "thin" = too few page-one results carry enough views to measure (says nothing about clicking); '
+						. '"unclicked" = enough exist and the middle one earned no clicks at all. Empty string when a bar exists. Never report one of these as the other.'
+					),
+					'noise'     => self::obj(
+						array(
+							'searches' => self::i( 'Distinct searches discarded as search-operator probes (one search on six pages counts once).' ),
+						'examples' => self::arr(
+							array(
+								'query'       => self::s( 'The discarded search, verbatim.' ),
+								'impressions' => self::i(),
+							)
+						),
+							'share'    => self::i(
+								'Percentage of the reported views that came from automated site:/intext: probes rather than people. '
+								. 'These are excluded from every judgement here (no title rewrite makes a scraper click), which is why '
+								. 'read-search-performance — the raw record — reports larger numbers. A high share is the real story on a '
+								. 'site with no worklist: state it before concluding anything about how the pages are performing.'
+							),
+						)
+					),
+					'counts'    => self::obj(
+						array(
+							'opportunities' => self::i( 'Pages worth looking at, both groups.' ),
+							'almost'        => self::i(),
+							'seen'          => self::i(),
+							'setAside'      => self::i( 'Pages the owner excused from this worklist.' ),
+						)
+					),
+					'almostThere'    => self::opportunity_rows(),
+					'seenNotClicked' => self::opportunity_rows(),
+				)
+			),
+			function ( $input ) {
+				return SearchReport::opportunities( $this->settings, isset( $input['source'] ) ? (string) $input['source'] : '' );
+			},
+			$manage
+		);
+
+		$this->add(
 			'identify-bot',
 			__( 'Identify a bot by IP', 'agentimus' ),
 			'Given an IP address, resolves who it really belongs to via forward-confirmed reverse DNS: the '
@@ -417,10 +925,11 @@ final class Registrar {
 		$this->add(
 			'check-page',
 			__( 'Check a page’s AI readability', 'agentimus' ),
-			'Grades ONE post/page for how easily an AI can read, section and cite it: word count, an opening '
-				. 'summary, concrete figures or cited sources, heading structure, quotable passage length, link '
-				. 'density, image alt text, and freshness. Returns a pass/warn/fail row per check plus a tally. '
-				. 'Use it to tell an author exactly what to improve on a specific page.',
+			'Checks ONE post/page’s readability for AI: grades how easily an AI can read, section and cite it — '
+				. 'word count, an opening summary, concrete figures or cited sources, heading structure, quotable '
+				. 'passage length, link density, image alt text, and freshness. Returns a pass/warn/fail row per '
+				. 'check plus a tally. Use it when asked to check a page’s readability, or to tell an author '
+				. 'exactly what to improve on a specific page.',
 			self::obj(
 				array(
 					'post_id' => self::i( 'The post/page ID to grade.' ),
@@ -822,6 +1331,11 @@ final class Registrar {
 			self::CATEGORY . '/read-ai-visibility',
 			self::CATEGORY . '/read-ai-traffic',
 			self::CATEGORY . '/read-request-log',
+			self::CATEGORY . '/read-edge-traffic',
+			self::CATEGORY . '/read-search-visibility',
+			self::CATEGORY . '/read-google-index',
+			self::CATEGORY . '/read-search-performance',
+			self::CATEGORY . '/read-search-opportunities',
 			self::CATEGORY . '/identify-bot',
 			self::CATEGORY . '/check-page',
 			self::CATEGORY . '/preview-schema',
@@ -907,6 +1421,36 @@ final class Registrar {
 	/* ---------------------------------------------------------------------- *
 	 *  Registration helper + permission callbacks
 	 * ---------------------------------------------------------------------- */
+
+	/**
+	 * The shape of one opportunity page, shared by both groups.
+	 *
+	 * @return array
+	 */
+	private static function opportunity_rows() {
+		return self::arr(
+			array(
+				'title'       => self::s(),
+				'url'         => self::s(),
+				'postId'      => self::i( '0 when the URL maps to no post.' ),
+				'impressions' => self::i( 'The page\'s whole demand in the window.' ),
+				'clicks'      => self::i(),
+				'ctr'         => array( 'type' => 'number', 'description' => 'Click rate as a percentage.' ),
+				'position'    => array( 'type' => 'number', 'description' => 'Impression-weighted average rank.' ),
+				'searches'    => self::i( 'How many distinct searches found this page.' ),
+				'wholePage'   => self::b( 'True when the PAGE\'s combined demand qualified rather than any single search — the shape an engine produces when one page\'s traffic arrives as many long-tail searches.' ),
+				'queries'     => self::arr(
+					array(
+						'query'       => self::s(),
+						'impressions' => self::i(),
+						'clicks'      => self::i(),
+						'ctr'         => array( 'type' => 'number' ),
+						'position'    => array( 'type' => 'number' ),
+					)
+				),
+			)
+		);
+	}
 
 	/**
 	 * Register one ability under our namespace + category, with the readonly
@@ -1101,11 +1645,15 @@ final class Registrar {
 	 *
 	 * @param array|null $item_props Property map for each item, or null for a loose object.
 	 */
-	private static function arr( $item_props ) {
-		$items = null === $item_props
+	private static function arr( $item_props, $description = '' ) {
+		$items  = null === $item_props
 			? array( 'type' => 'object', 'additionalProperties' => true )
 			: self::obj( $item_props, array(), true );
-		return array( 'type' => 'array', 'items' => $items );
+		$schema = array( 'type' => 'array', 'items' => $items );
+		if ( '' !== $description ) {
+			$schema['description'] = $description;
+		}
+		return $schema;
 	}
 
 	/** The empty-input schema for a no-argument ability. */
@@ -1162,6 +1710,9 @@ final class Registrar {
 		if ( $with_fix ) {
 			$props['fix']    = self::s();
 			$props['action'] = array( 'type' => array( 'object', 'null' ), 'additionalProperties' => true );
+			// AgentReady stable requirement ID ('' when the check has none) —
+			// agents reading readiness can cite the spec the row evidences.
+			$props['ar'] = self::s();
 		}
 		return self::arr( $props );
 	}

@@ -22,7 +22,11 @@ export function createApi(boot) {
       } catch (e) {
         /* ignore */
       }
-      throw new Error(message);
+      // The status rides along so callers can react to CLASSES of failure
+      // (a 404 = the route is gone) without matching localized message text.
+      const err = new Error(message);
+      err.status = res.status;
+      throw err;
     }
     return res.json();
   }
@@ -43,7 +47,10 @@ export function createApi(boot) {
       request('/optimize/ignore-issue', { method: 'POST', body: JSON.stringify({ issue }) }),
     // Empty the set-aside list: every parked page returns to grading.
     restoreAllOptimize: () => request('/optimize/restore-all', { method: 'POST' }),
-    completeOnboarding: () => request('/onboarding', { method: 'POST' }),
+    // `payload` carries the skip-path `{ seed: true }` — the server then fills
+    // empty identity fields from what the site already says about itself.
+    completeOnboarding: (payload) =>
+      request('/onboarding', { method: 'POST', body: JSON.stringify(payload || {}) }),
     getReadiness: () => request('/readiness'),
     getScore: () => request('/score'),
     // JSON-LD preview: the site graph (post omitted / 0) or a chosen post's graph.
@@ -116,6 +123,7 @@ export function createApi(boot) {
       request('/verifier/probe-ranges', { method: 'POST', body: JSON.stringify({ url }) }),
     // Dismiss the once-per-release "What's new" card.
     markWhatsNewSeen: () => request('/whatsnew-seen', { method: 'POST' }),
+    markNextStepsSeen: () => request('/nextsteps-seen', { method: 'POST' }),
     // Answer the review ask: 'review' / 'done' close it for good, 'later' snoozes a month.
     reviewAck: (answer) => request('/review-ack', { method: 'POST', body: JSON.stringify({ answer }) }),
 
@@ -194,6 +202,46 @@ export function createApi(boot) {
     // exactly once, in this response — it is never retrievable again.
     createAppPassword: (endpoint, name) =>
       requestUrl(endpoint, { method: 'POST', body: JSON.stringify({ name }) }),
+
+    // Cloudflare edge data source. The token goes IN through connect and never
+    // comes back in any response; status/summary report metadata and numbers only.
+    getCloudflareStatus: () => request('/cloudflare'),
+    connectCloudflare: (token) =>
+      request('/cloudflare', { method: 'POST', body: JSON.stringify({ token }) }),
+    disconnectCloudflare: () => request('/cloudflare', { method: 'DELETE' }),
+    getCloudflareSummary: (days = 7) => request(`/cloudflare/summary?days=${Math.max(1, days | 0)}`),
+    // Fetch now: one inline poll, then the fresh summary in the same response.
+    refreshCloudflareSummary: (days = 7) =>
+      request(`/cloudflare/refresh?days=${Math.max(1, days | 0)}`, { method: 'POST' }),
+    // Hide one conflict pin; it returns only if the conflict ends and recurs.
+    dismissCloudflareConflict: (id) =>
+      request('/cloudflare/dismiss', { method: 'POST', body: JSON.stringify({ id }) }),
+    // Bring a hidden pin back — managed from Settings → Data sources.
+    undismissCloudflareConflict: (id) =>
+      request(`/cloudflare/dismiss?id=${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+    // Bing search data source.
+    getBingStatus: () => request('/bing'),
+    saveBingCode: (code) => request('/bing/code', { method: 'POST', body: JSON.stringify({ code }) }),
+    connectBing: (key) => request('/bing', { method: 'POST', body: JSON.stringify({ key }) }),
+    disconnectBing: () => request('/bing', { method: 'DELETE' }),
+    getGoogleStatus: () => request('/google'),
+    connectGoogle: (keyJson) => request('/google', { method: 'POST', body: JSON.stringify({ key_json: keyJson }) }),
+    disconnectGoogle: () => request('/google', { method: 'DELETE' }),
+    getSearchOpportunities: (source) => request('/search/opportunities' + (source ? `?source=${encodeURIComponent(source)}` : '')),
+    getSearchPerformance: (source) => request('/search/performance' + (source ? `?source=${encodeURIComponent(source)}` : '')),
+    // Set aside (ignored=true) or restore (false) a page from the SEARCH worklist —
+    // its own list, separate from the citability one. Returns the refreshed report.
+    ignoreSearch: (post, ignored) =>
+      request('/search/ignore', { method: 'POST', body: JSON.stringify({ post, ignored }) }),
+    getBingSummary: (days = 30) => request(`/bing/summary?days=${Math.max(1, days | 0)}`),
+    // Refresh: one inline poll, then the fresh summary in the same response.
+    refreshBingSummary: (days = 30) =>
+      request(`/bing/refresh?days=${Math.max(1, days | 0)}`, { method: 'POST' }),
+    // The Google index watch: stored answers, and an inline "Check now" sweep.
+    getGoogleIndex: () => request('/google/index'),
+    refreshGoogleIndex: () => request('/google/index', { method: 'POST' }),
+    lookupGoogleIndex: (url) => request(`/google/index/lookup?url=${encodeURIComponent(url)}`),
 
     // AI Visibility monitoring.
     getVisibilityConfig: () => request('/visibility/config'),

@@ -126,8 +126,32 @@ final class Readiness {
 	 *                           { label, tab, anchor } or an external { label, href }.
 	 * @return array
 	 */
+	/**
+	 * AgentReady v1.0.0 (agentready.org) stable requirement IDs, attached to the
+	 * checks that evidence them. Only protocol-backed rows are tagged — a
+	 * content-quality grade is this plugin's own bar, not a spec citation, and
+	 * an over-tagged report would claim more than the spec says.
+	 */
+	const AR_MAP = array(
+		'ai_usage'       => 'AR-DISC-01',
+		'robots'         => 'AR-DISC-01',
+		'sitemap'        => 'AR-DISC-02',
+		'robots_sitemap' => 'AR-DISC-02',
+		'llms'           => 'AR-DISC-03',
+		'llms_words'     => 'AR-DISC-03',
+		'llms_full'      => 'AR-DISC-04',
+		'llms_full_size' => 'AR-DISC-04',
+		'schema'         => 'AR-CONT-01',
+		'about'          => 'AR-CONT-01',
+		'entity_role'    => 'AR-CONT-01',
+		'entity_image'   => 'AR-CONT-01',
+		'same_as'        => 'AR-CONT-01',
+	);
+
 	private function row( $id, $label, $status, $detail, $fix = '', $action = null ) {
-		return compact( 'id', 'label', 'status', 'detail', 'fix', 'action' );
+		$row       = compact( 'id', 'label', 'status', 'detail', 'fix', 'action' );
+		$row['ar'] = isset( self::AR_MAP[ $id ] ) ? self::AR_MAP[ $id ] : '';
+		return $row;
 	}
 
 	/**
@@ -362,16 +386,34 @@ final class Readiness {
 			);
 		}
 
+		$detail = sprintf(
+			/* translators: 1: word count; 2: the minimum, e.g. 200. */
+			__( 'Your /llms.txt is thin — about %1$s words, under the %2$s-word minimum an agent expects. A sparse index gives it little to read or cite.', 'agentimus' ),
+			number_format_i18n( $words ),
+			number_format_i18n( self::MIN_LLMS_WORDS )
+		);
+
+		// State-aware advice: never send an owner back to redo what they've done.
+		// With the profile already in the file, the only real lever left is
+		// published content — say so, and point at the editor, not at Settings.
+		$has_profile = '' !== trim( (string) $this->settings->identity( 'about', '' ) );
+
+		if ( $has_profile ) {
+			return $this->row(
+				'llms_words',
+				__( '/llms.txt substance', 'agentimus' ),
+				'warn',
+				$detail,
+				__( 'Your profile is already in the file — it’s thin because the site has little published content yet. Publish a few pages or posts; each flows into llms.txt and lifts it over the minimum.', 'agentimus' ),
+				$this->link( __( 'Write a post', 'agentimus' ), admin_url( 'post-new.php' ) )
+			);
+		}
+
 		return $this->row(
 			'llms_words',
 			__( '/llms.txt substance', 'agentimus' ),
 			'warn',
-			sprintf(
-				/* translators: 1: word count; 2: the minimum, e.g. 200. */
-				__( 'Your /llms.txt is thin — about %1$s words, under the %2$s-word minimum an agent expects. A sparse index gives it little to read or cite.', 'agentimus' ),
-				number_format_i18n( $words ),
-				number_format_i18n( self::MIN_LLMS_WORDS )
-			),
+			$detail,
 			__( 'Flesh it out with real content, not filler: add a profile sentence and 3–5 expertise topics under Settings → Identity, and publish a few pages or posts. Each flows into llms.txt and lifts it over the minimum.', 'agentimus' ),
 			$this->nav( __( 'Edit Identity', 'agentimus' ), 'ar-about' )
 		);
@@ -638,7 +680,9 @@ final class Readiness {
 			'warn',
 			__( 'No role or title set. An engine can name you but not say what you do — a weaker author signal.', 'agentimus' ),
 			__( 'Add a short role under Settings → Identity (e.g. “WordPress developer”, “Nutrition researcher”). It becomes your schema jobTitle and sharpens your standing as an author.', 'agentimus' ),
-			$this->nav( __( 'Add a role', 'agentimus' ), 'ar-about' )
+			// The ROLE input, not the about textarea — pointing "Add a role" at
+			// ar-about had owners typing their role into the wrong field.
+			$this->nav( __( 'Add a role', 'agentimus' ), 'ar-role' )
 		);
 	}
 

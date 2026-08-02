@@ -116,6 +116,13 @@ final class Endpoints {
 			$this->send( $this->llms->llms_full_txt(), 'text/plain', 'llms-full.txt' );
 		}
 
+		// /auth.md — how agents authenticate here, generated from the live OAuth/MCP
+		// config. Always served (public reading has an auth story too: "none needed"),
+		// but a real file on disk wins, same as robots.txt.
+		if ( '/auth.md' === $path && ! $this->yields( 'auth_md' ) && ! file_exists( Paths::site_root() . 'auth.md' ) ) {
+			$this->send( ( new AuthMd( $this->settings ) )->markdown(), 'text/markdown', 'auth.md' );
+		}
+
 		// The change feed: recently added/updated content as JSON, with a `?since=`
 		// delta filter. Freshness is the point, so it gets a short edge max-age.
 		if ( '/agentimus-changes.json' === $path && $this->settings->enabled( 'enable_changes' ) && ! $this->yields( 'changes' ) ) {
@@ -125,9 +132,30 @@ final class Endpoints {
 			$this->send( Changes::document( $this->settings, $since ), 'application/json', 'changes', 300 );
 		}
 
+		// The PROMOTED sitemap lives at core's own /wp-sitemap.xml — the address
+		// the world registers in search consoles — and every other sitemap door
+		// answers with a permanent redirect instead of a 404, so a registration
+		// made years ago (or under an earlier Agentimus, whose takeover briefly
+		// 404'd this path) heals on the crawler's next retry. Promotion-only:
+		// route_for() passes everything through when core or a suite owns these
+		// addresses. Runs at template_redirect 0, ahead of core's own renderer.
+		$sitemap_route = Sitemap::route_for( $path );
+		if ( 'index' === $sitemap_route ) {
+			$body = Sitemap::body( Sitemap::PATH );
+			if ( '' !== $body ) {
+				$this->send( $body, 'application/xml', 'sitemap' );
+			}
+		}
+		if ( 'redirect' === $sitemap_route ) {
+			wp_safe_redirect( home_url( Sitemap::INDEX_PATH ), 301 );
+			exit;
+		}
+
 		// The opt-in fallback sitemap (index + paginated sub-sitemaps) — served
 		// only while Agentimus actually owns the sitemap (core/SEO absent), so we
-		// never shadow another plugin's file.
+		// never shadow another plugin's file. Under promotion the index request
+		// never reaches here (redirected above); sub-sitemaps still serve from
+		// this prefix in both modes.
 		if ( 0 === strpos( $path, '/agentimus-sitemap' ) && '.xml' === substr( $path, -4 ) ) {
 			if ( 'agentimus' === Sitemap::detect()['source'] ) {
 				$body = Sitemap::body( $path );
@@ -167,6 +195,13 @@ final class Endpoints {
 		}
 		$accept = isset( $_SERVER['HTTP_ACCEPT'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_ACCEPT'] ) ) : '';
 		if ( ! self::prefers_markdown( $accept ) ) {
+			// The HTML variant of a negotiable URL must declare that it varies by
+			// Accept — send() already does for the markdown variant — or a shared
+			// cache that stored the HTML hands it to an agent asking for markdown
+			// (and the markdown to humans, whichever landed in cache first).
+			if ( ! headers_sent() ) {
+				header( 'Vary: Accept', false );
+			}
 			return;
 		}
 		if ( is_singular() ) {

@@ -93,6 +93,7 @@ final class Plugin {
 		RouteProbe::watch(); // Async self-check of /llms.txt and the home <head>; re-queued when the plugin/theme mix changes.
 		McpToken::watch(); // Bearer connection-token auth, honored only on the MCP route.
 		Oauth\Server::watch(); // OAuth access-token auth — same route, next seat in the inspector line.
+		( new McpPublicSurface( $this->settings ) )->register(); // Anonymous MCP read-surface: initialize/ping/tools-list answer without auth (they publish nothing mcp.json doesn't); everything else keeps its 401.
 
 		( new Endpoints( $this->settings ) )->register();
 		( new Oauth\Consent( $this->settings ) )->register(); // The /agentimus/connect consent page.
@@ -131,6 +132,28 @@ final class Plugin {
 		if ( is_multisite() ) {
 			( new Visibility\Network() )->register();
 		}
+
+		// Cloudflare edge data source (opt-in, BYO token). Reads aggregate analytics
+		// only — one hourly GraphQL poll stored locally; it never writes to Cloudflare.
+		// Config and token live in their own option, the numbers in their own table.
+		$cloudflare = new Cloudflare\Settings();
+		( new Cloudflare\Module( $cloudflare ) )->register();
+		( new Cloudflare\Rest( $cloudflare, $this->settings ) )->register();
+
+		// Bing search data source (opt-in, BYO key). One daily poll of Bing's own
+		// crawl statistics stored locally — the index ChatGPT search reads today.
+		// Also prints the msvalidate verification tag once the owner pastes a code.
+		$bing = new Bing\Settings();
+		( new Bing\Module( $bing ) )->register();
+		( new Bing\Rest( $bing, $this->settings ) )->register();
+
+		// Google Search Console data source (opt-in, BYO service-account key —
+		// local auth, never a proxy). One daily poll of query×page performance
+		// stored locally, feeding the same Search Opportunities engine as Bing.
+		$google = new Google\Settings();
+		( new Google\Module( $google ) )->register();
+		( new Google\Rest( $google ) )->register();
+		( new Search\Rest( $this->settings ) )->register();
 
 		// Self-heal the /.well-known rewrite rules: flush ONCE whenever the routed-name
 		// set changes — an Agentimus update that adds a built-in name (e.g. tdmrep.json)
@@ -200,6 +223,12 @@ final class Plugin {
 		Activity\Module::schedule();
 		Visibility\Table::install();
 		Visibility\Module::schedule();
+		Cloudflare\Table::install();
+		Cloudflare\Module::schedule();
+		Bing\Table::install();
+		Bing\Module::schedule();
+		Search\Table::install();
+		Google\Module::schedule();
 		Digest\Module::schedule();
 		Discovery\WellKnown::add_rules();
 		self::flush_rewrites_in_context();
@@ -231,6 +260,19 @@ final class Plugin {
 	 *      can't thrash flushes; the timestamp is recorded only on an actual flush, so a
 	 *      genuine change still persists on the next admin request once the window clears.
 	 */
+	/**
+	 * The site tagline, when it actually says something: WordPress's factory
+	 * placeholder counts as empty — seeding "Just another WordPress site" into
+	 * an AI-facing profile would be worse than a blank. Used by the wizard's
+	 * prefill suggestion and the skip-path identity seed.
+	 *
+	 * @return string
+	 */
+	public static function real_tagline() {
+		$tagline = trim( (string) get_bloginfo( 'description' ) );
+		return 0 === strcasecmp( $tagline, 'Just another WordPress site' ) ? '' : $tagline;
+	}
+
 	public static function maybe_flush_rewrites() {
 		// Guard 1 — never on the front end.
 		if ( ! is_admin() && ! ( defined( 'WP_CLI' ) && WP_CLI ) ) {
@@ -348,6 +390,9 @@ final class Plugin {
 		Cache::flush();
 		Activity\Module::unschedule();
 		Visibility\Module::unschedule();
+		Cloudflare\Module::unschedule();
+		Bing\Module::unschedule();
+		Google\Module::unschedule();
 		Digest\Module::unschedule();
 		BotRanges::clear_schedule();
 		RouteProbe::clear_schedule();

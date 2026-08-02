@@ -658,13 +658,18 @@
 .ar__pagehead {
   /* Locked to the nav bar's exact height (shared token) and the content is
      vertically centred — so the title/intro never make this strip taller or
-     shorter than the nav above it, whatever the per-tab text. */
+     shorter than the nav above it, whatever the per-tab text. A row now: the
+     title/intro column on the left, a tools slot on the right edge that a
+     panel can teleport into (the About search lives there, always in reach). */
   height: var(--ar-bar-h);
-  display: flex; flex-direction: column; justify-content: center;
+  display: flex; align-items: center; gap: 18px;
   padding: 0 34px;
   background: var(--ar-surface);
   border-bottom: 1px solid var(--ar-line);
 }
+.ar__pagehead-text { display: flex; flex-direction: column; justify-content: center; min-width: 0; }
+.ar__pagehead-tools { margin-left: auto; flex: 0 1 auto; min-width: 0; }
+.ar__pagehead-tools .ar-about-toc .ar-input { width: 230px; max-width: 30vw; }
 /* #agentimus-app lifts specificity (1,1,0) above wp-admin's core .wrap h1
    (0,1,1), which would otherwise force 23px / weight 400 / 5px padding onto our
    title and inflate the page header. padding:0 explicitly drops the .wrap h1 5px. */
@@ -718,6 +723,8 @@
 }
 .ar-rail-tier[data-state="top"] .ar-rail-tier__name { color: #5cc08a; }
 .ar-rail-tier[data-state="floor"] .ar-rail-tier__name { color: #e08a72; }
+/* Local site with search engines discouraged: a launch-day to-do, amber not red. */
+.ar-rail-tier[data-state="local"] .ar-rail-tier__name { color: #e0b24c; }
 .ar-rail-tier__sub {
   font-family: var(--ar-mono); font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase;
   color: rgba(243, 240, 231, 0.45);
@@ -1047,8 +1054,14 @@
   /* Small screens: the nav above already wraps taller here, so the desktop
      height-lock pairing is moot — let the strip grow and show the whole
      tagline instead of ellipsis-truncating it. */
-  .ar__pagehead { padding: 12px 16px; height: auto; min-height: var(--ar-bar-h); }
+  .ar__pagehead { padding: 12px 16px; height: auto; min-height: var(--ar-bar-h); flex-wrap: wrap; row-gap: 10px; }
   .ar__pagehead-desc { white-space: normal; overflow: visible; text-overflow: clip; }
+  /* The tools slot takes its own full-width row under the title (a wrapping
+     flex row wraps before it shrinks — title and tools never share a line
+     at phone width), and the jump menu stretches edge to edge. */
+  .ar__pagehead-tools { flex: 1 1 100%; margin-left: 0; }
+  .ar__pagehead-tools .ar-about-toc, .ar__pagehead-tools .ar-about-toc .ar-select { width: 100%; }
+  .ar__pagehead-tools .ar-about-toc .ar-input { width: 100%; max-width: none; }
   .ar__body { padding: 20px 16px; }
 }
 
@@ -1456,6 +1469,574 @@
 }
 .ar-mcp-pick.is-on { border-color: var(--ar-accent); box-shadow: inset 0 0 0 1px var(--ar-accent); }
 .ar-mcp-pick small { display: block; color: var(--ar-ink-faint); font-size: 11px; }
+/* ── The edge panel (Request Log screen) ──────────────────────────────────────
+   Conflicts pin ABOVE the log — same left-rule status-box grammar as the Agent
+   Access states — and only exist while something actually disagrees. The edge
+   cards themselves sit BELOW the log they annotate. */
+.ar-edge-pins { display: grid; gap: 12px; }
+.ar-edge-pin {
+  padding: 14px 16px; border: 1px solid var(--ar-line); border-left-width: 3px;
+  border-radius: 4px; background: var(--ar-surface-2);
+}
+.ar-edge-pin--warn { border-left-color: var(--ar-warn); }
+.ar-edge-pin--info { border-left-color: var(--ar-info); }
+.ar-edge-pin__badge {
+  display: inline-block; font-family: var(--ar-mono); font-size: 9px;
+  letter-spacing: 0.1em; text-transform: uppercase; padding: 2px 6px;
+  border-radius: 3px; margin: 0 0 6px;
+}
+.ar-edge-pin--warn .ar-edge-pin__badge { color: var(--ar-warn); border: 1px solid #e6d5a8; background: #f7f1df; }
+.ar-edge-pin--info .ar-edge-pin__badge { color: var(--ar-info); border: 1px solid #c3d2e6; background: #e9eff7; }
+.ar-edge-pin__title { margin: 0 0 4px; font-size: 14px; font-weight: 600; color: var(--ar-ink); }
+.ar-edge-pin__body { margin: 0 0 6px; font-size: 13px; line-height: 1.55; color: var(--ar-ink-soft); }
+.ar-edge-pin__actions { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: baseline; }
+/* The quiet exit: same link grammar as "Review", but faint — acting is the
+   primary path, hiding is the deliberate second choice. */
+.ar-edge-pin__hide { color: var(--ar-ink-faint); }
+.ar-edge-pin__hide:hover { color: var(--ar-ink); }
+
+/* One column that is ALLOWED to shrink. Left implicit ("auto"), the track sizes
+   to its content, so the crawler table's 620px floor became every edge card's
+   minimum width — and .ar__main's overflow-x:clip then cut the whole panel at
+   the viewport edge on phones: lead text chopped mid-sentence, no scrollbar.
+   minmax(0,1fr) pins the track to the screen, min-width:0 lets the cards obey
+   it, and the wide table scrolls inside its own .ar-edge__scroll wrapper. */
+.ar-edge { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; }
+.ar-edge > * { min-width: 0; }
+.ar-edge__offlead { margin: 0; padding: 0; border-bottom: 0; }
+/* The stat strip above ends flush; the table's heading needs its own air.
+   Compound selector: .ar-ai__sub is defined LATER in this file, so a lone
+   class here would lose the cascade and the heading would stay cramped. */
+.ar-edge__sub.ar-ai__sub { margin: 26px 0 14px; }
+.ar-edge__scroll { overflow-x: auto; }
+/* The connected rail holds ONE line: fixed facts keep their width and never
+   wrap; the zone name and a failure note — the only pieces of unbounded
+   length — shrink behind an ellipsis instead of folding the rail. */
+.ar-edge .ar-mcp-rail { flex-wrap: wrap; gap: 5px 7px; }
+.ar-edge .ar-mcp-rail > * { flex: 0 0 auto; white-space: nowrap; }
+.ar-edge .ar-mcp-rail .ar-edge__zone {
+  flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+}
+/* A failed poll is news, not a footnote: the warning always takes a full line
+   of its own under the info line, wrapping like a sentence — never inline,
+   never ellipsized. Its leading dot goes with it. */
+.ar-edge .ar-mcp-rail .ar-warn { flex: 1 1 100%; white-space: normal; }
+.ar-edge .ar-mcp-rail .ar-edge__sep-warn { display: none; }
+.ar-edge__railbreak { display: none; }
+/* Narrow containers can't hold every segment on one line — instead of letting
+   the shrinkables crush to "h…", fold deliberately: identity line, action
+   line, and the warning gets a full line of its own. 490 is the true limit:
+   above it the healthy rail fits one line whole. */
+@container (max-width: 490px) {
+  .ar-edge .ar-mcp-rail .ar-edge__railbreak { display: block; flex-basis: 100%; height: 0; }
+  .ar-edge .ar-mcp-rail .ar-edge__sep-upd { display: none; }
+}
+.ar-edge__n { text-align: right; padding-right: 26px !important; font-family: var(--ar-mono); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.ar-edge__ico { display: none; }
+/* Card-mode glyphs for the request tables — invisible in the wide tables. */
+.ar-cardico { display: none; }
+td.ar-edge__n { color: var(--ar-ink-soft); }
+td.ar-edge__n.is-bad { color: var(--ar-bad); font-weight: 600; }
+.ar-edge__op { color: var(--ar-ink-faint); font-size: 12px; }
+.ar-edge__hot { color: var(--ar-warn); }
+.ar-edge__subnote { margin: -6px 0 12px; }
+
+/* ── Found by AI Search (Bing) — same shrink discipline as .ar-edge ─────── */
+.ar-bing { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; }
+.ar-bing > * { min-width: 0; }
+.ar-bing__offlead { margin: 0; padding: 0; border-bottom: 0; }
+.ar-bing__sub.ar-ai__sub { margin: 26px 0 14px; }
+.ar-bing__hot { color: var(--ar-warn); }
+.ar-bing .ar-mcp-rail { flex-wrap: wrap; gap: 5px 7px; }
+.ar-bing .ar-mcp-rail > * { flex: 0 0 auto; white-space: nowrap; }
+.ar-bing .ar-mcp-rail .ar-bing__site { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ar-bing .ar-mcp-rail .ar-warn { flex: 1 1 100%; white-space: normal; }
+.ar-bing .ar-mcp-rail .ar-bing__sep-warn { display: none; }
+/* The index trend: min→max scaled bars (the base is big, the moves are small —
+   a zero-scaled chart would render as a flat wall). Newest bar full-ink. */
+.ar-bing__trend { display: flex; align-items: flex-end; gap: 3px; height: 56px; margin: 0 0 6px; }
+.ar-bing__bar {
+  flex: 1 1 0; align-self: flex-end; background: var(--ar-accent); opacity: 0.82;
+  border: 0; border-radius: 2px 2px 0 0; min-height: 2px; padding: 0;
+  appearance: none; -webkit-appearance: none; cursor: pointer; transition: filter 0.15s ease;
+}
+.ar-bing__bar:last-child { opacity: 1; }
+.ar-bing__bar:hover { filter: brightness(0.85); }
+.ar-bing__bar.is-active { filter: brightness(0.7); opacity: 1; }
+.ar-bing__bar:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; }
+/* The day report's warn bars — errors and robots blocks read in the warn hue. */
+.ar-act-rank__bar.ar-bing__bar--warn { background: var(--ar-warn); }
+/* The Bing day report body: one full-width story. */
+.ar-bing__daybody { min-width: 0; }
+.ar-bing__daybody .ar-act-rank__label { flex: 0 0 200px; }
+.ar-bing__cap { display: flex; justify-content: space-between; gap: 12px; font-family: var(--ar-mono); font-size: 10px; letter-spacing: 0.06em; color: var(--ar-ink-faint); }
+/* Phones: 30 columns squeeze below a usable tap size, so the chart keeps its
+   bars touch-wide and scrolls sideways instead — rtl scroller so it OPENS at
+   the newest days, ltr inner so time still runs left → right (the dashboard
+   charts' exact recipe). */
+@media (max-width: 600px) {
+  .ar-bing__scrollwrap { overflow-x: auto; direction: rtl; scrollbar-width: thin; padding-bottom: 4px; }
+  .ar-bing__scrollwrap > * { direction: ltr; min-width: 100%; width: max-content; }
+  .ar-bing__trend { gap: 4px; }
+  .ar-bing__bar { min-width: 16px; }
+}
+/* ── In Google's Index (AI Visibility screen) ────────────────────────────────
+   The Bing card's Google sibling: a watchlist of verdict rows, not a trend —
+   Google's inspection API answers per URL, so the card speaks per page. */
+.ar-gidx__offlead { margin: 0; padding: 0; border-bottom: 0; }
+.ar-gidx .ar-mcp-rail { margin-top: 14px; }
+.ar-gidx__quota { color: var(--ar-warn); }
+.ar-gidx__hot { color: var(--ar-warn); }
+/* One thin ratio track under the tiles: green = in, amber = out, red = check
+   failed. The tiles carry the numbers; this carries the proportion at a glance. */
+.ar-gidx__ratio {
+  display: flex; height: 6px; margin: 10px 0 0; border-radius: 3px; overflow: hidden;
+  background: var(--ar-surface-2); border: 1px solid var(--ar-line);
+}
+.ar-gidx__ratio-seg.is-ok { background: var(--ar-good); }
+.ar-gidx__ratio-seg.is-warn { background: var(--ar-warn); }
+.ar-gidx__ratio-seg.is-err { background: var(--ar-bad); }
+/* The scope sentence, seated with the tiles it scopes. */
+.ar-gidx__scope { margin: 8px 0 0; font-size: 12px; color: var(--ar-ink-faint); }
+.ar-gidx__list { list-style: none; margin: 12px 0 0; padding: 0; }
+.ar-gidx__row { padding: 12px 0; border-bottom: 1px solid var(--ar-line); }
+.ar-gidx__row:last-child { border-bottom: 0; }
+/* Three real columns — title | date | verdict — so every row's date and chip
+   sit on the same vertical lines instead of trailing each title. */
+/* One row = one line, four fixed lanes: title | date | door | chip. Fixed
+   widths, not max-content — each row is its own grid, so only fixed lanes
+   align ACROSS rows (max-content sized per-row is exactly the old zigzag). */
+.ar-gidx__main { display: grid; grid-template-columns: minmax(0, 1fr) 150px 158px 104px; gap: 2px 16px; align-items: baseline; }
+.ar-gidx__meta { display: contents; }
+.ar-gidx__door { text-align: right; white-space: nowrap; }
+.ar-gidx__page { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; }
+.ar-gidx__title { font-size: 13px; color: var(--ar-ink); text-decoration: none; overflow-wrap: anywhere; }
+.ar-gidx__title:hover { text-decoration: underline; }
+/* Why this page is on the watchlist — the label that keeps a quiet new post
+   from reading like an odd pick. */
+.ar-gidx__why {
+  font-family: var(--ar-mono); font-size: 9px; letter-spacing: 0.08em;
+  text-transform: uppercase; color: var(--ar-ink-faint); white-space: nowrap;
+}
+.ar-gidx__crawl { font-size: 11px; color: var(--ar-ink-faint); white-space: nowrap; text-align: right; }
+/* A fixed minimum makes every chip the same width, so both chip edges align
+   down the column. */
+.ar-gidx__chip {
+  font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px;
+  border: 1px solid var(--ar-line); white-space: nowrap;
+  min-width: 104px; text-align: center; justify-self: end;
+}
+.ar-gidx__chip.is-ok { color: var(--ar-good); border-color: color-mix(in srgb, var(--ar-good) 35%, var(--ar-line)); background: color-mix(in srgb, var(--ar-good) 8%, var(--ar-surface)); }
+.ar-gidx__chip.is-warn { color: var(--ar-warn); border-color: color-mix(in srgb, var(--ar-warn) 40%, var(--ar-line)); background: color-mix(in srgb, var(--ar-warn) 9%, var(--ar-surface)); }
+.ar-gidx__chip.is-err { color: var(--ar-bad); border-color: color-mix(in srgb, var(--ar-bad) 35%, var(--ar-line)); background: color-mix(in srgb, var(--ar-bad) 7%, var(--ar-surface)); }
+.ar-gidx__chip.is-dim { color: var(--ar-ink-faint); }
+.ar-gidx__note { margin: 4px 0 0; font-size: 12px; line-height: 1.5; grid-column: 1; min-width: 0; }
+.ar-gidx__note.is-warn { color: var(--ar-warn); }
+.ar-gidx__note.is-err { color: var(--ar-bad); }
+/* The quiet door to Search Console — where "Request indexing" lives. */
+.ar-gidx__gsc { margin-left: 10px; font-size: 11px; color: var(--ar-info); text-decoration: none; white-space: nowrap; }
+.ar-gidx__gsc:hover { text-decoration: underline; }
+/* The whole-site section under the watchlist. */
+.ar-gidx__siteeyebrow { margin-top: 24px; }
+.ar-gidx__siteline { margin: 8px 0 0; font-size: 13px; line-height: 1.55; color: var(--ar-ink-soft); }
+.ar-gidx__siteclear { margin: 8px 0 0; font-size: 12px; color: var(--ar-good); }
+/* Problem groups: the state is a real heading with its count — the
+   Opportunities group grammar — so rows below stop repeating it. */
+.ar-gidx__group {
+  margin: 18px 0 0; font-size: 13px; font-weight: 700;
+  text-transform: uppercase; letter-spacing: 0.02em; color: var(--ar-ink);
+}
+.ar-gidx__groupcount {
+  margin-left: 6px; font-weight: 600; font-size: 12px;
+  color: var(--ar-warn);
+}
+.ar-gidx__list--grouped { margin-top: 4px; }
+.ar-gidx__list--grouped .ar-gidx__row { padding: 9px 0; }
+.ar-gidx__more { margin: 6px 0 0; font-size: 12px; color: var(--ar-ink-faint); }
+.ar-gidx__hoist { margin-top: 10px; }
+.ar-gidx__gsc--cell { margin-left: 0; text-align: right; }
+/* Registration health: one quiet line, amber only when the owner should act. */
+.ar-gidx__sitemap { margin: 16px 0 0; font-size: 12px; color: var(--ar-ink-faint); }
+.ar-gidx__sitemap.is-warn { color: var(--ar-warn); }
+/* Section headers: eyebrow + the amber count pill (his crop's grammar). */
+.ar-gidx__sec { display: flex; align-items: baseline; gap: 8px; margin-top: 22px; }
+.ar-gidx__sec .ar-gidx__secname { margin: 0; }
+.ar-gidx__seccount {
+  font: 600 10.5px/1 var(--ar-mono); color: var(--ar-warn);
+  background: color-mix(in srgb, var(--ar-warn) 10%, var(--ar-surface));
+  border: 1px solid color-mix(in srgb, var(--ar-warn) 30%, var(--ar-line));
+  border-radius: 9px; padding: 2px 7px;
+}
+.ar-gidx__group .ar-gidx__groupcount {
+  margin-left: 6px; font: 600 10.5px/1 var(--ar-mono); color: var(--ar-warn);
+  background: color-mix(in srgb, var(--ar-warn) 10%, var(--ar-surface));
+  border: 1px solid color-mix(in srgb, var(--ar-warn) 30%, var(--ar-line));
+  border-radius: 9px; padding: 2px 7px;
+}
+/* Google's exact phrase, once per group — the footnote promises "Google's
+   own wording", so the plain-words heading must show its source. */
+.ar-gidx__gsub { margin: 2px 0 0; font-size: 11px; color: var(--ar-ink-faint); }
+.ar-gidx__fold {
+  display: block; width: 100%; background: none; border: 0; border-top: 1px solid var(--ar-line);
+  margin-top: -1px; padding: 10px 0 2px; font: inherit; font-size: 12px; color: var(--ar-info);
+  cursor: pointer; text-align: center;
+}
+.ar-gidx__fold:hover { text-decoration: underline; }
+.ar-gidx__morebtn {
+  background: none; border: 0; padding: 6px 0 0; font: inherit; font-size: 12px;
+  color: var(--ar-info); cursor: pointer; text-align: left;
+}
+.ar-gidx__morebtn:hover { text-decoration: underline; }
+/* The page lookup: stored answers only — styled like the house inputs. */
+.ar-gidx__lookup { margin: 10px 0 0; }
+.ar-gidx__lookup input {
+  width: 100%; box-sizing: border-box; background: var(--ar-surface);
+  border: 1px solid var(--ar-line-strong); border-radius: 3px;
+  padding: 7px 10px; font: inherit; color: var(--ar-ink);
+}
+.ar-gidx__lookup input:focus { outline: 2px solid var(--ar-accent); outline-offset: 1px; border-color: var(--ar-accent); }
+.ar-gidx__lookupmsg { margin-top: 8px; }
+.ar-gidx__lookuphint { margin: 6px 0 0; font-size: 11.5px; color: var(--ar-ink-faint); }
+@media (max-width: 600px) {
+  /* Tiles go 2×2 — four abreast crushed the labels into vertical shards. */
+  .ar-gidx .ar-act-stats--4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ar-gidx .ar-wd-stat strong { white-space: nowrap; }
+  /* Rows: the title takes its own line; date left, door and chip right share
+     the second — the request-log byline rule, in grid form. */
+  .ar-gidx__main { grid-template-columns: minmax(0, 1fr) max-content max-content; }
+  .ar-gidx__page { grid-column: 1 / -1; }
+  .ar-gidx__crawl { text-align: left; }
+  .ar-gidx__note { grid-column: 1 / -1; }
+}
+
+/* Settings: the two setup steps breathe — the first eyebrow was hugging the
+   connection rail. */
+#ar-sec-bing .ar-mcp-eyebrow { margin-top: 24px; }
+/* Settings: the printed-tag confirmation box. */
+.ar-bing__code {
+  font-family: var(--ar-mono); font-size: 12px; color: var(--ar-ink-soft);
+  background: var(--ar-surface-2); border: 1px solid var(--ar-line); border-radius: 6px;
+  padding: 8px 11px; margin: 8px 0 0; overflow-x: auto; white-space: nowrap;
+}
+/* The Settings warnings ledger — every active conflict pin, readable, minus
+   the Hide action. Sits under the Disconnect button; the top hairline is PART
+   of the block, so it exists only when pins do. */
+.ar-cf-hiddenblk { margin: 18px 0 4px; padding-top: 16px; border-top: 1px solid var(--ar-line); }
+.ar-cf-hiddenblk .ar-edge-pins { margin-top: 12px; }
+.ar-cf-hiddenmark { font-size: 11.5px; color: var(--ar-ink-faint); }
+.ar-edge__conduct { list-style: none; margin: 0; padding: 0; }
+.ar-edge__conduct li {
+  display: flex; align-items: center; gap: 10px; padding: 7px 0;
+  border-bottom: 1px solid var(--ar-line); font-size: 13px;
+}
+.ar-edge__conduct li:last-child { border-bottom: 0; }
+.ar-edge__tag {
+  font-family: var(--ar-mono); font-size: 10px; letter-spacing: 0.1em;
+  text-transform: uppercase; padding: 3px 9px; border-radius: 3px;
+  min-width: 52px; text-align: center; flex: none;
+}
+.ar-edge__tag--pass { color: var(--ar-good); border: 1px solid #bcdcc6; background: #eef5f0; }
+.ar-edge__tag--warn { color: var(--ar-warn); border: 1px solid #e6d5a8; background: #f7f1df; }
+.ar-edge__who { color: var(--ar-ink); }
+.ar-edge__what { color: var(--ar-ink-soft); font-size: 12.5px; }
+
+/* The Cloudflare connect row (Data sources group): field + button on one line,
+   button shortened to the filter-bar height so the pair reads as one control. */
+.ar-cf-row { display: flex; gap: 8px; margin: 14px 0 8px; }
+.ar-cf-row .ar-input { flex: 1; }
+/* Choosing the downloaded file beats pasting 2 KB of JSON: one control, one
+   line, and the file name confirms the right thing was picked. */
+.ar-google__pick { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 12px 0 4px; }
+.ar-google__choose { position: relative; overflow: hidden; cursor: pointer; }
+.ar-google__file { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
+.ar-google__filename { font-family: var(--ar-mono); font-size: 11.5px; color: var(--ar-ink-soft); overflow-wrap: anywhere; }
+.ar-google__pastelink { font-size: 12px; }
+/* The paste fallback keeps its monospace shape for the rare hand-paste. */
+.ar-google__key { font-family: var(--ar-mono); font-size: 11.5px; line-height: 1.5; resize: vertical; min-height: 62px; width: 100%; margin-top: 4px; }
+.ar-google__connect { margin-top: 4px; }
+/* Reads the pasted key back to the owner: the one address Search Console needs,
+   lifted out of the JSON so nobody has to go hunting in it. */
+.ar-google__found {
+  margin: 10px 0 4px; padding: 12px 14px; border-radius: 8px;
+  background: color-mix(in srgb, var(--ar-good) 7%, var(--ar-surface));
+  border: 1px solid color-mix(in srgb, var(--ar-good) 28%, transparent);
+}
+.ar-google__found-lead { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--ar-ink-soft); }
+/* The "this is safe and small" line, before the steps that look intimidating. */
+.ar-google__reassure { margin-top: 12px; }
+.ar-google__reassure strong { color: var(--ar-ink); }
+.ar-google__found-lead strong { color: var(--ar-ink); }
+.ar-google__found-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 7px 0; }
+.ar-google__email {
+  font-family: var(--ar-mono); font-size: 12px; color: var(--ar-ink);
+  background: var(--ar-paper); border: 1px solid var(--ar-line); border-radius: 5px;
+  padding: 4px 9px; overflow-wrap: anywhere;
+}
+
+/* ---- Search Performance (AI Visibility → beside Found by AI Search) ------ */
+.ar-perf__head { display: flex; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.ar-perf__head > div:first-child { flex: 1 1 320px; min-width: 0; }
+/* The source picker — shared by Search Performance and Search Opportunities,
+   so "whose numbers am I looking at?" is answered the same way in both rooms. */
+.ar-srcpick { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ar-srcpick__label { font-size: 12px; color: var(--ar-ink-soft); }
+/* One-source state: the engine named in the switch's seat — a label, not a
+   disabled-looking button. */
+.ar-srcpick__solo { font-size: 12.5px; font-weight: 600; color: var(--ar-ink); }
+.ar-srcpick__set { display: flex; gap: 0; border: 1px solid var(--ar-line); border-radius: 999px; overflow: hidden; }
+.ar-srcpick__btn {
+  appearance: none; background: var(--ar-surface); border: 0; cursor: pointer;
+  font-size: 12px; color: var(--ar-ink-soft); padding: 5px 14px;
+}
+.ar-srcpick__btn.is-on { background: var(--ar-ink); color: var(--ar-paper); font-weight: 600; }
+.ar-srcpick__btn:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: -2px; }
+/* The provenance line: plain words, always visible, never a footnote. */
+.ar-srcline { margin: 12px 0 0; font-size: 12.5px; color: var(--ar-ink-soft); }
+.ar-srcline strong { color: var(--ar-ink); }
+.ar-perf__empty { margin: 14px 0 0; font-size: 13px; color: var(--ar-ink-soft); }
+.ar-perf__tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 16px 0 0; }
+.ar-perf__tile {
+  background: var(--ar-surface); border: 1px solid var(--ar-line); border-radius: 8px;
+  padding: 12px 14px; display: flex; flex-direction: column; gap: 3px; min-width: 0;
+}
+.ar-perf__label {
+  font-family: var(--ar-mono); font-size: 9.5px; letter-spacing: 0.12em;
+  text-transform: uppercase; color: var(--ar-ink-faint);
+}
+.ar-perf__num { font-size: 21px; font-weight: 650; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+/* One plain sentence under each figure — the difference between a number and a
+   number someone understands. */
+.ar-perf__hint { font-size: 11px; line-height: 1.35; color: var(--ar-ink-faint); }
+.ar-perf__meta { margin: 8px 0 0; font-family: var(--ar-mono); font-size: 10.5px; color: var(--ar-ink-faint); }
+.ar-perf__cols { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; margin-top: 18px; }
+.ar-perf__col { min-width: 0; }
+.ar-perf__eyebrow {
+  margin: 0 0 6px; font-family: var(--ar-mono); font-size: 10.5px;
+  letter-spacing: 0.1em; text-transform: uppercase; color: var(--ar-ink);
+}
+.ar-perf__table { border-collapse: collapse; width: 100%; table-layout: fixed; }
+.ar-perf__table th {
+  text-align: right; font-family: var(--ar-mono); font-weight: 400; font-size: 9.5px;
+  letter-spacing: 0.1em; text-transform: uppercase; color: var(--ar-ink-faint);
+  padding: 0 0 4px 12px; border-bottom: 1px solid var(--ar-line); width: 4.6em;
+}
+.ar-perf__table th:first-child { text-align: left; padding-left: 0; width: auto; }
+.ar-perf__table td {
+  padding: 6px 0 6px 12px; border-bottom: 1px solid var(--ar-line);
+  text-align: right; font-variant-numeric: tabular-nums; font-size: 12px; white-space: nowrap;
+}
+.ar-perf__table tr:last-child td { border-bottom: 0; }
+.ar-perf__table td.ar-perf__q {
+  text-align: left; padding-left: 0; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; color: var(--ar-ink);
+}
+.ar-perf__page { color: var(--ar-ink); text-decoration: none; }
+.ar-perf__page:hover { text-decoration: underline; }
+.ar-perf__n--dim { color: var(--ar-ink-faint); }
+.ar-perf__table td.ar-perf__none { text-align: left; padding-left: 0; color: var(--ar-ink-faint); font-size: 12px; white-space: normal; }
+.ar-perf__probe {
+	display: inline-block;
+	margin-left: 6px;
+	padding: 0 5px;
+	border: 1px solid var(--ar-line, #ddd);
+	border-radius: 9px;
+	color: var(--ar-ink-faint, #777);
+	font-size: 10.5px;
+	line-height: 15px;
+	letter-spacing: .03em;
+	text-transform: uppercase;
+	vertical-align: 1px;
+}
+.ar-perf__foot { margin: 8px 0 0; color: var(--ar-ink-faint, #777); font-size: 12px; }
+/* The two-reports notice borrows the edge-pin grammar; only the seat is ours. */
+.ar-perf__pin { margin-top: 12px; }
+.ar-perf__pin .ar-edge-pin__body { margin-bottom: 0; }
+.ar-perf__probeline { margin-bottom: 4px; }
+@container (max-width: 720px) {
+  .ar-perf__tiles { grid-template-columns: 1fr 1fr; }
+  .ar-perf__cols { grid-template-columns: 1fr; gap: 18px; }
+}
+
+/* ---- Search Opportunities (Readiness → sibling of Optimize) -------------- */
+.ar-opp__state { margin: 4px 0 2px; }
+/* The provenance line and the scope note sit tight together (both describe where
+   these numbers came from); the finding below is a different kind of statement, so
+   it gets real air rather than stacking into one undifferentiated block. */
+.ar-opp__noise { margin: 13px 0 0; }
+/* The disclosure is the audit trail for a filter that removed real numbers, so it
+   wears the weight of a record: a full-width bordered card that opens in place —
+   the same language as the Settings folds — not a pill floating between
+   paragraphs with its contents spilling straight onto the page. */
+.ar-opp__noiselist {
+	margin: 14px 0 16px;
+	padding: 0 16px;
+	font-size: 12.5px;
+	border: 1px solid var(--ar-line-strong);
+	border-radius: var(--ar-radius);
+	background: var(--ar-surface-2);
+}
+.ar-opp__noiselist[open] { background: var(--ar-surface); padding-bottom: 13px; }
+.ar-opp__noiselist > summary {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	padding: 11px 0;
+	color: var(--ar-ink);
+	font-size: 13px;
+	font-weight: 600;
+	cursor: pointer;
+	/* Both are needed to drop the native marker: `display` handles WebKit, the
+	   list-style pair handles Firefox. We draw our own caret so it can rotate. */
+	list-style: none;
+	transition: color .15s ease;
+}
+.ar-opp__noiselist > summary::-webkit-details-marker { display: none; }
+.ar-opp__noiselist > summary::before {
+	content: "";
+	width: 0;
+	height: 0;
+	border-left: 5px solid currentColor;
+	border-top: 4px solid transparent;
+	border-bottom: 4px solid transparent;
+	transition: transform .15s ease;
+}
+.ar-opp__noiselist[open] > summary::before { transform: rotate(90deg); }
+.ar-opp__noiselist > summary:hover { color: var(--ar-accent); }
+.ar-opp__noiselist > summary:focus-visible {
+	outline: 2px solid var(--ar-accent);
+	outline-offset: 2px;
+}
+.ar-opp__noiselist[open] > summary {
+	border-bottom: 1px solid var(--ar-line);
+	margin-bottom: 12px;
+}
+@media (prefers-reduced-motion: reduce) {
+	.ar-opp__noiselist > summary,
+	.ar-opp__noiselist > summary::before { transition: none; }
+}
+
+.ar-opp__noiselist .ar-opp__qwrap { margin-top: 0; }
+.ar-opp__noiselist .ar-opp__queries { margin-top: 0; }
+/* The dropped searches ARE operator syntax — set them in mono so the list itself
+   shows why each row is here. */
+.ar-opp__noiselist td.ar-opp__q { font-family: var(--ar-mono); font-size: 11px; }
+.ar-opp__noisefoot {
+	margin: 0;
+	padding-top: 10px;
+	border-top: 1px solid var(--ar-line);
+	color: var(--ar-ink-soft);
+	font-size: 12px;
+	line-height: 1.55;
+}
+.ar-opp__noise code,
+.ar-opp__noisefoot code {
+	font-size: 0.92em;
+	padding: 1px 4px;
+	border-radius: 3px;
+	background: var(--ar-surface-2, rgba(0, 0, 0, .05));
+	white-space: nowrap;
+}
+/* The provenance line sits on the group's own grid row, with the switch pushed
+   to the far edge so "whose numbers?" and "show the other one" read as one idea. */
+.ar-opp__srcline { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.ar-opp__srcline .ar-srcpick { margin-left: auto; }
+/* Sits directly under the provenance line it qualifies — tighter than the 12px
+   .ar-srcline default, so the two read as one statement about these numbers. */
+.ar-opp__scope { margin-top: 4px; }
+.ar-opp__eyebrow {
+  margin: 16px 0 2px; font-family: var(--ar-mono); font-size: 10.5px;
+  letter-spacing: 0.1em; text-transform: uppercase; color: var(--ar-ink);
+}
+.ar-opp__why { margin-left: 8px; letter-spacing: 0.04em; text-transform: none; color: var(--ar-ink-faint); }
+/* The two worklist groups are the structure of this section, so their headers
+   speak a tier above the table eyebrows: a real heading plus the SAME rank pill
+   the rows below carry — the header explains its group's chips before the
+   reader meets them. The set-aside ledger stays on the quiet eyebrow tier on
+   purpose. */
+.ar-opp__grouphead { display: flex; align-items: center; gap: 9px; margin: 18px 0 0; }
+.ar-opp__grouptitle {
+  margin: 0; font-size: 13px; font-weight: 700; letter-spacing: 0.05em;
+  text-transform: uppercase; color: var(--ar-ink);
+}
+.ar-opp__groupwhy { margin: 3px 0 0; font-size: 12.5px; color: var(--ar-ink-soft); }
+.ar-opp__list { margin-top: 6px; }
+/* The instruction under each group heading: the difference between "here is a
+   problem" and "here is what to do about it". It wears a quiet card — the
+   NEUTRAL surface, not the amber of the warn pills, because this is guidance,
+   not a warning. */
+.ar-opp__todo {
+  margin: 8px 0 0; padding: 10px 14px;
+  font-size: 12.5px; line-height: 1.55; color: var(--ar-ink-soft);
+  background: var(--ar-surface-2); border: 1px solid var(--ar-line);
+  border-radius: var(--ar-radius);
+  text-align: justify; hyphens: auto; -webkit-hyphens: auto;
+}
+.ar-opp__todo strong { color: var(--ar-ink); }
+.ar-opp__body { min-width: 0; grid-column: 2 / -1; }
+.ar-opp__top { display: flex; align-items: baseline; gap: 9px; flex-wrap: wrap; }
+.ar-opp__title { font-weight: 650; font-size: 13px; color: var(--ar-ink); text-decoration: none; }
+a.ar-opp__title:hover { text-decoration: underline; }
+.ar-opp__path {
+  font-family: var(--ar-mono); font-size: 10.5px; color: var(--ar-ink-soft);
+  background: var(--ar-surface); border: 1px solid var(--ar-line); border-radius: 4px; padding: 1px 6px;
+  max-width: 34ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* "This page is on the other worklist too" — amber, because it is a nudge to
+   combine two visits, not a fault of its own. */
+.ar-opp__alsoflag {
+  font-size: 10.5px; color: var(--ar-warn); white-space: nowrap;
+  background: color-mix(in srgb, var(--ar-warn) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ar-warn) 30%, transparent);
+  border-radius: 999px; padding: 1px 9px;
+}
+.ar-opp__qwrap { overflow-x: auto; margin-top: 8px; }
+.ar-opp__queries { border-collapse: collapse; width: 100%; min-width: 520px; }
+.ar-opp__queries th {
+  text-align: right; font-family: var(--ar-mono); font-weight: 400; font-size: 9.5px;
+  letter-spacing: 0.1em; text-transform: uppercase; color: var(--ar-ink-faint);
+  padding: 0 0 4px 16px; border-bottom: 1px solid var(--ar-line);
+}
+.ar-opp__queries th:first-child { text-align: left; padding-left: 0; }
+.ar-opp__queries td {
+  padding: 6px 0 6px 16px; border-bottom: 1px solid var(--ar-line);
+  text-align: right; font-variant-numeric: tabular-nums; font-size: 12px; white-space: nowrap;
+}
+.ar-opp__queries tr:last-child td { border-bottom: 0; }
+/* Element-qualified to outrank `.ar-opp__queries td` above (class+element beats
+   a lone class) — without it the query text right-aligns with the numbers. */
+/* The search column absorbs ALL the slack, so the numeric columns stay grouped at
+   the right instead of being spread evenly across a wide card — on a 1900px screen
+   an even split puts each figure ~400px from the label it belongs to, and the row
+   stops reading as one record. */
+.ar-opp__queries td.ar-opp__q,
+.ar-opp__queries th:first-child { width: 100%; }
+.ar-opp__queries td.ar-opp__q { text-align: left; padding-left: 0; white-space: normal; color: var(--ar-ink); }
+.ar-opp__queries th:not(:first-child),
+.ar-opp__queries td:not(.ar-opp__q) { white-space: nowrap; }
+.ar-opp__num.is-dim { color: var(--ar-ink-faint); }
+.ar-opp__num.is-low { color: var(--ar-warn); font-weight: 650; }
+.ar-opp__pos {
+  display: inline-block; min-width: 40px; text-align: center; border-radius: 999px;
+  font-family: var(--ar-mono); font-size: 10.5px; padding: 1px 7px;
+}
+.ar-opp__pos.is-two { color: var(--ar-warn); background: color-mix(in srgb, var(--ar-warn) 14%, transparent); }
+.ar-opp__pos.is-one { color: var(--ar-good); background: color-mix(in srgb, var(--ar-good) 14%, transparent); }
+.ar-opp__more { margin: 6px 0 0; font-size: 11.5px; color: var(--ar-ink-faint); }
+.ar-opp__actions { display: flex; align-items: center; gap: 10px; margin-top: 9px; flex-wrap: wrap; }
+/* A quiet link-shaped action, not the page's heaviest button: this is a row in
+   a worklist, and a black slab per card would shout over the numbers. */
+.ar-opp__edit {
+  font-size: 12px; color: var(--ar-accent); text-decoration: none;
+  border: 1px solid color-mix(in srgb, var(--ar-accent) 40%, transparent);
+  border-radius: 6px; padding: 4px 11px; background: var(--ar-surface);
+}
+.ar-opp__edit:hover { border-color: var(--ar-accent); text-decoration: none; }
+/* The action most likely to move the number carries a little more weight —
+   never a filled slab, which would shout over the figures it belongs to. */
+.ar-opp__edit.is-primary { border-color: var(--ar-accent); font-weight: 600; }
+.ar-opp__actions .ar-optcheck__restore { margin-left: auto; }
+.ar-cf-row .ar-btn { padding: 9px 22px; }
+.ar-cf-note { margin-top: 18px; }
 .ar-mcp-recipe { border-left: 2px solid var(--ar-accent); padding: 2px 0 2px 14px; }
 .ar-mcp-recipe__steps { margin: 0 0 10px; padding-left: 18px; font-size: 13px; color: var(--ar-ink-soft); }
 .ar-mcp-recipe__steps li { margin-bottom: 4px; }
@@ -2230,11 +2811,44 @@ html { scrollbar-gutter: stable; }
 .ar-modal__panel--confirm .ar-modal__actions { border-top: 0; padding-top: 8px; }
 
 /* ---- Onboarding wizard (reuses the modal shell) ------------------------ */
-.ar-modal__panel.ar-wiz { max-width: 600px; }
-.ar-wiz__steps { display: flex; align-items: center; gap: 6px; }
-.ar-wiz__dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ar-line-strong); transition: background 0.2s ease; }
-.ar-wiz__dot.is-on { background: var(--ar-accent); }
-.ar-wiz__count { margin: 8px 0 0; font-family: var(--ar-mono); font-size: 10.5px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ar-ink-faint); }
+.ar-modal__panel.ar-wiz {
+  max-width: 720px;
+  /* Roomier than the base modal; SAME vh/svh pair discipline (iOS large-viewport
+     trap) — and note this compound selector outranks the small-screen media
+     override below, so the offsets here must stay viewport-safe on their own. */
+  max-height: min(calc(100vh - 40px), 740px);
+  max-height: min(calc(100svh - 40px), 740px);
+}
+/* The stepper rail: five stations, a connector line at dot height, ✓ when
+   passed. House colors carry the meaning — accent = where you are, good-green
+   = done, quiet lines for what's ahead. */
+.ar-stepper { list-style: none; display: flex; margin: 0; padding: 0; counter-reset: none; }
+.ar-stepper li {
+  position: relative; flex: 1 1 0; min-width: 0;
+  display: flex; flex-direction: column; align-items: center; gap: 2px; text-align: center;
+}
+/* Connector: from this centered dot's right edge to the next one's left edge. */
+.ar-stepper li:not(:last-child)::after {
+  content: ""; position: absolute; top: 13px; height: 2px;
+  left: calc(50% + 20px); right: calc(-50% + 20px);
+  background: var(--ar-line-strong);
+}
+.ar-stepper__dot {
+  width: 28px; height: 28px; border-radius: 50%; margin-bottom: 6px;
+  display: grid; place-items: center;
+  background: var(--ar-surface); border: 2px solid var(--ar-line-strong);
+  font-family: var(--ar-mono); font-size: 12px; color: var(--ar-ink-faint);
+}
+.ar-stepper__label { font-size: 12.5px; font-weight: 600; color: var(--ar-ink-soft); }
+.ar-stepper__desc { font-size: 10.5px; color: var(--ar-ink-faint); line-height: 1.35; padding-inline: 4px; }
+.ar-stepper .is-now .ar-stepper__dot { border-color: var(--ar-accent); color: var(--ar-accent); }
+.ar-stepper .is-now .ar-stepper__label { color: var(--ar-ink); }
+.ar-stepper .is-done .ar-stepper__dot { border-color: var(--ar-good); color: var(--ar-good); }
+.ar-stepper .is-done .ar-stepper__label { color: var(--ar-good); }
+@media (max-width: 600px) {
+  .ar-stepper__desc { display: none; }
+  .ar-stepper__label { font-size: 10px; }
+}
 .ar-wiz__step { display: flex; flex-direction: column; gap: 14px; }
 .ar-wiz__step > * { margin: 0; }
 .ar-wiz__subhead { font-family: var(--ar-mono); font-size: 10.5px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ar-ink-faint); }
@@ -2246,6 +2860,10 @@ html { scrollbar-gutter: stable; }
 /* Welcome screen (first run) */
 .ar-wiz__welcome { text-align: center; padding: 6px 0 2px; }
 .ar-wiz__welcome-mark { width: 56px; height: 56px; border-radius: 50%; background: var(--ar-surface-2); border: 1px solid var(--ar-line); display: flex; align-items: center; justify-content: center; margin: 2px auto 16px; color: var(--ar-accent); }
+/* The brand variant: the header tile's ink ground so the paper/amber "A" reads.
+   The size override outranks the header's 18px/16px .ar__logo rules. */
+.ar-wiz__welcome-mark--brand { background: var(--ar-ink); border-color: var(--ar-ink); }
+.ar-wiz__welcome-mark--brand .ar__logo { width: 26px; }
 .ar-wiz__welcome-title { font-family: var(--ar-serif); font-size: 24px; font-weight: 600; margin: 0 0 10px; }
 .ar-wiz__welcome-lead { color: var(--ar-ink-soft); font-size: 14px; line-height: 1.6; max-width: 46ch; margin: 0 auto 18px; }
 .ar-wiz__welcome-points { list-style: none; margin: 0 auto; padding: 0; display: inline-flex; flex-direction: column; gap: 9px; text-align: left; }
@@ -2285,11 +2903,186 @@ html { scrollbar-gutter: stable; }
   .ar-wiz__confetti { display: none; }
 }
 
+.ar-wiz__moretypes { margin-top: 2px; align-self: flex-start; font-family: var(--ar-mono); font-size: 11px; text-decoration: none; }
+.ar-wiz__moretypes:hover { text-decoration: underline; }
+
+/* The services repeater: one bordered block per service, the fields inside. */
+.ar-wiz__svc { border: 1px solid var(--ar-line); border-radius: 6px; padding: 12px 14px 14px; }
+.ar-wiz__svc-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px; }
+.ar-wiz__svc .ar-field { margin-top: 12px; }
+.ar-wiz__svc .ar-field:first-of-type { margin-top: 0; }
+.ar-wiz__centernote { margin-inline: auto; text-align: center; }
+
+/* The celebration's "live right now" ticks: real, verifiable accomplishments —
+   the ✓ list idiom, centered as a block, reading left like the welcome points.
+   No width cap: each line's copy is sized to fit on ONE line at panel width. */
+.ar-wiz__protect--live {
+  display: inline-flex; text-align: left; margin: 14px auto 0;
+}
+.ar-wiz__protect--live a { color: var(--ar-ink); }
+.ar-wiz__protect--live a:hover code { color: var(--ar-accent); }
+.ar-wiz__protect--live code { font-size: 12px; }
+
+/* ---- About: in-page search + the screens manual -------------------------- */
+/* Jump-menu targets sit under two sticky bars (nav + pagehead) — without this
+   margin a jump lands with its heading hidden behind them. The #agentimus-app
+   prefix is load-bearing: the global `#agentimus-app [id^="ar-"]` 16px rule
+   carries an id selector, so a class-only selector here would lose to it.
+   NO --ar-adminbar term: WordPress already shifts the whole document with
+   html { margin-top } for the admin bar, so adding it here double-counts —
+   the jump lands a bar-height too low, and the scrollspy (whose reading line
+   sits just under the sticky stack) then blames the PREVIOUS section. */
+#agentimus-app .ar-about section[id],
+#agentimus-app .ar-about .ar-about-screen[id],
+#agentimus-app .ar-about .ar-about-feat[id] {
+  scroll-margin-top: calc((2 * var(--ar-bar-h)) + 12px);
+}
+.ar-about-screen { padding: 16px 0 4px; }
+.ar-about-screen + .ar-about-screen { border-top: 1px solid var(--ar-line); }
+.ar-about-screen__where { font-family: var(--ar-mono); font-size: 10.5px; letter-spacing: 0.08em; color: var(--ar-ink-faint); margin-left: 8px; }
+/* Full card width, justified, hyphenated at breaks — the manual reads like a
+   set page, not a narrow column. */
+.ar-about-screen__purpose,
+.ar-about-screen__do,
+.ar-about-screen__ft {
+  text-align: justify;
+  hyphens: auto; -webkit-hyphens: auto;
+}
+.ar-about-screen__purpose { margin: 6px 0 0; font-size: 13px; line-height: 1.6; color: var(--ar-ink); }
+.ar-about-screen__do { margin: 8px 0 0; font-size: 12.5px; line-height: 1.6; color: var(--ar-ink-soft); }
+.ar-about-screen__k { margin: 14px 0 6px; font-family: var(--ar-mono); font-size: 10.5px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ar-ink-faint); }
+.ar-about-screen__facts { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.ar-about-screen__facts li { display: flex; gap: 10px; font-size: 12.5px; line-height: 1.55; color: var(--ar-ink-soft); }
+.ar-about-screen__ico { flex: 0 0 auto; margin-top: 1px; display: inline-flex; }
+.ar-about-screen__facts .is-info .ar-about-screen__ico { color: var(--ar-info); }
+.ar-about-screen__facts .is-warn .ar-about-screen__ico { color: var(--ar-warn); }
+.ar-about-screen__facts .is-tip .ar-about-screen__ico { color: var(--ar-accent); }
+.ar-about-screen__ft { flex: 1; min-width: 0; }
+
+/* ---- "Worth a look next" — the post-setup dashboard map ------------------ */
+/* One-time guidance, not another data card: the accent rail + tinted surface
+   (the What's New dress), and numbered accent chips carrying the priority. */
+.ar-next {
+  border-left: 3px solid var(--ar-accent);
+  background: color-mix(in srgb, var(--ar-accent) 3%, var(--ar-surface));
+}
+.ar-next__n {
+  flex: 0 0 auto; width: 24px; height: 24px; border-radius: 50%; margin-top: 1px;
+  background: var(--ar-accent); color: var(--ar-paper);
+  display: grid; place-items: center;
+  font-family: var(--ar-mono); font-size: 11px;
+}
+.ar-next__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.ar-next__title { margin: 0 0 4px; font-size: 17px; letter-spacing: -0.01em; }
+.ar-next__sub { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--ar-ink-soft); }
+.ar-next__head .ar-linkbtn { flex: 0 0 auto; white-space: nowrap; }
+.ar-next__list { list-style: none; margin: 14px 0 0; padding: 0; }
+.ar-next__list li {
+  display: flex; align-items: center; gap: 18px;
+  padding: 13px 0; border-top: 1px solid var(--ar-line);
+}
+.ar-next__body { flex: 1 1 auto; min-width: 0; }
+.ar-next__body strong { display: block; font-size: 13.5px; margin-bottom: 2px; }
+.ar-next__body p { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--ar-ink-soft); max-width: 70ch; }
+.ar-next__list .ar-btn { flex: 0 0 auto; }
+@media (max-width: 640px) {
+  .ar-next__list li { flex-direction: column; align-items: flex-start; gap: 9px; }
+}
+
+/* Form-like proof states put their title in the modal's fixed head; the title
+   is the head's only line, so it drops its usual bottom margin. */
+.ar-wiz__proofttl { margin: 0; }
+
+/* The empty-"about" nudge: a tip, not a problem — amber, never the error red
+   (.ar-warn wears --ar-bad, which reads as "something broke"). */
+.ar-wiz__tip { color: var(--ar-warn); }
+
+/* overflow:hidden — falling confetti transforms otherwise extend the modal's
+   scroll area past this now-short screen and flash a phantom scrollbar. */
+.ar-wiz__done { padding: 2px 0 0; overflow: hidden; }
+.ar-wiz__done .ar-wiz__done-check { width: 52px; height: 52px; margin: 2px auto 12px; }
+.ar-wiz__done .ar-wiz__done-check svg { width: 26px; height: 26px; }
+
+/* The ceremonial proof states (watching, success) have no head — they carry
+   the head's top breathing room themselves, or their first line would sit 8px
+   from the panel edge while every headed screen's sits 24px. */
+.ar-wiz__proof { padding-top: 16px; }
+
+/* The proof screen: assistant pick cards (the .ar-type idiom, button-flavoured). */
+.ar-ask-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(205px, 1fr)); gap: 9px; }
+.ar-ask {
+  appearance: none; display: flex; align-items: center; gap: 12px; text-align: left; cursor: pointer;
+  border: 1px solid var(--ar-line); border-radius: 6px; background: var(--ar-surface);
+  padding: 13px 15px; transition: border-color 0.15s, background 0.15s; font-family: var(--ar-sans);
+}
+.ar-ask:hover { border-color: var(--ar-accent); background: #f0f6f4; }
+.ar-ask:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; }
+.ar-ask__mark {
+  flex: 0 0 auto; width: 30px; height: 30px; border-radius: 50%;
+  background: var(--ar-surface-2); border: 1px solid var(--ar-line);
+  display: flex; align-items: center; justify-content: center; color: var(--ar-ink);
+}
+.ar-ask__body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ar-ask__name { font-size: 13.5px; font-weight: 600; color: var(--ar-ink); }
+.ar-ask__name::after { content: " ↗"; color: var(--ar-ink-faint); font-weight: 400; }
+.ar-ask__sub { font-size: 11.5px; color: var(--ar-ink-soft); }
+
+/* Watching the log: one quiet pulse and an honest clock. */
+.ar-watch { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 8px 0; text-align: center; }
+.ar-watch__pulse { width: 14px; height: 14px; border-radius: 50%; background: var(--ar-accent); animation: ar-watch-pulse 1.4s ease-in-out infinite; }
+@keyframes ar-watch-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(20, 107, 100, 0.35); }
+  50% { box-shadow: 0 0 0 12px rgba(20, 107, 100, 0); }
+}
+@media (prefers-reduced-motion: reduce) { .ar-watch__pulse { animation: none; } }
+.ar-watch__title { font-family: var(--ar-serif); font-size: 19px; font-weight: 600; margin: 0; }
+.ar-watch__clock { margin: 0; font-family: var(--ar-mono); font-size: 13px; color: var(--ar-ink-faint); font-variant-numeric: tabular-nums; }
+.ar-watch__lead { max-width: 44ch; }
+
+/* The payoff: the owner's own log line (the .is-on capsule palette). */
+.ar-logline {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px; text-align: left;
+  margin: 18px 0 0; padding: 13px 16px;
+  border: 1px solid #bcdcc6; border-radius: 6px; background: #eef5f0;
+}
+.ar-logline__dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ar-good); flex: 0 0 auto; }
+.ar-logline__name { font-weight: 700; font-size: 14px; }
+.ar-logline__chip { font-family: var(--ar-mono); font-size: 11px; background: var(--ar-surface); border: 1px solid var(--ar-line); border-radius: 4px; padding: 2px 8px; }
+.ar-logline__net { font-size: 12px; color: var(--ar-ink-soft); }
+.ar-logline__time { margin-left: auto; font-family: var(--ar-mono); font-size: 11px; color: var(--ar-ink-soft); }
+@media (max-width: 640px) { .ar-logline__time { margin-left: 0; flex-basis: 100%; } }
+
+/* The honest timeout: numbered plain-words reasons, firewall first. */
+.ar-reasons { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 12px; text-align: left; }
+.ar-reasons li { display: flex; gap: 12px; font-size: 13px; line-height: 1.5; color: var(--ar-ink); }
+.ar-reasons li strong { font-weight: 600; }
+.ar-reasons li small { display: block; color: var(--ar-ink-soft); font-size: 12.5px; margin-top: 1px; }
+.ar-reasons__n {
+  flex: 0 0 auto; width: 22px; height: 22px; border-radius: 50%; margin-top: 1px;
+  border: 1px solid var(--ar-line-strong); background: var(--ar-surface-2);
+  display: flex; align-items: center; justify-content: center;
+  font-family: var(--ar-mono); font-size: 11px; color: var(--ar-ink-soft);
+}
+
+/* The optional second wow: the one-click connect card, dashed = an offer, not a step. */
+.ar-connect {
+  margin-top: 20px; text-align: left; border: 1px dashed var(--ar-line-strong);
+  border-radius: 6px; background: var(--ar-surface-2); padding: 15px 17px;
+  display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+}
+.ar-connect__body { flex: 1 1 260px; display: flex; flex-direction: column; gap: 3px; }
+.ar-connect__title { font-size: 13.5px; font-weight: 600; }
+.ar-connect__sub { font-size: 12.5px; color: var(--ar-ink-soft); line-height: 1.5; }
+
 /* ---- Readiness ---------------------------------------------------------- */
 /* Each rung is a titled group of checks, with its own pass tally. */
 /* The report is a stack of cards (header card + one card per rung group); the grid
-   gap replaces the old in-card margins between groups. */
-.ar-readiness-stack { display: grid; gap: 18px; }
+   gap replaces the old in-card margins between groups. min-width:0 on the stack AND
+   its cards for the same reason .ar-tabpanel carries it: as grid items, the default
+   min-width:auto refuses to shrink below the content's intrinsic width, so on a
+   phone the whole report overflowed the viewport instead of wrapping. */
+.ar-readiness-stack { display: grid; gap: 18px; min-width: 0; }
+.ar-readiness-stack > * { min-width: 0; }
 .ar-checkgroup { margin-top: 0; }
 .ar-checkgroup__head {
   position: relative;
@@ -2329,15 +3122,28 @@ html { scrollbar-gutter: stable; }
    nowrap child (e.g. an Optimize page link) truncates instead of overflowing the panel. */
 .ar-checks { margin: 14px 0 0; padding: 0; list-style: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; border-top: 1px solid var(--ar-line); }
 .ar-check {
-  display: flex; align-items: flex-start; gap: 16px;
+  /* Grid, not flex: the fix note and action live at row level so the note can
+     span the FULL row width (flush with the status chip), while the color rule
+     still stretches every row via grid-row 1/-1. */
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+  column-gap: 16px; align-items: start;
   padding: 15px 4px; border-bottom: 1px solid var(--ar-line);
   /* Clear the fixed WordPress admin bar when the rail's next-step link jumps here. */
   scroll-margin-top: 40px;
 }
-.ar-check__text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ar-check__text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+/* The AgentReady citation chip: quiet spec ID beside the label, linking out. */
+.ar-check__arid {
+  display: inline-block; vertical-align: 1px; margin-left: 7px; padding: 1px 7px;
+  font-family: var(--ar-mono); font-size: 9.5px; letter-spacing: 0.06em; font-weight: 400;
+  color: var(--ar-ink-faint); border: 1px solid var(--ar-line-strong); border-radius: 999px;
+  text-decoration: none;
+}
+.ar-check__arid:hover { color: var(--ar-accent); border-color: var(--ar-accent); }
 .ar-check__text strong { font-size: 14px; font-weight: 600; }
 .ar-check__text small { color: var(--ar-ink-soft); font-size: 12.5px; }
 .ar-check__fix {
+  grid-column: 2 / -1;
   margin: 8px 0 0; padding: 8px 11px;
   font-size: 12.5px; line-height: 1.5; color: var(--ar-ink);
   background: var(--ar-paper); border-radius: 6px;
@@ -2346,6 +3152,7 @@ html { scrollbar-gutter: stable; }
 .ar-check.is-warn .ar-check__fix { border-left-color: var(--ar-warn); }
 .ar-check.is-fail .ar-check__fix { border-left-color: var(--ar-bad); }
 .ar-check__action {
+  grid-column: 2; justify-self: start;
   align-self: flex-start; margin: 8px 0 0; padding: 0;
   background: none; border: 0; cursor: pointer;
   font-family: var(--ar-mono); font-size: 11px; letter-spacing: 0.04em;
@@ -2363,7 +3170,10 @@ html { scrollbar-gutter: stable; }
 .ar-check__tag.is-pass { color: var(--ar-good); border-color: #bcdcc6; background: #eef5f0; }
 .ar-check__tag.is-warn { color: var(--ar-warn); border-color: #e6d5a8; background: #f7f1df; }
 .ar-check__tag.is-fail { color: var(--ar-bad); border-color: #e6c1b9; background: #f8ebe8; }
-.ar-check__rule { flex: 0 0 auto; width: 3px; align-self: stretch; border-radius: 2px; background: var(--ar-line-strong); }
+/* span 3 = the max possible rows (text / fix / action) — "1 / -1" can't reach
+   IMPLICIT grid rows, so it left the bar one row tall. Unused spanned rows are
+   zero-height and invisible. */
+.ar-check__rule { grid-row: 1 / span 3; width: 3px; align-self: stretch; border-radius: 2px; background: var(--ar-line-strong); }
 .ar-check.is-pass .ar-check__rule { background: var(--ar-good); }
 .ar-check.is-warn .ar-check__rule { background: var(--ar-warn); }
 .ar-check.is-fail .ar-check__rule { background: var(--ar-bad); }
@@ -2375,6 +3185,21 @@ html { scrollbar-gutter: stable; }
    "open a view/test" buttons so it's never mistaken for a live check. Reuses ar-spin. */
 .ar-card__titlewrap { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .ar-card__titlewrap .ar-card__title { margin-bottom: 0; }
+/* The report-wide total beside the title — the same dot-and-count signal each rung
+   card carries, summed, and coloured by the worst rung so it never over-reassures. */
+.ar-readiness__total {
+  display: inline-flex; align-items: center; gap: 7px;
+  font-family: var(--ar-mono); font-size: 13px; font-weight: 600; color: var(--ar-ink-soft);
+}
+.ar-readiness__total-dot {
+  width: 9px; height: 9px; border-radius: 50%; background: var(--ar-line-strong);
+}
+.ar-readiness__total.is-pass { color: var(--ar-good); }
+.ar-readiness__total.is-warn { color: var(--ar-warn); }
+.ar-readiness__total.is-fail { color: var(--ar-bad); }
+.ar-readiness__total.is-pass .ar-readiness__total-dot { background: var(--ar-good); }
+.ar-readiness__total.is-warn .ar-readiness__total-dot { background: var(--ar-warn); }
+.ar-readiness__total.is-fail .ar-readiness__total-dot { background: var(--ar-bad); }
 .ar-readiness__refresh, .ar-log__refresh {
   flex: 0 0 auto;
   display: inline-flex; align-items: center; justify-content: center;
@@ -2921,6 +3746,9 @@ button.ar-wd-stat:focus-visible { outline: 2px solid var(--ar-accent); outline-o
 .ar-optcheck__head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .ar-optcheck__asided { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
 .ar-optcheck__asided .ar-optcheck__page { flex: none; max-width: 100%; }
+/* Same guard as the page link above: in an align-items:flex-start column the item
+   shrink-wraps its content, so this nowrap line overflowed instead of ellipsizing. */
+.ar-optcheck__asided .ar-optcheck__flags { max-width: 100%; }
 .ar-optcheck__flags { font-family: var(--ar-mono); font-size: 11px; color: var(--ar-ink-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ar-optcheck__pages { display: flex; flex-direction: column; gap: 5px; margin: 8px 0 0; }
 .ar-optcheck__row { display: flex; align-items: center; gap: 12px; }
@@ -3854,7 +4682,10 @@ button.ar-act-more:hover { color: var(--ar-ink); }
   background: var(--ar-surface-2); border: 1px solid var(--ar-line); border-radius: 3px; padding: 1px 6px;
   overflow-wrap: anywhere;
 }
-.ar-about-item__desc { margin: 4px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--ar-ink-soft); max-width: 80ch; }
+/* Same set-page dress as the screens manual — full card width, justified,
+   hyphenated — so the two halves of the page read as one document (the old
+   80ch cap left these as a narrow ragged column beside full-width intros). */
+.ar-about-item__desc { margin: 4px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--ar-ink-soft); text-align: justify; hyphens: auto; -webkit-hyphens: auto; }
 .ar-about-tag {
   flex: 0 0 auto; font-family: var(--ar-mono); font-size: 9px; letter-spacing: 0.08em; text-transform: uppercase;
   padding: 3px 8px; border-radius: 999px; border: 1px solid var(--ar-line-strong); color: var(--ar-ink-faint);
@@ -4074,33 +4905,233 @@ a.ar-about-proto__v:hover { text-decoration: underline; }
   .ar-act-table.ar-act-table--cards tbody tr, .ar-act-table.ar-act-table--cards tbody td { display: block; }
   .ar-act-table.ar-act-table--cards thead { display: none; }
   .ar-act-table.ar-act-table--cards tbody { display: flex; flex-direction: column; gap: 8px; }
+  /* Each row re-seats as the edge card's anatomy: identity + a right-corner
+     capsule on the header line, labeled facts below, the timestamp as a
+     ruled-off footer. Orders do the seating — the wide table keeps its DOM. */
   .ar-act-table.ar-act-table--cards tbody tr {
+    display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px 12px;
     padding: 12px 14px; border: 1px solid var(--ar-line); border-radius: var(--ar-radius);
     background: var(--ar-surface);
   }
   .ar-act-table.ar-act-table--cards tbody td {
-    display: flex; align-items: baseline; gap: 10px;
-    padding: 0; margin-top: 7px; border: 0; white-space: normal; min-width: 0;
+    display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
+    padding: 0; margin: 0; border: 0; white-space: normal; min-width: 0;
   }
-  .ar-act-table.ar-act-table--cards tbody td:first-child { margin-top: 0; padding-left: 0; }
+  /* Header: the client leads and the moment sits in the right corner — no
+     footer row, the corner was already paid for (his mock B). The 1px
+     ::before item is both the line break after the header and the hairline
+     that rules it off. */
+  .ar-act-table.ar-act-table--cards tbody tr::before { content: ""; order: 3; width: 100%; height: 1px; background: var(--ar-line); }
+  /* Content-width, not greedy: the status word must land right beside the
+     name, and the date's auto margin claims whatever is left. */
+  /* The name ELLIPSIZES rather than pushing the date off the header row — a
+     wrapped, right-floating date reads as a layout accident. Full identity
+     still lives in the UA box below. */
+  .ar-act-table.ar-act-table--cards tbody td:first-child {
+    order: 1; flex: 0 1 auto; min-width: 0; padding-left: 0;
+    display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .ar-act-table.ar-act-table--cards tbody td.ar-log__seen,
+  .ar-act-table.ar-act-table--cards tbody td.ar-act-table__at {
+    order: 2; flex: 0 0 auto; flex-direction: row; align-items: center; gap: 6px;
+    font-family: var(--ar-mono); font-size: 11px; color: var(--ar-ink-faint);
+  }
+  .ar-act-table.ar-act-table--cards tbody td.ar-log__seen { margin-left: auto; }
+  /* Log cards carry name + status + date — at phone width that trio can never
+     share a line (wrapping flex rows wrap before they shrink), and a date
+     wrapped to a right-floating line reads as an accident. Rows WITH a status
+     (the log) seat the date as a deliberate left byline under the name; the
+     dashboard feed (no status) keeps its corner date, which fits. */
+  .ar-act-table.ar-act-table--cards tbody tr:has(td.ar-log__statuscol) td.ar-log__seen {
+    margin-left: 0; flex: 1 1 100%;
+  }
+  .ar-act-table.ar-act-table--cards tbody td[data-label="Hits"] { order: 2; margin-left: auto; flex: 0 0 auto; }
+  .ar-act-table.ar-act-table--cards tbody tr:has(td[data-label="Hits"].is-empty-cell) td.ar-act-table__at { margin-left: auto; }
+  /* Facts: icon-anchored slots — glyph left, label over value right, a seam
+     before every slot after the first. The log leads with Status, the
+     dashboard feed with Network; Endpoint takes the remaining width. */
+  .ar-act-table.ar-act-table--cards tbody td[data-label="Endpoint"],
+  .ar-act-table.ar-act-table--cards tbody td[data-label="Network"] {
+    /* Fixed icon column + 1fr: excess width must pool AFTER the value —
+       "auto auto" tracks both stretch under normal alignment and float the
+       label away from its glyph. */
+    display: grid; grid-template-columns: 17px minmax(0, 1fr);
+    column-gap: 9px; row-gap: 4px; align-items: center; justify-items: start;
+    flex: 0 1 auto; margin-left: 0; text-align: left;
+  }
+  .ar-act-table.ar-act-table--cards tbody td[data-label="Network"] { order: 5; }
+  .ar-act-table.ar-act-table--cards tbody td[data-label="Endpoint"] { order: 6; flex: 1 1 auto; }
+  .ar-act-table.ar-act-table--cards tbody tr:has(td[data-label="Network"]) td[data-label="Endpoint"] {
+    border-left: 1px solid var(--ar-line); padding-left: 12px;
+  }
+  /* Status rides the header, right after the name: a plain verdict word in its
+     own color — no capsule, no icon, no slot (his call). The td's ::before
+     becomes the joining dash. */
+  .ar-act-table.ar-act-table--cards tbody td.ar-log__statuscol {
+    order: 1; display: flex; flex-direction: row; align-items: baseline; gap: 7px;
+    flex: 0 0 auto;
+  }
+  .ar-act-table.ar-act-table--cards tbody td.ar-log__statuscol::before {
+    content: "–"; display: block; color: var(--ar-ink-faint); font-size: 13px;
+  }
+  .ar-act-table.ar-act-table--cards td.ar-log__statuscol .ar-cardico { display: none; }
+  .ar-act-table.ar-act-table--cards td.ar-log__statuscol .ar-log__mark {
+    border: 0; background: none; padding: 0; font-size: 12px;
+    letter-spacing: 0.04em; text-transform: none; line-height: inherit; cursor: default;
+  }
+  .ar-act-table.ar-act-table--cards td.ar-log__statuscol .ar-log__mark.is-none { color: var(--ar-warn); opacity: 1; }
+  .ar-act-table.ar-act-table--cards td.ar-log__statuscol .ar-log__mark.is-refused { color: var(--ar-bad); }
+  .ar-act-table.ar-act-table--cards tbody td[data-label="Endpoint"]::before,
+  .ar-act-table.ar-act-table--cards tbody td[data-label="Network"]::before { grid-row: 1; grid-column: 2; }
+  .ar-act-table.ar-act-table--cards .ar-cardico {
+    display: block; grid-row: 1 / 3; grid-column: 1; width: 17px; height: 17px;
+    fill: none; stroke: currentColor; stroke-width: 1.6; color: var(--ar-ink-soft);
+    stroke-linecap: round; stroke-linejoin: round;
+  }
+  .ar-act-table.ar-act-table--cards td[data-label="Endpoint"] .ar-log__pivot,
+  .ar-act-table.ar-act-table--cards td[data-label="Endpoint"] > .ar-act-feed__ep,
+  .ar-act-table.ar-act-table--cards td[data-label="Network"] .ar-act-feed__net,
+  .ar-act-table.ar-act-table--cards td[data-label="Network"] .ar-log__mark,
+  .ar-act-table.ar-act-table--cards td[data-label="Network"] .ar-act-table__dash {
+    grid-row: 2; grid-column: 2;
+  }
+  /* The network value wears the endpoint chip's dress — "unknown" included, as
+     a plain quiet word: a dotted hover-underline means nothing to a thumb. */
+  .ar-act-table.ar-act-table--cards td[data-label="Network"] .ar-act-feed__net,
+  .ar-act-table.ar-act-table--cards td[data-label="Network"] .ar-log__mark,
+  .ar-act-table.ar-act-table--cards td[data-label="Network"] .ar-act-table__dash {
+    display: inline-block; font-family: var(--ar-mono); font-size: 11.5px;
+    line-height: 1.6; letter-spacing: 0; text-transform: none; color: var(--ar-ink-soft);
+    background: var(--ar-surface-2); padding: 2px 8px; border: 0; border-radius: 3px;
+    opacity: 1; cursor: default;
+  }
+  /* The UA cell IS the box: label inside at the top-left, the string below —
+     one object, label included. The code chip sheds its own dress for it. */
+  .ar-act-table.ar-act-table--cards tbody td[data-label="User-Agent"] {
+    order: 7; flex: 1 1 100%; gap: 4px; padding: 8px 10px;
+    background: var(--ar-surface-2); border: 1px solid var(--ar-line); border-radius: 8px;
+  }
+  /* Outranks the spoofed row's td-background reset — the box stays a box. */
+  .ar-act-table.ar-act-table--cards tbody tr.is-spoofed td[data-label="User-Agent"] { background: var(--ar-surface-2); }
   /* Pinned column widths and right alignment belong to the wide table — inside
      a card they squeeze values into word-per-line wraps. Undo them here. */
   .ar-act-table.ar-act-table--cards tbody td:last-child { width: auto; min-width: 0; text-align: left; padding-right: 0; }
   .ar-act-table.ar-act-table--cards tbody td.ar-act-table__uacol { width: auto; max-width: none; overflow: visible; }
-  .ar-act-table.ar-act-table--cards tbody td::before {
-    content: attr(data-label); flex: 0 0 auto; width: 92px;
-    font-size: 11px; font-family: var(--ar-sans); letter-spacing: 0; text-transform: none;
-    color: var(--ar-ink-soft);
+  /* The edge crawler cards: identity left; a dashed TOTAL badge (glyph beside
+     the big count) and the bytes pill share the top-right; a hairline rules
+     off the header; the three funnel facts sit centered in equal thirds below.
+     Flex + order does the seating — the bytes td renders after the facts in
+     DOM (the wide table's column order), order pulls it into the header line,
+     and the ::after hairline is a full-width item that forces the wrap. */
+  .ar-edge .ar-act-table--cards tbody tr {
+    display: flex; flex-wrap: wrap; align-items: center;
+    gap: 12px 10px; padding: 14px 16px;
   }
+  /* The generic card's header/facts line break sits at order 3 — here that
+     seat belongs to the bytes pill, and the ::after hairline breaks the line. */
+  .ar-edge .ar-act-table--cards tbody tr::before { content: none; }
+  .ar-edge .ar-act-table--cards tbody tr::after {
+    content: ""; order: 4; width: 100%; height: 1px; background: var(--ar-line);
+  }
+  .ar-edge .ar-act-table--cards tbody td { margin-top: 0; }
+  .ar-edge .ar-act-table--cards tbody td.ar-edge__crawler { order: 1; flex: 1 1 120px; min-width: 0; font-weight: 500; }
+  .ar-edge .ar-act-table--cards tbody td.ar-edge__crawler::before { display: none; }
+  /* Identity stacks: bold name, quiet operator beneath — the joining dash is a
+     wide-table word; a stack doesn't need it. */
+  .ar-edge .ar-act-table--cards .ar-edge__op { display: block; margin-top: 1px; }
+  .ar-edge .ar-act-table--cards .ar-edge__dash { display: none; }
+  /* Hairline between the bottom fact slots, echoing the summary strip's cell
+     seams. Total (header badge) neither wears nor causes one. */
+  .ar-edge .ar-act-table--cards tbody td.ar-edge__n:not([data-label="Total"]) + td.ar-edge__n:not([data-label="Data"]) {
+    border-left: 1px solid var(--ar-line);
+  }
+  .ar-edge .ar-act-table--cards tbody td.ar-edge__n {
+    order: 5; flex: 1 1 0; min-width: 0;
+    flex-direction: column; align-items: center; gap: 6px;
+    font-size: 18px; text-align: center; padding-right: 0 !important;
+  }
+  /* Slot order: chip, number, label — the label renders via ::before, so order
+     properties place it last. */
+  .ar-edge .ar-act-table--cards .ar-edge__ico {
+    display: block; order: 1; width: 30px; height: 30px; padding: 7px;
+    border: 1px solid var(--ar-line); border-radius: 9px;
+    background: var(--ar-surface-2); color: var(--ar-ink-soft);
+    fill: none; stroke: currentColor; stroke-width: 1.7;
+    stroke-linecap: round; stroke-linejoin: round;
+  }
+  .ar-edge .ar-act-table--cards .ar-edge__v { order: 2; }
+  .ar-edge .ar-act-table--cards tbody td.ar-edge__n::before {
+    order: 3; width: auto; font-family: var(--ar-mono); font-size: 9.5px;
+    font-weight: 400; letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--ar-ink-faint);
+  }
+  /* Blocked with a count: the chip and the number warm up together — the ONLY
+     color in the card row, so it stays an alarm. The label keeps quiet. */
+  .ar-edge .ar-act-table--cards tbody td.ar-edge__n.is-bad .ar-edge__ico {
+    color: var(--ar-bad);
+    border-color: color-mix(in srgb, var(--ar-bad) 28%, var(--ar-line));
+    background: color-mix(in srgb, var(--ar-bad) 6%, var(--ar-surface));
+  }
+  /* Total is the headline, not a funnel stage: a slim dashed capsule in the
+     header — glyph, count, quiet TOTAL label on one line. Slot order comes
+     free: glyph 1, value 2, ::before label 3. The bytes pill is its solid
+     twin — same height, same radius, so the pair reads as one family. */
+  .ar-edge .ar-act-table--cards tbody td[data-label="Total"] {
+    order: 2; margin-left: auto; flex: 0 0 auto;
+    flex-direction: row; align-items: center; gap: 7px;
+    height: 28px; padding: 0 12px; padding-right: 12px !important;
+    border: 1px dashed var(--ar-line-strong); border-radius: 999px;
+    font-size: 14px;
+  }
+  .ar-edge .ar-act-table--cards tbody td[data-label="Total"] .ar-edge__ico { display: none; }
+  /* Bytes: value only, wearing the card-tag pill dress beside the badge —
+     "20.5 MB" explains itself. */
+  .ar-edge .ar-act-table--cards tbody td[data-label="Data"] {
+    order: 3; flex: 0 0 auto;
+    flex-direction: row; align-items: center; font-size: 14px; color: var(--ar-ink-soft);
+    white-space: nowrap; height: 28px; padding: 0 11px; padding-right: 11px !important;
+    border: 1px solid var(--ar-line); border-radius: 999px;
+    background: var(--ar-surface-2);
+  }
+  .ar-edge .ar-act-table--cards tbody td[data-label="Data"]::before { display: none; }
+  .ar-act-table.ar-act-table--cards tbody td::before {
+    content: attr(data-label); flex: 0 0 auto;
+    font-family: var(--ar-mono); font-size: 9.5px; letter-spacing: 0.08em;
+    text-transform: uppercase; color: var(--ar-ink-faint);
+  }
+  /* Self-explanatory cells carry no label: the name IS the header, ×3 and a
+     date read alone. Status keeps its label — his mock names every fact. */
+  .ar-act-table.ar-act-table--cards tbody td:first-child::before,
+  .ar-act-table.ar-act-table--cards tbody td[data-label="Hits"]::before,
+  .ar-act-table.ar-act-table--cards tbody td.ar-log__seen::before,
+  .ar-act-table.ar-act-table--cards tbody td.ar-act-table__at::before { display: none; }
   /* A one-hit row has nothing to say under "Hits" — drop the empty line. */
   .ar-act-table.ar-act-table--cards tbody td.is-empty-cell { display: none; }
   .ar-act-table.ar-act-table--cards tbody tr.is-spoofed td { background: none; }
   .ar-act-table.ar-act-table--cards tbody tr.is-spoofed { background: color-mix(in srgb, var(--ar-bad) 5%, var(--ar-surface)); }
   .ar-act-table.ar-act-table--cards tbody tr.is-refused { border-left: 2px solid var(--ar-warn); }
   /* Long strings wrap inside the card instead of forcing it wide. */
-  .ar-act-table.ar-act-table--cards .ar-act-feed__ua { white-space: normal; word-break: break-all; }
+  /* The UA string wears a quiet code box — the card's one long string reads as
+     one object, and a click still copies it (the cell's existing contract). */
+  .ar-act-table.ar-act-table--cards .ar-act-feed__ua {
+    white-space: normal; word-break: break-all;
+    display: block; width: 100%; max-width: none; padding: 0;
+    background: none; border: 0; border-radius: 0;
+  }
+  /* Break at word seams first, mid-word only as a last resort. */
+  .ar-act-table.ar-act-table--cards .ar-act-feed__ep { white-space: normal; word-break: normal; overflow-wrap: anywhere; }
   .ar-act-table.ar-act-table--cards .ar-log__pivot { text-align: left; }
-  .ar-act-table.ar-act-table--cards .ar-act-feed__ep { white-space: normal; word-break: break-all; }
+}
+
+/* Phone-narrow containers: the fact slots can't share a line anyway, so they
+   stack as clean full-width rows — a wrapped slot dragging its seam border to
+   a line start read as a stray mark (iPhone-width finding). */
+@container (max-width: 430px) {
+  .ar-act-table.ar-act-table--cards tbody td[data-label="Endpoint"],
+  .ar-act-table.ar-act-table--cards tbody td[data-label="Network"] { flex: 1 1 100%; }
+  .ar-act-table.ar-act-table--cards tbody tr:has(td[data-label="Network"]) td[data-label="Endpoint"] {
+    border-left: 0; padding-left: 0;
+  }
 }
 
 .ar-log__seen { color: var(--ar-ink-faint); font-family: var(--ar-mono); font-size: 11px; letter-spacing: -0.02em; white-space: nowrap; cursor: help; font-variant-numeric: tabular-nums; }
@@ -4136,7 +5167,30 @@ a.ar-about-proto__v:hover { text-decoration: underline; }
 @media (max-width: 782px) {
   .ar-log__field, .ar-log__field--ua { flex: 1 1 100%; }
   .ar-log__field--date { width: 100%; }
+  /* Matches the specificity of the wide-screen `.ar-aitraffic` date rule —
+     without this, its 150px flex-basis beats the width above (basis outranks
+     width on a flex item) and the date boxes stay narrow on phones. */
+  .ar-aitraffic .ar-log__field--date { flex: 1 1 100%; }
   .ar-log__actions .ar-btn { flex: 1 1 auto; }
+}
+
+/* Phones: the settings group strip scrolls sideways with natural-width tabs —
+   never crushes labels into clipped fragments ("ATA SOURCE"). Scrollbar hidden;
+   the half-visible neighbour tab is the scroll affordance. */
+@media (max-width: 782px) {
+  .ar-tabpanel__tabs { overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .ar-tabpanel__tabs::-webkit-scrollbar { display: none; }
+  .ar-subnav__item { flex: 0 0 auto; white-space: nowrap; }
+}
+
+/* iOS Safari auto-links emails/phones it detects inside the UA boxes (the
+   underlined searchbot@… on iPhone). A UA is text, and the box is click-to-copy
+   — neutralise the injected anchors so they read and behave as plain text. */
+.ar-act-feed__ua a,
+.ar-act-feed__ua a[x-apple-data-detectors] {
+  color: inherit !important;
+  text-decoration: none !important;
+  pointer-events: none;
 }
 
 /* ---- "More" nav menu -----------------------------------------------------
@@ -4556,18 +5610,22 @@ a.ar-about-proto__v:hover { text-decoration: underline; }
 .ar-aa__ev { min-width: 0; }
 .ar-aa__whoblk { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .ar-aa__usesblk { display: flex; justify-content: flex-start; }
+/* The kind line's card-mode count (" – 2 times") — wide table hides it. */
+.ar-aa__kinduses { display: none; }
 .ar-aa__seenblk { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 /* On the wide table the thead already says "First seen" — the in-row label
    only returns on small screens, where the thead is gone. */
 .ar-aa__seenlab { display: none; font-size: 11px; color: var(--ar-ink-soft); }
 .ar-aa__seenval {
   display: flex; align-items: center; gap: 6px;
-  font-family: var(--ar-mono); font-size: 11.5px; letter-spacing: -0.02em;
+  font-family: var(--ar-mono); font-size: 11px; letter-spacing: -0.02em;
   color: var(--ar-ink); font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 .ar-aa__lineicon { flex: 0 0 auto; color: var(--ar-ink-faint); }
-/* Phones and narrow admin columns: the same rows re-stack as cards — a card
-   can reflow, which is exactly why it beats a table here. */
+/* Phones and narrow admin columns: the rows re-stack as slim cards — the
+   original anatomy he preferred over the seamed-slots family: disc + kind line
+   (carrying the use count: "ABILITY USED – 2 TIMES") over the subject, the
+   who/via lines and the two aligned seen-rows indented to the text column. */
 @media (max-width: 1100px) {
   .ar-aa__table, .ar-aa__card, .ar-aa__card > td { display: block; }
   .ar-aa__thead { display: none; }
@@ -4576,13 +5634,25 @@ a.ar-about-proto__v:hover { text-decoration: underline; }
     padding: 14px 16px; border: 1px solid var(--ar-line); border-radius: var(--ar-radius);
     background: var(--ar-surface);
   }
-  .ar-aa__card > td { padding: 0; border: 0; background: none; }
+  .ar-aa__card > td { padding: 0; border: 0; background: none; min-width: 0; }
   .ar-aa__card.is-unseen { background: color-mix(in srgb, var(--ar-accent) 4.5%, var(--ar-surface)); }
-  .ar-aa__card.is-unseen > td { background: none; }
+  /* The card carries the unseen tint; the cells must not repeat it as patches —
+     match the table-scoped base selectors' weight to silence them. */
+  .ar-aa__card.is-unseen > td, .ar-aa__table tr.is-unseen td { background: none; }
+  .ar-aa__table tbody tr:last-child td { border-bottom: 0; }
   .ar-aa__card.is-refusal { border-left: 2px solid var(--ar-warn); }
   .ar-aa__card.is-refusal > td:first-child { box-shadow: none; }
-  /* Everything under the title indents to the text column, like the old card. */
-  .ar-aa__cell--who, .ar-aa__cell--uses, .ar-aa__cell--seen { margin: 10px 0 0 54px; }
-  .ar-aa__seenlab { display: inline; }
+  .ar-aa__card.is-refusal .ar-aa__kindline { color: var(--ar-warn); }
+  /* The count lives in the kind line up here; the Uses column is wide-table only. */
+  .ar-aa__card > td.ar-aa__cell--uses { display: none; }
+  .ar-aa__kinduses { display: inline; }
+  /* Everything under the title indents to the text column, in one even rhythm. */
+  .ar-aa__cell--who, .ar-aa__cell--seen { margin: 8px 0 0 54px; }
+  .ar-aa__cell--seen + .ar-aa__cell--seen { margin-top: 6px; }
+  /* The two seen-rows read as a pair: fixed-width labels land both dates on
+     one vertical line. The dates speak the family's date voice — small mono,
+     soft ink — instead of full-ink shouting. */
+  .ar-aa__seenlab { display: inline-block; flex: 0 0 auto; width: 60px; }
   .ar-aa__seenblk { flex-direction: row; align-items: baseline; gap: 8px; }
+  .ar-aa__seenval { color: var(--ar-ink-soft); }
 }

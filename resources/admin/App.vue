@@ -14,6 +14,10 @@ import AssistantLauncher from './components/AssistantLauncher.vue';
 import AssistantDrawer from './components/AssistantDrawer.vue';
 import AiTrafficPanel from './components/AiTrafficPanel.vue';
 import RequestLog from './components/RequestLog.vue';
+import EdgePanel from './components/EdgePanel.vue';
+import BingPanel from './components/BingPanel.vue';
+import GoogleIndexPanel from './components/GoogleIndexPanel.vue';
+import SearchPerformance from './components/SearchPerformance.vue';
 import AgentAccess from './components/AgentAccess.vue';
 import ReviewMenu from './components/ReviewMenu.vue';
 import OnboardingWizard from './components/OnboardingWizard.vue';
@@ -41,7 +45,7 @@ const MORE_EDGE_GAP = 12;
 
 export default {
   name: 'AgentimusApp',
-  components: { SettingsForm, ReadinessPanel, DiscoveryHub, ActivityPanel, WhatsNew, ReviewAsk, AssistantLauncher, AssistantDrawer, AiTrafficPanel, RequestLog, AgentAccess, ReviewMenu, OnboardingWizard, AboutPanel, ConfirmDialog, VisibilityPanel },
+  components: { SettingsForm, ReadinessPanel, DiscoveryHub, ActivityPanel, WhatsNew, ReviewAsk, AssistantLauncher, AssistantDrawer, AiTrafficPanel, RequestLog, EdgePanel, BingPanel, GoogleIndexPanel, SearchPerformance, AgentAccess, ReviewMenu, OnboardingWizard, AboutPanel, ConfirmDialog, VisibilityPanel },
   // The styled hover bubble (shared with the activity tables) — the score rail's
   // rung and next-step hints use it instead of slow, unthemeable native titles.
   mixins: [uaTip],
@@ -50,19 +54,16 @@ export default {
   },
   data() {
     const fromHash = (window.location.hash || '').replace(/^#/, '');
-    // AI Visibility is opt-in: a #visibility hash falls back to the dashboard when the
-    // feature is off (the tab isn't shown, so there'd be nowhere to navigate from).
-    const visOn = !!(this.boot.settings && this.boot.settings.enable_visibility);
-    // Same story for the Request log and AI traffic: with the activity log switched off
-    // there is nothing to read, so both tabs are hidden and their hashes have nowhere to
-    // land. This list is what a COLD load validates against — `tabs()` only governs a
-    // hashchange — so a screen missing from it silently boots on the dashboard instead.
+    // With the activity log switched off there is nothing to read, so both activity
+    // tabs are hidden and their hashes have nowhere to land. This list is what a COLD
+    // load validates against — `tabs()` only governs a hashchange — so a screen missing
+    // from it silently boots on the dashboard instead.
     const actOn = !!(this.boot.settings && this.boot.settings.enable_activity);
     const activityTabs = ['log', 'ai-traffic'];
-    // 'agent-access' is unconditional here, unlike the activity/visibility tabs above: it has
-    // no setting to hide it, and it is always mounted, so its hash always has somewhere to land.
+    // 'agent-access' and 'visibility' are unconditional: always mounted, so their
+    // hashes always have somewhere to land. (Visibility hosts two tenants — the
+    // citation checks and AI Search — each gated by its OWN key inside the screen.)
     let startTab = ['dashboard', ...activityTabs, 'agent-access', 'visibility', 'settings', 'readiness', 'discovery', 'about'].includes(fromHash) ? fromHash : 'dashboard';
-    if ('visibility' === startTab && !visOn) startTab = 'dashboard';
     if (activityTabs.includes(startTab) && !actOn) startTab = 'dashboard';
     return {
       api: createApi(this.boot),
@@ -113,6 +114,14 @@ export default {
       // (endpoint/client/source/page drill-downs); seq-stamped so repeat
       // clicks re-apply.
       logPreset: null,
+      // The AI Visibility screen's current sub-view (Results / Settings) —
+      // announced by the panel, so screen-mates can seat themselves with the
+      // right one (Found by AI Search rides Results).
+      visView: 'results',
+      // Edge conflicts (from EdgePanel's summary fetch), pinned ABOVE the request
+      // log: a breakage must be the first thing on that screen, while the edge
+      // cards themselves sit below the log they annotate.
+      edgeConflicts: [],
       aiPreset: null,
       webmcpTools: this.boot.webmcpTools || [],
       mcpServer: this.boot.mcpServer || {},
@@ -138,7 +147,11 @@ export default {
       moreShift: MORE_TUCK,
       showWizard: false,
       wizardCelebrate: false,
+      firstRunWizard: false, // sticky "this session is the first run" — see mounted()
       onboarding: false,
+      // The post-setup "Worth a look next" dashboard card; flips on the moment
+      // onboarding completes in-session, persists via the server option.
+      nextSteps: !!(this.boot.nextSteps && this.boot.nextSteps.show),
       profileSaving: false,
       profileSaved: false,
       servicesSaving: false,
@@ -235,9 +248,34 @@ export default {
       // Starts empty (full offset), animates to the score once mounted.
       return this.ringReady ? this.circumference * (1 - this.score.pct / 100) : this.circumference;
     },
+    // The quill's state, LIVE: the two switches exist in this SPA's own settings
+    // object, so flipping them must light the quill (and retire the popover's
+    // stale advice) without a reload. providerReady stays from boot — the AI
+    // provider is configured outside this app, so a snapshot is the truth here.
+    assistantState() {
+      const s = this.settings || {};
+      return {
+        ...this.assistant,
+        writesOn: !!s.enable_agent_writes,
+        serverOn: !!s.enable_mcp_server,
+      };
+    },
+    // Whether assistants can reach this site at all — false only when the boot
+    // payload says so (.test/localhost/private IP). The score card words its
+    // "blocked" state around it: on a local site, an unreachable verdict is the
+    // expected state of the world, not an alarm.
+    siteIsLocal() {
+      return (this.boot.askAi || {}).public === false;
+    },
+    // Whether WordPress's "Discourage search engines" master switch is off —
+    // read from the live readiness rows so a wizard-applied fix updates it.
+    blogPublicOk() {
+      const r = (this.readiness || []).find((x) => x.id === 'public');
+      return !r || r.status !== 'fail';
+    },
     // The rail gauge now shows the composite AEO/GEO score {@see \Agentimus\Score}.
     aeoTone() {
-      if (!this.aeo || this.aeo.blocked) return 'low';
+      if (!this.aeo || this.aeo.blocked) return this.siteIsLocal ? 'ok' : 'low';
       return this.aeo.score >= 70 ? 'good' : this.aeo.score >= 50 ? 'ok' : 'low';
     },
     aeoDashOffset() {
@@ -304,12 +342,9 @@ export default {
     // and switching recording off is a deliberate act, so it simply goes.
     moreTabs() {
       return [
-        {
-          id: 'visibility',
-          label: 'AI Visibility',
-          disabled: !this.settings.enable_visibility,
-          note: 'Turn on in Settings',
-        },
+        // Always on: the screen hosts two tenants (citation checks + AI Search),
+        // each gated by its own key INSIDE the screen — never by the nav.
+        { id: 'visibility', label: 'AI Visibility' },
         // Two screens, one switch — but they are NOT the same view of the same thing.
         // The request log is the bot side (one row per fetch, with a clock time); AI
         // traffic is the human side (day totals, no clock time). Keeping them apart is
@@ -377,7 +412,9 @@ export default {
           },
           visibility: {
             title: 'AI Visibility',
-            description: 'Track whether ChatGPT, Perplexity, Gemini and Claude mention and cite your site — over time.',
+            // Names all THREE cards on the screen. Search Performance moved here and
+            // can report Google, so a lead naming only Bing describes the old screen.
+            description: 'Whether AI search can find you, whether assistants cite you, and how you did in classic search — Bing’s index, scheduled citation checks, and the numbers Google or Bing reported.',
           },
           settings: {
             title: 'Settings',
@@ -417,10 +454,6 @@ export default {
     },
   },
   watch: {
-    // Turning citation tracking off while viewing AI Visibility → leave the now-hidden tab.
-    'settings.enable_visibility'(on) {
-      if (!on && this.tab === 'visibility') this.goTo('dashboard');
-    },
     // Same for the request log and AI traffic: both panels are v-if'd on this setting, so
     // switching recording off while viewing one would unmount it and leave the screen blank.
     'settings.enable_activity'(on) {
@@ -519,9 +552,12 @@ export default {
     this.refreshActivity();
     // Resume live updates if this admin left them on.
     if (this.live) this.startActivityPolling();
-    // First run: greet a new admin with the setup wizard.
+    // First run: greet a new admin with the setup wizard. The flag is sticky for
+    // the whole first-run session — `onboarded` flips after the first save, but
+    // a Back-from-celebration edit + re-Finish must celebrate again, not close.
     if (!this.onboarded) {
       this.showWizard = true;
+      this.firstRunWizard = true;
     }
   },
   beforeUnmount() {
@@ -761,6 +797,12 @@ export default {
     openClientManager() {
       if (this.$refs.settingsForm) this.$refs.settingsForm.openClientManager();
     },
+    // Hide one edge-conflict pin: optimistic removal here, the server records
+    // it. The pin returns only if that conflict ends and later starts again.
+    hideEdgeConflict(c) {
+      this.edgeConflicts = this.edgeConflicts.filter((x) => x.id !== c.id);
+      if (this.api) this.api.dismissCloudflareConflict(c.id).catch(() => {});
+    },
     goTo(target) {
       // Navigation unmounts whatever the pointer was over — never strand its tooltip.
       this.hideUaTip();
@@ -931,7 +973,7 @@ export default {
     // done. Wizard state lives in the child; we only receive the final payload.
     async finishWizard(payload) {
       if (this.onboarding) return;
-      const firstRun = !this.onboarded; // decided before we flip the flag below
+      const firstRun = this.firstRunWizard; // sticky — survives the onboarded flip after the first save
       this.onboarding = true;
       clearTimeout(this._autoTimer); // the settings swap below must not queue a save
       try {
@@ -941,8 +983,15 @@ export default {
         next.identity.name = payload.name;
         next.identity.about = payload.about;
         next.identity.expertise = payload.expertise;
+        next.identity.role = payload.role || '';
+        next.identity.audience = payload.audience || '';
+        next.identity.same_as = payload.same_as || [];
+        next.identity.services = payload.services || [];
         next.post_types = payload.types;
         if (payload.content_signal) next.content_signal = payload.content_signal;
+        // The guided search-visibility fix rides the same save; the server flips
+        // blog_public first, so the returned readiness/score already show it.
+        if (payload.make_public) next.make_public = true;
         const res = await this.api.saveSettings(next);
         this._skipAutosave = true;
         this.settings = JSON.parse(JSON.stringify(res.settings || {}));
@@ -956,6 +1005,7 @@ export default {
           // wizard switch to its celebration view. Reviews just save quietly.
           this.onboarded = true;
           this.wizardCelebrate = true;
+          this.nextSteps = true; // the dashboard map behind the modal, ready when it closes
         } else {
           this.onboarded = true;
           this.showWizard = false;
@@ -971,6 +1021,7 @@ export default {
     closeWizard() {
       this.showWizard = false;
       this.wizardCelebrate = false;
+      this.firstRunWizard = false;
     },
     skipWizard() {
       // Skipping must feel instant: close now and persist the "onboarded" flag
@@ -979,7 +1030,15 @@ export default {
       // If the write fails the modal simply reappears next load — self-correcting.
       this.showWizard = false;
       this.onboarded = true;
-      this.api.completeOnboarding().catch((e) => this.flash('error', e.message));
+      this.firstRunWizard = false;
+      // Skipping still lands somewhere sane: the server seeds empty identity
+      // fields from the site's own facts, so llms.txt opens with a real line.
+      this.nextSteps = true;
+      this.api.completeOnboarding({ seed: true }).catch((e) => this.flash('error', e.message));
+    },
+    dismissNextSteps() {
+      this.nextSteps = false; // optimistic — a failed write just shows it again next load
+      this.api.markNextStepsSeen().catch(() => {});
     },
     // "Run setup again" from Settings — reopen over the current settings (the
     // child re-seeds itself from them on open). Does not clear the onboarded flag.
@@ -1089,8 +1148,17 @@ export default {
       try {
         const r = await this.api.getScore();
         if (r && r.score) this.aeo = r.score;
+        // The rows the score was graded from: a fix made in ANOTHER tab (site
+        // icon in the Customizer, Reading settings…) refreshes on return here.
+        if (r && r.readiness) this.readiness = r.readiness;
         this._scoreAt = Date.now();
-      } catch (e) { /* leave the last known score in place */ }
+      } catch (e) {
+        // 404 = the route is gone — the plugin was deactivated or removed under
+        // this open tab. Stop the quiet focus-refreshes; they can never succeed
+        // again and only fill server logs with no-route errors.
+        if (e && e.status === 404) this._scoreGone = true;
+        /* otherwise leave the last known score in place */
+      }
     },
     // Content is edited in the POST EDITOR — i.e. in another tab — so by the time the owner
     // looks back at this one, the score they're reading can be several edits old, still
@@ -1098,6 +1166,7 @@ export default {
     // throttled so flicking between windows doesn't hammer the endpoint.
     onTabVisible() {
       if (document.visibilityState !== 'visible') return;
+      if (this._scoreGone) return; // the plugin vanished under this tab — stop knocking
       if (this._scoreAt && Date.now() - this._scoreAt < 10000) return;
       this.refreshScore();
     },
@@ -1482,7 +1551,7 @@ export default {
 
       <!-- The writing assistant's quill — the bell's sibling; dimmed with guidance
            until the writes switch is on and a provider is connected. -->
-      <AssistantLauncher :state="assistant" @open="assistantOpen = true" @navigate="goTo" />
+      <AssistantLauncher :state="assistantState" @open="assistantOpen = true" @navigate="goTo" />
       <ReviewMenu
         :threats="(activity && activity.threats) || {}"
         :enabled="!!(activity && activity.enabled)"
@@ -1506,8 +1575,13 @@ export default {
     </header>
 
     <div class="ar__pagehead">
-      <h1 class="ar__pagehead-title">{{ pageMeta.title }}</h1>
-      <p v-if="pageMeta.description" class="ar__pagehead-desc">{{ pageMeta.description }}</p>
+      <div class="ar__pagehead-text">
+        <h1 class="ar__pagehead-title">{{ pageMeta.title }}</h1>
+        <p v-if="pageMeta.description" class="ar__pagehead-desc">{{ pageMeta.description }}</p>
+      </div>
+      <!-- A slot a panel can teleport its own tools into (the About search lives
+           here) — inside the sticky header, so they never scroll away. -->
+      <div id="ar-pagehead-tools" class="ar__pagehead-tools"></div>
     </div>
     </div>
 
@@ -1536,13 +1610,18 @@ export default {
       :entity-types="entityTypes"
       :post-types="postTypes"
       :saving="onboarding"
-      :returning="onboarded"
+      :returning="onboarded && !firstRunWizard"
       :celebrate="wizardCelebrate"
       :links="{ llms: endpoints.llms || '', discovery: (discovery.endpoints || {}).discovery || '' }"
       :score="aeo"
+      :ask-ai="boot.askAi || { assistants: [], public: true }"
+      :api="api"
+      :blog-public="blogPublicOk"
+      :suggest="boot.suggest || {}"
       @finish="finishWizard"
       @skip="skipWizard"
       @done="closeWizard"
+      @revisit="wizardCelebrate = false"
       @navigate="(t) => { closeWizard(); goTo(t); }"
     />
 
@@ -1591,6 +1670,7 @@ export default {
         />
         <ReadinessPanel
           v-show="tab === 'readiness'"
+          :active="tab === 'readiness'"
           :checks="readiness"
           :optimize="optimizeWork"
           :optimize-ignored="optimizeIgnored"
@@ -1611,6 +1691,44 @@ export default {
           @refresh="refreshDiscovery"
           @navigate="goTo"
         />
+        <!-- The post-setup map: the rooms a new owner would otherwise never
+             find, in priority order. The owner chooses — nothing navigates
+             without their click. Dismiss is for good. -->
+        <section v-if="nextSteps && tab === 'dashboard'" class="ar-card ar-next" aria-label="Worth a look next">
+          <div class="ar-next__head">
+            <div>
+              <h2 class="ar-next__title">Worth a look next</h2>
+              <p class="ar-next__sub">Setup is done. These three rooms are where Agentimus earns its keep — in priority order.</p>
+            </div>
+            <button type="button" class="ar-linkbtn" @click="dismissNextSteps">Got it — hide this</button>
+          </div>
+          <ol class="ar-next__list">
+            <li>
+              <span class="ar-next__n" aria-hidden="true">1</span>
+              <div class="ar-next__body">
+                <strong>AI Visibility</strong>
+                <p>Which AI assistants cite your site, and what AI search has already indexed. Connect Bing Webmaster there and the crawl and index numbers come straight from the source.</p>
+              </div>
+              <button type="button" class="ar-btn ar-btn--ghost ar-btn--small" @click="goTo('visibility')">Open AI Visibility</button>
+            </li>
+            <li>
+              <span class="ar-next__n" aria-hidden="true">2</span>
+              <div class="ar-next__body">
+                <strong>Cloudflare</strong>
+                <p>If Cloudflare fronts your site, connect it under Data sources — you’ll see which AI visitors get served, cached, or turned away before your site ever sees them.</p>
+              </div>
+              <button type="button" class="ar-btn ar-btn--ghost ar-btn--small" @click="goTo({ tab: 'settings', anchor: 'ar-sec-cloudflare' })">Open Data sources</button>
+            </li>
+            <li>
+              <span class="ar-next__n" aria-hidden="true">3</span>
+              <div class="ar-next__body">
+                <strong>Connect an assistant</strong>
+                <p>Approve ChatGPT or Claude to work your site over MCP — check pages, draft content — with every action recorded in Agent Access.</p>
+              </div>
+              <button type="button" class="ar-btn ar-btn--ghost ar-btn--small" @click="goTo({ tab: 'settings', anchor: 'ar-sec-mcp' })">Open MCP settings</button>
+            </li>
+          </ol>
+        </section>
         <!-- Once-per-release highlights, dashboard only — never a site-wide notice. -->
         <WhatsNew
           v-if="whatsNew.show && tab === 'dashboard'"
@@ -1665,6 +1783,19 @@ export default {
           @navigate="goTo"
           @flash="flash"
         />
+        <div v-if="settings.enable_activity && edgeConflicts.length" v-show="tab === 'log'" class="ar-edge-pins">
+          <div v-for="c in edgeConflicts" :key="c.id" class="ar-edge-pin" :class="`ar-edge-pin--${c.level}`">
+            <span class="ar-edge-pin__badge">{{ c.level === 'warn' ? 'Conflict' : 'Not enforced' }}</span>
+            <p class="ar-edge-pin__title">{{ c.title }}</p>
+            <p class="ar-edge-pin__body">{{ c.body }}</p>
+            <div class="ar-edge-pin__actions">
+              <a class="ar-linkbtn" :href="c.url" target="_blank" rel="noopener">Review in Cloudflare →</a>
+              <button type="button" class="ar-linkbtn ar-edge-pin__hide" @click="hideEdgeConflict(c)">
+                {{ c.level === 'warn' ? 'Hide this warning' : 'Hide this notice' }}
+              </button>
+            </div>
+          </div>
+        </div>
         <RequestLog
           v-if="settings.enable_activity"
           v-show="tab === 'log'"
@@ -1672,6 +1803,14 @@ export default {
           :active="tab === 'log'"
           :preset="logPreset"
           @flash="flash"
+        />
+        <EdgePanel
+          v-if="settings.enable_activity"
+          v-show="tab === 'log'"
+          :api="api"
+          :active="tab === 'log'"
+          @conflicts="edgeConflicts = $event"
+          @navigate="goTo"
         />
         <!-- No v-if: this screen is mounted on every site, however old. Its entire job is to
              say honestly what it can and cannot see here, and it cannot do that if it isn't
@@ -1684,16 +1823,46 @@ export default {
           @seen="agentAccessUnseen = 0"
           @flash="flash"
         />
+        <!-- Always mounted: the screen is a room with two tenants. The checks
+             tenant is gated by its own toggle (checks-on), the AI Search tenant
+             by its connection — neither key opens or closes the room. -->
         <VisibilityPanel
-          v-if="settings.enable_visibility"
           v-show="tab === 'visibility'"
           ref="visibilityPanel"
           :api="api"
+          :checks-on="!!settings.enable_visibility"
           @flash="flash"
           @measured="refreshScore"
+          @view-change="visView = $event"
+          @navigate="goTo"
+          @enable-checks="settings.enable_visibility = $event"
+        />
+        <BingPanel
+          v-show="tab === 'visibility' && visView === 'aisearch'"
+          :api="api"
+          :active="tab === 'visibility' && visView === 'aisearch'"
+          @navigate="goTo"
+        />
+        <!-- Google's index answered the only way Google allows: a stated
+             watchlist, inspected daily — presence, where Bing's card above
+             is volume. -->
+        <GoogleIndexPanel
+          v-show="tab === 'visibility' && visView === 'aisearch'"
+          :api="api"
+          :active="tab === 'visibility' && visView === 'aisearch'"
+          @navigate="goTo"
+        />
+        <!-- Classic search's own half: what the engines sent, from the same
+             snapshot Readiness carves its worklist out of. -->
+        <SearchPerformance
+          v-show="tab === 'visibility' && visView === 'aisearch'"
+          :api="api"
+          :active="tab === 'visibility' && visView === 'aisearch'"
+          @navigate="goTo"
         />
         <AboutPanel
           v-show="tab === 'about'"
+          :active="tab === 'about'"
           :version="version"
           :protocol="protocol"
           @navigate="goTo"
@@ -1727,10 +1896,13 @@ export default {
               </svg>
               <span class="ar-rail-gauge__num">{{ aeo.blocked ? '—' : aeo.score }}<small v-if="!aeo.blocked">%</small></span>
             </div>
-            <div class="ar-rail-tier" :data-state="aeo.blocked ? 'floor' : (aeo.ready ? 'top' : 'climb')">
-              <strong class="ar-rail-tier__name">{{ aeo.blocked ? 'Not reachable' : aeo.band }}</strong>
+            <!-- The blocked verdict (blog_public off) reads differently by context:
+                 on a live site it's the red master-switch alarm; on a local site
+                 it's a calm to-do for launch day, not a failure. -->
+            <div class="ar-rail-tier" :data-state="aeo.blocked ? (siteIsLocal ? 'local' : 'floor') : (aeo.ready ? 'top' : 'climb')">
+              <strong class="ar-rail-tier__name">{{ aeo.blocked ? (siteIsLocal ? 'Not public yet' : 'Not reachable') : aeo.band }}</strong>
               <span class="ar-rail-tier__sub">{{
-                aeo.blocked ? 'agents can’t read the site'
+                aeo.blocked ? (siteIsLocal ? 'switch on Search engine visibility before launch' : 'agents can’t read the site')
                 : aeo.ready ? 'fully agent-ready'
                 : 'getting ready'
               }}</span>
