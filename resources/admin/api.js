@@ -213,6 +213,9 @@ export function createApi(boot) {
     // Fetch now: one inline poll, then the fresh summary in the same response.
     refreshCloudflareSummary: (days = 7) =>
       request(`/cloudflare/refresh?days=${Math.max(1, days | 0)}`, { method: 'POST' }),
+    // Purge everything Cloudflare holds for the zone — needs the token to
+    // carry the optional Cache Purge permission; a refusal comes back in words.
+    purgeCloudflareCache: () => request('/cloudflare/purge', { method: 'POST' }),
     // Hide one conflict pin; it returns only if the conflict ends and recurs.
     dismissCloudflareConflict: (id) =>
       request('/cloudflare/dismiss', { method: 'POST', body: JSON.stringify({ id }) }),
@@ -231,9 +234,11 @@ export function createApi(boot) {
     getSearchOpportunities: (source) => request('/search/opportunities' + (source ? `?source=${encodeURIComponent(source)}` : '')),
     getSearchPerformance: (source) => request('/search/performance' + (source ? `?source=${encodeURIComponent(source)}` : '')),
     // Set aside (ignored=true) or restore (false) a page from the SEARCH worklist —
-    // its own list, separate from the citability one. Returns the refreshed report.
-    ignoreSearch: (post, ignored) =>
-      request('/search/ignore', { method: 'POST', body: JSON.stringify({ post, ignored }) }),
+    // its own list, separate from the citability one. `ident` is { post: id } for
+    // mapped pages or { url } for pages with no post behind them (the homepage on
+    // some sites, an archive). Returns the refreshed report.
+    ignoreSearch: (ident, ignored) =>
+      request('/search/ignore', { method: 'POST', body: JSON.stringify({ ...ident, ignored }) }),
     getBingSummary: (days = 30) => request(`/bing/summary?days=${Math.max(1, days | 0)}`),
     // Refresh: one inline poll, then the fresh summary in the same response.
     refreshBingSummary: (days = 30) =>
@@ -242,6 +247,7 @@ export function createApi(boot) {
     getGoogleIndex: () => request('/google/index'),
     refreshGoogleIndex: () => request('/google/index', { method: 'POST' }),
     lookupGoogleIndex: (url) => request(`/google/index/lookup?url=${encodeURIComponent(url)}`),
+    googleIndexProblems: (state, page) => request(`/google/index/problems?state=${encodeURIComponent(state)}&page=${Math.max(1, Number(page) || 1)}`),
 
     // AI Visibility monitoring.
     getVisibilityConfig: () => request('/visibility/config'),

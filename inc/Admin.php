@@ -654,28 +654,32 @@ final class Admin {
 			'show'    => $show,
 			'items'   => array(
 				array(
-					'title' => 'Classic search, measured',
-					'text'  => 'Connect Bing Webmaster Tools or Google Search Console — a key held on your own server, no third-party proxy — and Search Performance shows what people searched, how often you appeared, and what was clicked, every number the engine\'s own. Search Opportunities turns the same numbers into a to-do list: pages one improvement from page one, and page-one results being scrolled past. Automated probe traffic is named, never blended into your click rates.',
+					'title' => 'Clear Cloudflare\'s cache from here',
+					'text'  => 'Publishing or editing a post now clears its stale copies from Cloudflare\'s edge — the one cache no caching plugin can purge for you — along with the front page and the machine files agents read. The edge panel gains a Purge button for everything else. One extra permission on your token turns it on (Zone → Cache Purge → Purge); without it nothing changes, and the panel says why in words.',
 				),
 				array(
-					'title' => 'In Google\'s Index',
-					'text'  => 'The index behind classic Google, AI Overviews, AI Mode and Gemini — and now you can see whether it holds your pages. A daily watchlist covers your homepage, busiest pages and newest posts; a rotation walks the whole site; every verdict is Google\'s own wording, problems are grouped with a Search Console link on every row, and a lookup answers for any single page. Plus the week-on-week trend, Google Discover, and whether Google can still fetch the sitemap you registered — the silent failure no on-site check can see.',
+					'title' => 'In Google\'s Index reports your site, not a watchlist',
+					'text'  => 'The numbers now cover every page checked, so a site with half its pages missing from Google says so in the first figure you read. The standing list of watched pages is gone — those green rows never changed, and which pages get asked about first is a schedule, which the card states in a sentence. What is left is what needs a look.',
 				),
 				array(
-					'title' => 'Found by AI Search',
-					'text'  => 'The Bing side of the same story: how much of your site Bing\'s index holds and how cleanly its crawler gets in — the index ChatGPT search and Microsoft Copilot read today. Crawl errors say what kind they are, so a pile of dead links is never called a server problem.',
+					'title' => 'A page Google left out is chased daily',
+					'text'  => 'Instead of waiting its turn in the whole-site rotation, any page Google has not indexed is re-checked every day until it gets in — up to 20 a day, the one waiting longest first. And when one finally gets in, the card says so for about two days, rather than the problem quietly disappearing.',
 				),
 				array(
-					'title' => 'What the edge saw',
-					'text'  => 'Connect Cloudflare with your own token and the edge panel shows what was answered from cache or blocked before your server ever saw the request — and warns when the edge disagrees with your crawler policy.',
+					'title' => 'A blip is a pause, not a restart',
+					'text'  => 'One slow answer from Google used to end the daily index check and demand another press of Check now. Now it rejoins the back of the line and the check carries on, reporting a failure only after three misses in a row — and a check you walk away from finishes on its own.',
 				),
 				array(
-					'title' => 'The sitemap comes home',
-					'text'  => 'With no SEO plugin, Agentimus now serves your sitemap at WordPress\'s standard address, /wp-sitemap.xml — and the old addresses redirect to it. A sitemap that quietly moved was failing search-console registrations without a word; now registrations heal on their own, and the Google card tells you when Google last managed to read what you registered.',
+					'title' => 'Doors on the robots and sitemap rows',
+					'text'  => 'The Readiness page\'s robots.txt row now opens your file — and, with Google or Bing connected, the copy each engine last read, straight in their own consoles. The sitemap row opens the sitemap actually served. And the passing "robots.txt changed" note moved out of the checks into the weekly email, so the readiness count never moves because of a transient event.',
 				),
 				array(
-					'title' => 'People and machines, never confused',
-					'text'  => 'Every data screen now says whose behavior it counts. AI Traffic counts people who arrived from an assistant; the index cards count the machinery that serves them; Search Performance counts searchers. You always know which audience a number is about — and which one a fix is for.',
+					'title' => 'Every search card can be set aside',
+					'text'  => 'A Search Opportunities card with no post behind it — the homepage on many sites, an archive — could neither be acted on nor dismissed. Now it takes the same one-click Set aside as every other card, joins the same visible list, and says why it offers no editor buttons. Readability flags also stop waiting for a recent edit: every card\'s page is graded the moment the card renders.',
+				),
+				array(
+					'title' => 'Tell search engines the moment you publish',
+					'text'  => 'One switch on the Bing settings card turns on IndexNow: publishing, editing or removing a post announces the changed address right away — to Bing (whose index ChatGPT search and Copilot read), Yandex, and every engine that listens. Off by default because it is an outbound request; only the changed addresses are ever sent. The Found by AI Search card also gains Bing\'s own record of your sitemap — registered or not, when Bing last read it, how many URLs it saw.',
 				),
 			),
 		);
@@ -772,6 +776,10 @@ final class Admin {
 			// site gets the wizard; release notes would be noise about a past it
 			// never had). Dismiss stores the version — see Rest::whatsnew_seen().
 			'whatsNew'    => $this->whats_new(),
+			// The IndexNow verification file's address — the Settings hint links
+			// it so the owner can open the half an engine checks. Minted here on
+			// first need; served only while the switch is on.
+			'indexnowKeyUrl' => IndexNow::key_url(),
 			// The review ask (Dashboard only, same family): shows once the plugin
 			// has earned it — see Review::eligible() for the gates. Answers land
 			// at Rest::review_ack(); a final answer also quiets the footer's line.

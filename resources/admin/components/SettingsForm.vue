@@ -25,6 +25,7 @@ export default {
     maxRowsChoices: { type: Array, default: () => [10000, 25000, 50000, 100000, 250000] },
     busy: { type: Boolean, default: false },
     api: { type: Object, default: null },
+    indexnowKeyUrl: { type: String, default: '' }, // The /{key}.txt address, for the IndexNow hint.
     entityTypes: { type: Array, default: () => ['Person', 'Organization', 'LocalBusiness', 'Store'] },
     postTypes: { type: Array, default: () => [] },
     categories: { type: Array, default: () => [] }, // {id, name} for the evergreen picker.
@@ -3719,6 +3720,7 @@ export default {
             <ol class="ar-mcp-recipe__steps">
               <li>In Cloudflare, open <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener"><code>My Profile → API Tokens</code></a> → Create Token.</li>
               <li>Give it one permission: <code>Zone → Analytics → Read</code>, for this site’s zone only.</li>
+              <li>Optional: also add <code>Zone → Cache Purge → Purge</code>. Then publishing a post clears its stale copies from Cloudflare’s cache, and the edge panel gets a Purge button.</li>
               <li>Paste it here. Agentimus finds the zone by itself.</li>
             </ol>
           </div>
@@ -3729,9 +3731,20 @@ export default {
             <strong>First numbers are in.</strong> See them on the <a href="#log">Request Log</a> screen.
           </p>
           <p class="ar-field__hint">
-            One scoped token, analytics read-only, one hourly poll. Numbers are stored in your
-            own database, so your history outlives Cloudflare’s short Free-plan window.
+            One scoped token, one hourly poll. Numbers are stored in your own database, so
+            your history outlives Cloudflare’s short Free-plan window. If the token also
+            carries the <code>Cache Purge</code> permission, publishing clears the changed
+            pages from Cloudflare’s cache — that is the only thing Agentimus ever asks
+            Cloudflare to change.
           </p>
+          <label id="ar-feat-cf_purge_on_change" class="ar-toggle ar-toggle--nested">
+            <input v-model="settings.cf_purge_on_change" type="checkbox" />
+            <span class="ar-toggle__track" aria-hidden="true"></span>
+            <span class="ar-toggle__text">
+              <strong>Clear Cloudflare’s cache when content changes</strong>
+              <small>When you publish or edit, the changed pages — the post itself, the front page, the AI files — are cleared from Cloudflare’s edge, the one cache no caching plugin can reach. Needs the <code>Cache Purge</code> permission on the token; without it the attempt is refused and Agentimus stops asking until you fix the token and press Purge once. Turn this off to keep the token analytics-only — the Purge button on the Request Log’s edge panel still works either way.</small>
+            </span>
+          </label>
           <button type="button" class="ar-btn ar-btn--danger ar-btn--small" :disabled="cfDisconnecting" @click="disconnectCloudflare">
             {{ cfDisconnecting ? 'Disconnecting…' : 'Disconnect' }}
           </button>
@@ -4013,10 +4026,32 @@ export default {
             <template v-else>Your site was already verified in Bing, so no verification tag was needed.</template>
             Disconnecting brings the steps back.
           </p>
-          <button type="button" class="ar-btn ar-btn--danger ar-btn--small" :disabled="bingDisconnecting" @click="disconnectBing">
-            {{ bingDisconnecting ? 'Disconnecting…' : 'Disconnect' }}
-          </button>
         </template>
+
+        <!-- IndexNow lives on the Bing card because Bing's index is where the
+             ping matters most (ChatGPT search reads it) — but it needs NO Bing
+             connection, and the copy says so. Off by default: it is an
+             outbound request, and the standing promise is "no outbound by
+             default". -->
+        <label id="ar-feat-indexnow_enabled" class="ar-toggle">
+          <input v-model="settings.indexnow_enabled" type="checkbox" />
+          <span class="ar-toggle__track" aria-hidden="true"></span>
+          <span class="ar-toggle__text">
+            <strong>Announce changes with IndexNow</strong>
+            <small>When you publish, edit or remove a post, Agentimus tells search engines right away — one standard ping to <code>api.indexnow.org</code>, which Bing, Yandex and other participating engines all read. Bing hearing about a new post in minutes matters, because ChatGPT search and Copilot read Bing's index. Only the changed addresses are sent, nothing else, and it works with or without a Bing connection. A small key file at <code>/&lt;key&gt;.txt</code> proves the pings come from your site.</small>
+          </span>
+        </label>
+        <p v-if="settings.indexnow_enabled && indexnowKeyUrl" class="ar-field__hint">
+          Key file: <a :href="indexnowKeyUrl" target="_blank" rel="noopener">{{ indexnowKeyUrl }}</a>
+          — live once this setting is saved. Engines fetch it to confirm the pings are yours;
+          the Found by AI Search card reports each announcement's outcome.
+        </p>
+
+        <!-- Disconnect closes the card — an exit lives at the end, never
+             between the settings it would orphan. -->
+        <button v-if="bing && bing.connected" type="button" class="ar-btn ar-btn--danger ar-btn--small" :disabled="bingDisconnecting" @click="disconnectBing">
+          {{ bingDisconnecting ? 'Disconnecting…' : 'Disconnect' }}
+        </button>
 
         <p class="ar-card__note ar-cf-note">
           More sources will join here later — always under the same rules: optional,

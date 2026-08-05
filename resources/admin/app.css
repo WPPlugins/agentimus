@@ -1574,7 +1574,7 @@ td.ar-edge__n.is-bad { color: var(--ar-bad); font-weight: 600; }
    bars touch-wide and scrolls sideways instead — rtl scroller so it OPENS at
    the newest days, ltr inner so time still runs left → right (the dashboard
    charts' exact recipe). */
-@media (max-width: 600px) {
+@container (max-width: 600px) {
   .ar-bing__scrollwrap { overflow-x: auto; direction: rtl; scrollbar-width: thin; padding-bottom: 4px; }
   .ar-bing__scrollwrap > * { direction: ltr; min-width: 100%; width: max-content; }
   .ar-bing__trend { gap: 4px; }
@@ -1612,12 +1612,6 @@ td.ar-edge__n.is-bad { color: var(--ar-bad); font-weight: 600; }
 .ar-gidx__page { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; }
 .ar-gidx__title { font-size: 13px; color: var(--ar-ink); text-decoration: none; overflow-wrap: anywhere; }
 .ar-gidx__title:hover { text-decoration: underline; }
-/* Why this page is on the watchlist — the label that keeps a quiet new post
-   from reading like an odd pick. */
-.ar-gidx__why {
-  font-family: var(--ar-mono); font-size: 9px; letter-spacing: 0.08em;
-  text-transform: uppercase; color: var(--ar-ink-faint); white-space: nowrap;
-}
 .ar-gidx__crawl { font-size: 11px; color: var(--ar-ink-faint); white-space: nowrap; text-align: right; }
 /* A fixed minimum makes every chip the same width, so both chip edges align
    down the column. */
@@ -1639,7 +1633,6 @@ td.ar-edge__n.is-bad { color: var(--ar-bad); font-weight: 600; }
 /* The whole-site section under the watchlist. */
 .ar-gidx__siteeyebrow { margin-top: 24px; }
 .ar-gidx__siteline { margin: 8px 0 0; font-size: 13px; line-height: 1.55; color: var(--ar-ink-soft); }
-.ar-gidx__siteclear { margin: 8px 0 0; font-size: 12px; color: var(--ar-good); }
 /* Problem groups: the state is a real heading with its count — the
    Opportunities group grammar — so rows below stop repeating it. */
 .ar-gidx__group {
@@ -1652,7 +1645,6 @@ td.ar-edge__n.is-bad { color: var(--ar-bad); font-weight: 600; }
 }
 .ar-gidx__list--grouped { margin-top: 4px; }
 .ar-gidx__list--grouped .ar-gidx__row { padding: 9px 0; }
-.ar-gidx__more { margin: 6px 0 0; font-size: 12px; color: var(--ar-ink-faint); }
 .ar-gidx__hoist { margin-top: 10px; }
 .ar-gidx__gsc--cell { margin-left: 0; text-align: right; }
 /* Registration health: one quiet line, amber only when the owner should act. */
@@ -1676,17 +1668,6 @@ td.ar-edge__n.is-bad { color: var(--ar-bad); font-weight: 600; }
 /* Google's exact phrase, once per group — the footnote promises "Google's
    own wording", so the plain-words heading must show its source. */
 .ar-gidx__gsub { margin: 2px 0 0; font-size: 11px; color: var(--ar-ink-faint); }
-.ar-gidx__fold {
-  display: block; width: 100%; background: none; border: 0; border-top: 1px solid var(--ar-line);
-  margin-top: -1px; padding: 10px 0 2px; font: inherit; font-size: 12px; color: var(--ar-info);
-  cursor: pointer; text-align: center;
-}
-.ar-gidx__fold:hover { text-decoration: underline; }
-.ar-gidx__morebtn {
-  background: none; border: 0; padding: 6px 0 0; font: inherit; font-size: 12px;
-  color: var(--ar-info); cursor: pointer; text-align: left;
-}
-.ar-gidx__morebtn:hover { text-decoration: underline; }
 /* The page lookup: stored answers only — styled like the house inputs. */
 .ar-gidx__lookup { margin: 10px 0 0; }
 .ar-gidx__lookup input {
@@ -1697,9 +1678,117 @@ td.ar-edge__n.is-bad { color: var(--ar-bad); font-weight: 600; }
 .ar-gidx__lookup input:focus { outline: 2px solid var(--ar-accent); outline-offset: 1px; border-color: var(--ar-accent); }
 .ar-gidx__lookupmsg { margin-top: 8px; }
 .ar-gidx__lookuphint { margin: 6px 0 0; font-size: 11.5px; color: var(--ar-ink-faint); }
-@media (max-width: 600px) {
+
+/* The ratio track rides INSIDE the tiles box, along its bottom edge — the
+   1px grid gap above it reads as the divider, its own track fills the cell. */
+.ar-wd-stats .ar-gidx__ratio {
+  grid-column: 1 / -1;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  height: 7px;
+}
+
+/* The problems-group collapsible — the Search screen's own fold, sized for
+   this card: every heading carries its state's TRUE count; rows arrive only
+   on demand, one stored-data page per turn. */
+.ar-gidx__grp { margin: 10px 0; }
+.ar-gidx__grp > summary { font-size: 12.5px; }
+.ar-gidx__grp > summary::after {
+  content: "⌄";
+  margin-left: auto;
+  color: var(--ar-ink-faint);
+  font-size: 13px;
+}
+.ar-gidx__grp[open] > summary::after { content: "⌃"; }
+/* An open group holds its height whatever a page carries — the rows scroll
+   inside, the pagination stays pinned below the scroll. No overscroll
+   containment: once the list hits its end the wheel must pass to the page,
+   or the card becomes a trap the pointer has to escape from. */
+.ar-gidx__scrollbox {
+  max-height: 430px;
+  overflow-y: auto;
+  padding-right: 6px;
+}
+.ar-gidx__scrollbox.is-busy { opacity: 0.45; }
+/* The always-open announcement list borrows the collapsibles' box, so the
+   sections read as one family. */
+.ar-gidx__rowsbox {
+  margin-top: 10px;
+  padding: 0 16px;
+  border: 1px solid var(--ar-line-strong);
+  border-radius: var(--ar-radius);
+  background: var(--ar-surface-2);
+}
+/* Group-table footer: the range on the left, page controls bottom right. */
+.ar-gidx__pagefoot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  border-top: 1px solid var(--ar-line);
+  padding: 9px 0 3px;
+}
+.ar-gidx__range {
+  font-family: var(--ar-mono);
+  font-size: 11px;
+  color: var(--ar-ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+.ar-gidx__pager { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.ar-gidx__pager button {
+  min-width: 26px;
+  padding: 3px 6px;
+  font-family: var(--ar-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ar-info);
+  background: var(--ar-surface);
+  border: 1px solid var(--ar-line-strong);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.ar-gidx__pager button:hover:not(:disabled):not([aria-current="page"]) { border-color: var(--ar-info); }
+.ar-gidx__pager button[aria-current="page"] {
+  background: var(--ar-info);
+  border-color: var(--ar-info);
+  color: var(--ar-surface);
+  cursor: default;
+}
+.ar-gidx__pager button:disabled { color: var(--ar-ink-faint); cursor: default; }
+.ar-gidx__pager button:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 1px; }
+.ar-gidx__pgap { color: var(--ar-ink-faint); font-size: 11.5px; padding: 0 2px; }
+/* Two matched cards close the section: the site-level pointers beside the
+   per-page lookup. */
+.ar-gidx__footcols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin-top: 22px;
+}
+.ar-gidx__footbox {
+  padding: 12px 16px;
+  border: 1px solid var(--ar-line-strong);
+  border-radius: var(--ar-radius);
+  font-size: 12px;
+  color: var(--ar-ink-faint);
+}
+.ar-gidx__footbox p { margin: 6px 0; }
+.ar-gidx__footbox .ar-gidx__secname { display: block; margin-bottom: 6px; }
+.ar-gidx__warned { color: var(--ar-warn); }
+/* A found row inside the half-width lookup card: the four-lane grammar
+   collapses to the narrow form — title on its own line, the rest below. */
+.ar-gidx__footbox .ar-gidx__main { grid-template-columns: minmax(0, 1fr) max-content max-content; }
+.ar-gidx__footbox .ar-gidx__page { grid-column: 1 / -1; }
+.ar-gidx__footbox .ar-gidx__crawl { text-align: left; }
+.ar-gidx__footbox .ar-gidx__note { grid-column: 1 / -1; }
+/* CONTAINER, not viewport: the admin menu eats ~160px, so a 760px window
+   already leaves this card ~600px of room. A viewport media query kept the
+   four-lane row grid alive in a container far too narrow for it. */
+@container (max-width: 600px) {
   /* Tiles go 2×2 — four abreast crushed the labels into vertical shards. */
   .ar-gidx .ar-act-stats--4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ar-gidx__footcols { grid-template-columns: 1fr; }
   .ar-gidx .ar-wd-stat strong { white-space: nowrap; }
   /* Rows: the title takes its own line; date left, door and chip right share
      the second — the request-log byline rule, in grid form. */
@@ -2023,6 +2112,9 @@ a.ar-opp__title:hover { text-decoration: underline; }
 .ar-opp__pos.is-one { color: var(--ar-good); background: color-mix(in srgb, var(--ar-good) 14%, transparent); }
 .ar-opp__more { margin: 6px 0 0; font-size: 11.5px; color: var(--ar-ink-faint); }
 .ar-opp__actions { display: flex; align-items: center; gap: 10px; margin-top: 9px; flex-wrap: wrap; }
+/* Doorless cards (no post behind the URL) say WHY they offer no editor buttons,
+   in the same quiet voice as the totals line — sits left of the Set aside. */
+.ar-opp__noeditor { font-size: 11.5px; color: var(--ar-ink-faint); }
 /* A quiet link-shaped action, not the page's heaviest button: this is a row in
    a worklist, and a black slab per card would shout over the numbers. */
 .ar-opp__edit {
@@ -3389,6 +3481,25 @@ button.ar-wd-stat:focus-visible { outline: 2px solid var(--ar-accent); outline-o
   .ar-wd-endpoint-row { flex-direction: column; align-items: stretch; }
   .ar-wd-endpoint-row .ar-btn { width: 100%; }
   .ar-wd-canonical__path { font-size: 12px; }
+}
+
+/* Narrow: the rung header's tally ("21 graded · 8 set aside") never shrinks,
+   so beside it the blurb was squeezed into a ~200px gutter and even the title
+   wrapped mid-phrase. Give the tally its own line under the text, indented to
+   clear the status dot — the header keeps its reading order, and the sentence
+   gets the full width. Same rule for the set-aside header's note and its
+   Restore All. */
+@container (max-width: 500px) {
+  .ar-checkgroup__head { flex-wrap: wrap; }
+  .ar-checkgroup__count { flex: 1 0 100%; padding-left: 20px; text-align: left; }
+  .ar-setaside__head { flex-wrap: wrap; }
+  .ar-setaside__note { flex: 1 0 100%; }
+  .ar-setaside__restoreall { margin-left: 0; }
+  /* The left-out list is a TWO-column table (search + views) — it never needed
+     the five-column worklist's 520px floor, which forced a sideways scroll and
+     clipped its own second heading mid-word. */
+  .ar-opp__noiselist .ar-opp__queries { min-width: 0; }
+  .ar-opp__noiselist .ar-opp__queries th:not(:first-child) { white-space: normal; }
 }
 
 /* Readiness header carries FOUR actions — too many to sit beside the title on a

@@ -280,10 +280,15 @@ final class Module {
 
 		$out = Index::sweep( $this->client, $auth['token'], $property, Index::run_targets(), $budget );
 
-		if ( ! empty( $out['queue'] ) && ! wp_next_scheduled( self::CRON_INDEX ) ) {
+		if ( ! empty( $out['queue'] ) && '' === (string) $out['error'] && ! wp_next_scheduled( self::CRON_INDEX ) ) {
 			// A safety net, not the fast path: the panel's own polling loop
 			// usually finishes the run in seconds; this picks it up if the
 			// owner closed the tab mid-sweep (or the daily cron started it).
+			// A silent blip (a slow answer shy of Index::BLIP_LIMIT) keeps the
+			// net armed — the run should heal on its own. After a LOUD pause
+			// the net stands down: a one-minute retry against a dead network
+			// or a dead token is a loop, not a net. That queue waits for the
+			// owner's next panel visit or the daily sweep.
 			wp_schedule_single_event( time() + MINUTE_IN_SECONDS, self::CRON_INDEX );
 		}
 		return $out;

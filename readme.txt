@@ -4,7 +4,7 @@ Tags: ai-agents, mcp, agent-readiness, llms-txt, ai-seo
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.33.0
+Stable tag: 1.34.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -67,7 +67,7 @@ By default it makes no outbound requests, collects no analytics, and logs no IP 
 **Classic search, measured — Bing & Google (opt-in)**
 
 * **Search Performance & Opportunities** — connect Bing Webmaster Tools and/or Google Search Console (a key held on your own server, no third-party proxy) and see what people searched, how often you appeared, and which pages sit one improvement from page one. Every number is the engine's own — never estimated — and automated probe traffic is named, not blended in.
-* **In Google's Index / Found by AI Search** — whether the indexes behind AI Overviews, Gemini, ChatGPT search and Copilot actually hold your pages: a daily watchlist plus a whole-site rotation, every verdict in the engine's own words, problems grouped with deep links to where the fix lives, any page's answer one lookup away — plus week-on-week trend, Google Discover, and the health of the sitemap you registered.
+* **In Google's Index / Found by AI Search** — whether the indexes behind AI Overviews, Gemini, ChatGPT search and Copilot actually hold your pages: the whole site in rotation, every verdict in the engine's own words, problems grouped with deep links to where the fix lives, any page's answer one lookup away — plus week-on-week trend, Google Discover, and the health of the sitemap you registered.
 
 **Content — clean, machine-readable output**
 
@@ -153,6 +153,10 @@ No. When Yoast, Rank Math, SEOPress, AIOSEO or The SEO Framework is active, Agen
 = My robots.txt rules aren't showing. =
 
 If a static `robots.txt` file exists at your site root, or your CDN serves its own, it overrides WordPress's virtual robots.txt. The readiness report flags this. Remove the static file to let Agentimus manage the rules.
+
+= An SEO audit tool says my robots.txt is invalid. =
+
+Some audit tools flag the `Content-Signal:` line Agentimus adds. The line is valid: the robots.txt standard (RFC 9309) tells parsers to ignore any field they don't recognise, so every crawler still reads the rest of your file exactly as written. The tool is behind the standard, not your site. Nothing to fix.
 
 = I turned something on but nothing seems to happen — is it broken? =
 
@@ -249,13 +253,13 @@ Yes — there is no minified-only code. The admin interface is built from Vue 3 
 == Screenshots ==
 
 1. Dashboard — your AEO/GEO score across five plain rungs (Findable, Readable, Trusted, Optimized, Cited) with the one next step worth taking, alongside a first-party log of which AI agents and crawlers fetched your endpoints, who reads you most, and the real visitors AI assistants sent. Every day bar opens that day's full report.
-2. In Google's Index — whether Google's index actually holds your pages: a daily watchlist (homepage, busiest pages, newest posts) with every verdict in Google's own words, then the whole site in rotation — healthy pages as a count, problems as rows grouped by state, each with a Search Console link. The index behind classic Google Search and AI Overviews, AI Mode and Gemini alike.
+2. In Google's Index — whether Google's index actually holds your pages, counted across the whole site and walked in rotation, with pages Google left out re-checked daily until they get in. Healthy pages stay a count; what earns a row is a page that needs a look, grouped by state in Google's own words, each with a link straight to that URL in Search Console. The index behind classic Google Search and AI Overviews, AI Mode and Gemini alike.
 3. Search Performance — what people searched, how often you appeared, how often those results were clicked, and the pages that earned them. Every number is the engine's own; connect both Google and Bing and a switch appears, because the two count different searchers and are never merged. Searches that are really scraper probes are marked, not hidden.
 4. Readiness report — a plain-English pass/warn checklist of what's enabled and what's still missing, and beneath it the Optimize worklist: exactly which posts and pages an answer engine would struggle to quote, and why. Set aside anything not meant to be cited, page by page or a whole check at once.
 5. Crawler policy & bot identity — declare your content-usage signals, block AI-training crawlers by name, turn away spoofed traffic, and verify bots against what each operator publishes: reverse DNS for the search engines, published IP ranges for GPTBot and PerplexityBot, cryptographic signatures for agents that sign. The verified-bots registry is yours to edit.
 6. Request Log — every request an agent made, in one filterable table: narrow by client, endpoint, network, verification verdict, User-Agent or date to see exactly what a single bot fetched. A Status column carries one honest mark per request — verified, signed, spoofed, forged, refused or unchecked. Your own logged-in visits are never recorded.
 7. MCP server — one switch runs a Model Context Protocol server on your own site. Your server address leads: give it to an assistant and it asks you for approval — no keys to paste — and every approved assistant is listed with its scope, its last call and its own Disconnect. Above it, the trust ladder: a second switch lets agents write, a third decides whether they may publish or only leave drafts.
-8. Data sources — the outside services Agentimus reads from, all optional and read-only, each with one key held on your own server and no third-party proxy: Cloudflare for what the edge answered or blocked before your server saw it, Google Search Console and Bing Webmaster Tools for classic search and index coverage. Numbers land in your own database, so your history outlives each service's own reporting window.
+8. Data sources — the outside services Agentimus reads from, all optional, each with one key held on your own server and no third-party proxy: Cloudflare for what the edge answered or blocked before your server saw it (and, with an optional extra permission, clearing its cache when you publish), Google Search Console and Bing Webmaster Tools for classic search and index coverage. Numbers land in your own database, so your history outlives each service's own reporting window.
 9. AI Visibility — an opt-in, bring-your-own-key scoreboard showing whether ChatGPT, Perplexity, Gemini and Claude mention and link each brand, product or person you track: seen-in-answers and linked-your-site rates, rank against each item's own rivals, and question-by-question results with the sources each engine cited.
 10. Discovery Hub — everything your site tells AI agents, in one place: the providers describing it, the read capabilities they expose, the public APIs, and the MCP & tools surface — your own MCP server alongside the WordPress Abilities API, with the tools each carries. Each summary tile jumps to its own countable list, and any registration problem is listed with a plain-English fix.
 11. The writing assistant — a quill button on every Agentimus screen opens the drawer: describe the post you want, edit the outline it proposes, preview the fully dressed draft, then create it as a draft and land straight in the editor. Nothing is saved until you say so, and it never publishes.
@@ -265,7 +269,9 @@ Yes — there is no minified-only code. The admin interface is built from Vue 3 
 
 Agentimus makes no outbound requests by default: no remote scripts, fonts or analytics, and the agent-activity log stays in your own database with no IP addresses. (IP storage is optional, off by default — see the FAQ.)
 
-**Two opt-in features go outbound; both are off by default.**
+**Every outbound feature is opt-in and off by default.**
+
+**Data sources & IndexNow:** connecting Cloudflare, Google Search Console or Bing Webmaster Tools polls that service with your own key. The optional IndexNow switch announces published and removed URLs to search engines via api.indexnow.org (https://www.indexnow.org/) — only the changed URL list is sent.
 
 **Verify bot identities** makes DNS lookups and, once a day, downloads the IP-range files bot operators publish to verify their crawlers (Google, Microsoft, DuckDuckGo, Apple, OpenAI, Perplexity — or a URL you add yourself). Only those files are fetched; nothing about your site is sent.
 
@@ -284,6 +290,25 @@ The same setting verifies **Web Bot Auth** signatures — the standard where an 
 URL-like strings in the plugin's output are labels, not requests — the discovery documents' `$schema` value names the format (never fetched), and the `example.com` URLs in `examples/` are documentation placeholders.
 
 == Changelog ==
+
+= 1.34.0 =
+* New: Clear Cloudflare's cache from Agentimus — publishing or editing a post now clears its stale copies from Cloudflare's edge (the one cache no caching plugin purges for you), along with the front page and the machine files agents read, and the edge panel gains a Purge button for everything else. Needs one extra permission on your token — Zone → Cache Purge → Purge; without it everything stays read-only, and the panel says so in words.
+* Improved: In Google's Index now reports your site, not a sample of it. The headline numbers cover every page checked — on a 200-page site with 100 pages out of the index, the first number you read says so — and the summary accounts for every page, so the healthy majority is quiet rather than unmentioned. The standing list of watched pages is gone: those green rows never changed, and which pages get asked about first is a schedule, which the card now states in a sentence instead of a list. What you see is what needs a look, or news.
+* New: a page that Google has left out is now re-checked every day until it gets in — up to 20 a day, the one waiting longest first, rather than waiting its turn in the whole-site rotation. And when one finally gets in, the card says so for about two days instead of the problem quietly disappearing, which is the moment you were waiting for. Every problem page keeps its own door into Search Console, however many there are.
+* Improved: a network blip during the index check no longer ends the run — a slow or missing answer from Google rejoins the back of the line and the check carries on, reporting a failure only after three misses in a row. The run resumes where it stopped either way, and finishes on its own if you close the tab mid-check, so one slow answer never costs a whole run's inspection budget or asks for another press of Check now. Google's inspection also gets the time it actually takes to answer.
+* Improved: the robots.txt check now opens the file as each engine last read it — a door to Google's robots report and Bing's robots tester, one per connected source, available any day on demand.
+* Fixed: the XML-sitemap readiness check still named the pre-1.33 legacy address while robots.txt advertised the standard one — it now names, and opens, the sitemap actually served.
+* Improved: the transient "robots.txt changed" note no longer renders as a readiness row — a notice among checks read as a failing check and changed the report's count. The readiness count stays fixed now; the change itself still reaches you in the weekly email.
+* Improved: the automatic Cloudflare purge is polite about everything — a switch on the Cloudflare card turns it off, a permission refusal stands it down silently until a reconnect or a successful manual purge re-arms it, and where the server supports it the save's response is closed before the edge is called, so publishing never waits on Cloudflare.
+* Fixed: the page lookup on In Google's Index kept showing its previous answer after the box was cleared or edited — an answer now clears with the question that produced it.
+* Fixed: the sitemap-health line sat below the page lookup, where it read as a fact about the page you had just looked up. It now sits with the whole-site section it describes.
+* Improved: the lookup hint says what the answer is, not only what it isn't — your own record of what Google said, rather than a new question to Google.
+* Improved: the markdown edition's "never store this" cache instruction now speaks nginx's own dialect too, closing the one cache layer that ignores the standard headers.
+* Improved: Search Opportunities cards for pages with no post behind them — the homepage on many sites, an archive — can now be set aside like every other card. They are held by address, listed in the same visible set-aside list, restorable in a click, and the card says why it offers no editor buttons.
+* Improved: a search card's readability flag no longer waits for the page to be recently edited — every card's page is graded the moment the card renders, so "Also in Optimize" and its Check readability door appear the first time you see the card.
+* Improved: the search worklist's fine print now names its terms — which title it means (the SEO title in the "Search & AI" box, or the post title when that field is empty), that set-aside covers both engines, and that a fixed page's card clears when later reports improve, not when you press Save.
+* New: IndexNow — publishing, editing or removing a post can announce the changed address to search engines the moment it happens: one standard ping that Bing (the index ChatGPT search and Copilot read), Yandex and other participating engines all listen to. Off by default, one switch on the Bing card; only the changed addresses are sent, and a key file at /<key>.txt proves the pings are yours. Works for every public post type — and content that lives outside posts (a plugin's own catalog tables) can join with one line: do_action( 'agentimus_announce_url', $url ).
+* New: the Found by AI Search card answers "does Bing know my sitemap?" — Bing's own record of your registered sitemaps, when it last read them and how many URLs they carried, in Bing's own dates. The IndexNow status gets its own honest line there too.
 
 = 1.33.0 =
 * New: Classic search, measured — Search Performance and Search Opportunities screens for Bing Webmaster Tools and Google Search Console: what people searched, how often you appeared, and which pages sit one improvement from page one. Every number is the engine's own, and automated probe traffic is named, never blended in.
@@ -325,6 +350,9 @@ URL-like strings in the plugin's output are labels, not requests — the discove
 Earlier releases — the full history, in the same words — live in [CHANGELOG.md](https://github.com/heera/agentimus/blob/main/CHANGELOG.md) in the plugin's source repository.
 
 == Upgrade Notice ==
+
+= 1.34.0 =
+IndexNow announcements the moment you publish (off by default), Cloudflare cache purge on publish and on demand (one optional token permission), and an In Google's Index card that reports the whole site rather than a watchlist — pages Google left out are re-checked daily until they get in, and it says so when they do. Plus Bing's own record of your sitemap, and every search card can now be set aside, even the homepage. No breaking changes.
 
 = 1.33.0 =
 Classic search, measured: Search Performance and Opportunities for Bing and Google, an In Google's Index card with whole-site coverage and page lookup, a Cloudflare edge view, and a setup wizard. The sitemap returns to WordPress's standard /wp-sitemap.xml — old addresses redirect, so registrations heal on their own. No breaking changes.
