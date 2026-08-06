@@ -489,6 +489,9 @@ final class Index {
 			'site_total'  => $state['site_total'],
 			'sitemaps'    => $state['sitemaps'],
 			'sitemaps_at' => $state['sitemaps_at'],
+			// Carried through untouched: this is a record of what the OWNER did,
+			// not of anything Google said, so a sweep has no business clearing it.
+			'opened'      => $state['opened'],
 		);
 		update_option( self::OPTION, $payload, false );
 		return $payload;
@@ -665,6 +668,9 @@ final class Index {
 			'queue'      => isset( $raw['queue'] ) && is_array( $raw['queue'] ) ? $raw['queue'] : array(),
 			'blips'      => (int) ( isset( $raw['blips'] ) ? $raw['blips'] : 0 ),
 			'cov'        => isset( $raw['cov'] ) && is_array( $raw['cov'] ) ? $raw['cov'] : array(),
+			// url => unix time the owner opened that row in Search Console. OUR
+			// record of THEIR click; never a claim about Google's queue.
+			'opened'     => isset( $raw['opened'] ) && is_array( $raw['opened'] ) ? $raw['opened'] : array(),
 			'rot_cursor' => (int) ( isset( $raw['rot_cursor'] ) ? $raw['rot_cursor'] : 0 ),
 			'site_total' => (int) ( isset( $raw['site_total'] ) ? $raw['site_total'] : 0 ),
 			'sitemaps'    => isset( $raw['sitemaps'] ) && is_array( $raw['sitemaps'] ) ? $raw['sitemaps'] : array(),
@@ -852,6 +858,12 @@ final class Index {
 	 * @return array
 	 */
 	private static function row_view( array $row ) {
+		// Read per row, not cached in a static: mark_opened() can write during the
+		// same request that renders the answer, and a static would hand back the
+		// state from before the click. get_option is already memory-cached, so
+		// the honest version costs nothing. {@see mark_opened()}.
+		$opened = self::stored()['opened'];
+
 		$verdict   = strtoupper( (string) ( isset( $row['verdict'] ) ? $row['verdict'] : '' ) );
 		$row_error = (string) ( isset( $row['error'] ) ? $row['error'] : '' );
 		$canonical = (string) ( isset( $row['google_canonical'] ) ? $row['google_canonical'] : '' );
@@ -890,6 +902,7 @@ final class Index {
 			'richIssues'       => (int) ( isset( $row['rich_issues'] ) ? $row['rich_issues'] : 0 ),
 			'richTypes'        => (string) ( isset( $row['rich_types'] ) ? $row['rich_types'] : '' ),
 			'gscLink'          => (string) ( isset( $row['gsc_link'] ) ? $row['gsc_link'] : '' ),
+			'openedAt'         => (int) ( isset( $opened[ self::norm( $url ) ] ) ? $opened[ self::norm( $url ) ] : 0 ),
 			'inspectedAt'      => (int) ( isset( $row['inspected_at'] ) ? $row['inspected_at'] : 0 ),
 			'healedAt'         => (int) ( isset( $row['healed_at'] ) ? $row['healed_at'] : 0 ),
 			'healedFrom'       => (string) ( isset( $row['healed_from'] ) ? $row['healed_from'] : '' ),
@@ -951,13 +964,8 @@ final class Index {
 	 * @return array{status:string,row:array|null} status: found | unchecked | foreign.
 	 */
 	public static function lookup( $url ) {
-		$url = trim( (string) $url );
-		if ( '' !== $url && '/' === $url[0] ) {
-			$url = home_url( $url );
-		}
-		$home_host = strtolower( (string) wp_parse_url( home_url( '/' ), PHP_URL_HOST ) );
-		$host      = strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) );
-		if ( '' === $host || $host !== $home_host ) {
+		$url = self::resolve_local( $url );
+		if ( '' === $url ) {
 			return array( 'status' => 'foreign', 'row' => null );
 		}
 
@@ -1043,6 +1051,235 @@ final class Index {
 	 * @param string $url Absolute URL.
 	 * @return string
 	 */
+	/**
+	 * Inspect ONE url live, right now, because the owner asked.
+	 *
+	 * The rotation answers "is the site in?" on its own schedule; this answers
+	 * "what about THIS page, this second?" — after a fix, before a share, when
+	 * the stored answer is a day old and the question is urgent. It spends one
+	 * of the day's 2,000 inspections, so it only ever runs on a click.
+	 *
+	 * The same three failure lanes the sweep uses, for the same reasons: a 429
+	 * is the day's budget, not this page's fault; a 400 is this URL's own
+	 * problem and becomes its answer; anything else is the connection or the
+	 * token and must not be written down as a verdict about the page.
+	 *
+	 * A successful answer is STORED, not just returned — otherwise the card
+	 * would keep showing yesterday's verdict beside a fresh one, and the owner
+	 * would have to wonder which is true.
+	 *
+	 * @param Client $client   The Search Console client.
+	 * @param string $token    OAuth token.
+	 * @param string $property The property owning the URL.
+	 * @param string $url      The URL to inspect.
+	 * @return array{status:string,row:?array,error:string}
+	 */
+	public static function inspect_now( Client $client, $token, $property, $url ) {
+		$url = self::resolve_local( $url );
+		if ( '' === $url ) {
+			// Google answers only for URLs inside the connected property, so a
+			// foreign address is refused here rather than spending an inspection
+			// to be told the same thing.
+			return array( 'status' => 'foreign', 'row' => null, 'error' => '' );
+		}
+
+		$target = array(
+			'url'     => $url,
+			'post_id' => function_exists( 'url_to_postid' ) ? (int) url_to_postid( $url ) : 0,
+			'reason'  => 'lookup',
+		);
+
+		$out = $client->inspect_url( $token, $property, $url );
+
+		if ( isset( $out['error'] ) ) {
+			if ( ! empty( $out['quota'] ) ) {
+				return array( 'status' => 'quota', 'row' => null, 'error' => (string) $out['error'] );
+			}
+			if ( 400 !== (int) ( isset( $out['status'] ) ? $out['status'] : 0 ) ) {
+				// Transport or token: nothing was learned about this page, so
+				// nothing about this page gets written down.
+				return array( 'status' => 'error', 'row' => null, 'error' => (string) $out['error'] );
+			}
+			$row = array_merge( $target, self::empty_result(), array(
+				'error'        => (string) $out['error'],
+				'inspected_at' => time(),
+			) );
+		} else {
+			$row = array_merge( $target, $out['result'], array(
+				'error'        => '',
+				'inspected_at' => time(),
+			) );
+		}
+
+		return array( 'status' => 'checked', 'row' => self::store_single( $row ), 'error' => '' );
+	}
+
+	/**
+	 * File one fresh answer where that URL already lives, and hand back its view.
+	 *
+	 * A URL on the watchlist keeps its row; anything else is a coverage entry,
+	 * shrunk to a count when healthy exactly as the rotation shrinks it — a
+	 * single manual check must not leave a page stored differently from how the
+	 * daily sweep would have stored it, or the two would disagree tomorrow.
+	 *
+	 * @param array $row The fresh row.
+	 * @return array The row as readers see it.
+	 */
+	private static function store_single( array $row ) {
+		$raw = get_option( self::OPTION, array() );
+		$raw = is_array( $raw ) ? $raw : array();
+		$key = self::norm( (string) $row['url'] );
+
+		$state = self::stored();
+		$rows  = $state['rows'];
+		$found = false;
+		foreach ( $rows as $i => $existing ) {
+			if ( self::norm( (string) $existing['url'] ) !== $key ) {
+				continue;
+			}
+			// Healing is news: a watch row that just turned healthy says so,
+			// the same way it would have after a sweep.
+			if ( ! self::is_problem( $row ) ) {
+				$row = array_merge( $row, self::healed_mark( (array) $existing ) );
+			}
+			// Keep the reason it was watched for — this check was out-of-band and
+			// says nothing about why the page is on the list.
+			$row['reason'] = isset( $existing['reason'] ) ? $existing['reason'] : $row['reason'];
+			$rows[ $i ]    = $row;
+			$found         = true;
+			break;
+		}
+
+		if ( $found ) {
+			$raw['rows'] = $rows;
+		} else {
+			$cov  = $state['cov'];
+			$prev = isset( $cov[ $key ] ) ? (array) $cov[ $key ] : array();
+			if ( isset( $cov[ $key ] ) || count( $cov ) < self::COVERAGE_CAP ) {
+				$cov[ $key ] = self::is_problem( $row ) ? $row : array_merge(
+					array(
+						'url'          => $row['url'],
+						'post_id'      => $row['post_id'],
+						'verdict'      => $row['verdict'],
+						'inspected_at' => $row['inspected_at'],
+					),
+					self::healed_mark( $prev )
+				);
+			}
+			$raw['cov'] = $cov;
+		}
+
+		update_option( self::OPTION, $raw, false );
+		return self::row_view( $row );
+	}
+
+	/**
+	 * Record that the owner opened this URL in Search Console.
+	 *
+	 * Google keeps no memory of "indexing requested": a fresh inspection shows a
+	 * plain REQUEST INDEXING again, and no API exposes the pending state. So the
+	 * only honest tracker is our own — a note that says what the OWNER did and
+	 * when, never a claim about Google's queue. The row says "console opened
+	 * {date}", which is true, rather than "indexing requested", which we cannot
+	 * know. Survives sweeps: {@see sweep()} carries `opened` through untouched.
+	 *
+	 * @param string $url The URL whose Search Console link was opened.
+	 * @return int Unix time recorded, or 0 when the URL isn't one we hold.
+	 */
+	public static function mark_opened( $url ) {
+		$url = esc_url_raw( (string) $url );
+		if ( '' === $url ) {
+			return 0;
+		}
+
+		$state = self::stored();
+		$key   = self::norm( $url );
+
+		// Only URLs this card actually knows about. Anything else would grow the
+		// option without bound on a hand-crafted request, and would put a note on
+		// a row that will never render.
+		$known = isset( $state['cov'][ $key ] );
+		if ( ! $known ) {
+			foreach ( $state['rows'] as $row ) {
+				if ( self::norm( (string) $row['url'] ) === $key ) {
+					$known = true;
+					break;
+				}
+			}
+		}
+		if ( ! $known ) {
+			return 0;
+		}
+
+		$now                    = time();
+		$state['opened'][ $key ] = $now;
+
+		$raw           = get_option( self::OPTION, array() );
+		$raw           = is_array( $raw ) ? $raw : array();
+		$raw['opened'] = $state['opened'];
+		update_option( self::OPTION, $raw, false );
+
+		return $now;
+	}
+
+	/**
+	 * Resolve what someone typed (or a stored row carries) into an absolute URL
+	 * ON THIS SITE, or '' when it plainly isn't one.
+	 *
+	 * The old rule was one line — prepend home_url() only when the string starts
+	 * with '/' — and it refused everything else as foreign. That is fine for
+	 * stored rows, which are always absolute, and wrong for the lookup box, where
+	 * a person types what a person types. "privacy-policy", "heera.it/terms" and
+	 * "/terms/" all mean the same page on their own site, and answering the first
+	 * two with "that address isn't on this site" is the tool being pedantic about
+	 * its own input format.
+	 *
+	 * Anything genuinely elsewhere still comes back empty — this widens what we
+	 * understand, never what we accept.
+	 *
+	 * @param string $url A URL, a host-relative path, or a bare path.
+	 * @return string Absolute URL on this site, or '' when it is not ours.
+	 */
+	private static function resolve_local( $url ) {
+		$url = trim( (string) $url );
+		if ( '' === $url ) {
+			return '';
+		}
+
+		$home_host = strtolower( (string) wp_parse_url( home_url( '/' ), PHP_URL_HOST ) );
+
+		// Scheme-relative ("//host/path") — rare from a person, common from a paste.
+		if ( 0 === strpos( $url, '//' ) ) {
+			$url = 'https:' . $url;
+		}
+
+		// With a scheme, the host is knowable and decides it outright.
+		if ( preg_match( '#^[a-z][a-z0-9+.\-]*://#i', $url ) ) {
+			$host = strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) );
+			return $host === $home_host ? $url : '';
+		}
+
+		// Without one, parse_url reports NO host for either "terms/" or
+		// "elsewhere.test/x" — they are the same shape to it. So the first
+		// segment is compared against this site's own host, and only that
+		// settles it: "example.test/terms" is this site written out in full,
+		// while anything else is read as a PATH here.
+		//
+		// Reading the leftovers as a path is the deliberate choice. The
+		// alternative — guessing "has a dot, must be a domain" — refuses
+		// "sitemap.xml" as a foreign site, and being wrong about someone's own
+		// page is worse than answering "not checked yet" about a path that
+		// turns out not to exist.
+		$first = strtolower( (string) strtok( ltrim( $url, '/' ), '/' ) );
+		if ( $first === $home_host || 'www.' . $first === $home_host || $first === 'www.' . $home_host ) {
+			$abs  = ( 0 === strpos( home_url( '/' ), 'http://' ) ? 'http://' : 'https://' ) . ltrim( $url, '/' );
+			$host = strtolower( (string) wp_parse_url( $abs, PHP_URL_HOST ) );
+			return $host === $home_host ? $abs : '';
+		}
+
+		return home_url( '/' . ltrim( $url, '/' ) );
+	}
+
 	private static function norm( $url ) {
 		$url  = rtrim( (string) $url, '/' );
 		$head = (string) wp_parse_url( $url, PHP_URL_SCHEME ) . '://' . (string) wp_parse_url( $url, PHP_URL_HOST );

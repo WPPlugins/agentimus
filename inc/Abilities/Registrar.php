@@ -44,6 +44,10 @@ use Agentimus\Assistant;
 use Agentimus\Readiness;
 use Agentimus\Score;
 use Agentimus\Content;
+use Agentimus\Media;
+use Agentimus\LlmsText;
+use Agentimus\Discovery\Envelope;
+use Agentimus\Discovery\Registry;
 use Agentimus\PageCheck;
 use Agentimus\InternalLinks;
 use Agentimus\Schema;
@@ -105,16 +109,24 @@ final class Registrar {
 		// per request, once we know which key knocked.
 		add_filter( 'mcp_adapter_tools_list', array( $this, 'filter_tools_for_scope' ), 10, 1 );
 		// The adapter's initialize advertises resources + prompts capabilities
-		// unconditionally; this server registers neither. A capability advertised
-		// and then empty reads as broken to clients (and to scanners, which score
-		// "advertises resources but resources/list has none" as a failure while a
-		// tool-only server scores n/a) — so the handshake tells the truth.
+		// unconditionally, whatever the server actually holds. A capability
+		// advertised and then empty reads as broken to clients (and to scanners,
+		// which score "advertises resources but resources/list has none" as a
+		// failure while a tool-only server scores n/a) — so the handshake tells
+		// the truth about THIS server, in both directions: prompts always go
+		// (we register none), resources go only when there are none to offer.
+		// The both-directions part is not pedantry. A client reads capabilities
+		// to decide what to ASK for: a server that registers resources and then
+		// says it has none is never sent resources/list, and its documents are
+		// unreachable no matter how correctly they were registered.
 		add_filter( 'mcp_adapter_initialize_response', array( $this, 'trim_initialize_capabilities' ), 10, 2 );
 	}
 
 	/**
-	 * Drop the resources/prompts capabilities from OUR server's initialize answer —
-	 * it exposes tools only. Other servers on the same adapter are left alone.
+	 * Make OUR server's advertised capabilities match what it actually holds.
+	 * Prompts are never registered, so that capability always goes; resources
+	 * go only when this site is offering none. Other servers on the same
+	 * adapter are left alone.
 	 *
 	 * @param object $result The InitializeResult DTO.
 	 * @param object $server The MCP server answering.
@@ -126,7 +138,10 @@ final class Registrar {
 		}
 		try {
 			$data = $result->toArray();
-			unset( $data['capabilities']['resources'], $data['capabilities']['prompts'] );
+			unset( $data['capabilities']['prompts'] );
+			if ( ! $this->mcp_resources() ) {
+				unset( $data['capabilities']['resources'] );
+			}
 			$class = get_class( $result );
 			return $class::fromArray( $data );
 		} catch ( \Throwable $e ) {
@@ -606,6 +621,7 @@ final class Registrar {
 			'richTypes'        => self::s( 'Rich-result types Google detected, comma-separated; empty = none.' ),
 			'gscLink'          => self::s( 'Deep link to this URL\'s inspection in Search Console — where "Request indexing" lives (that button has no API).' ),
 			'inspectedAt'      => self::i( 'Unix time THIS row was last inspected — older than checkedAt means a quota-cut sweep kept its previous answer.' ),
+			'openedAt'         => self::i( 'Unix time the OWNER last opened this URL in Search Console, or 0. A record of their click and nothing more: Google keeps no memory of "indexing requested" and no API exposes a pending state, so never read this as "indexing was requested" or "Google is working on it".' ),
 			'healedAt'         => self::i( 'Unix time this page turned from problem to healthy; 0 = not recently healed. Healed pages announce in site.healed for about two days, then go quiet.' ),
 			'healedFrom'       => self::s( 'The problem bucket this page healed FROM (same keys as stateKey); empty when not recently healed.' ),
 			'error'            => self::s( 'This row\'s own inspection failure, if any.' ),
@@ -636,6 +652,7 @@ final class Registrar {
 				array(
 					'problemsState' => self::s( 'Optional: a problem bucket (error | canonical | unknown | discovered | crawled | blocked | other) — site.problems becomes one page of exactly that state\'s rows.' ),
 					'problemsPage'  => self::i( 'Optional: 1-based page of 50 within problemsState; ignored without it. Beyond the last page, site.problems is empty.' ),
+					'url'           => self::s( 'Optional: ONE page to answer for, absolute or site-relative. Answers from the stored record only — no live call to Google, no quota spent — so use it to ask "is THIS page in?" without walking rows. Adds `lookup` to the response; the rest of the payload is unchanged.' ),
 				)
 			),
 			self::obj(
@@ -705,6 +722,13 @@ final class Registrar {
 						)
 					),
 					'rows'      => self::arr( $index_row ),
+					'lookup'    => self::obj(
+						array(
+							'status' => self::s( 'Only present when `url` was asked for. found = a stored answer is in `row`; unchecked = this site\'s page, no answer stored yet (site.cycleDays says when the rotation reaches it); foreign = not a URL on this site, so it is never checked here.' ),
+							'url'    => self::s( 'The URL as asked, resolved against the site when it was site-relative.' ),
+							'row'    => self::obj( $index_row ),
+						)
+					),
 				)
 			),
 			function ( $input ) {
@@ -714,6 +738,22 @@ final class Registrar {
 					$paged                     = GoogleIndex::problems_page( $state, isset( $input['problemsPage'] ) ? (int) $input['problemsPage'] : 1 );
 					$view['site']['problems']  = $paged['rows'];
 				}
+
+				// The twin of the card's own lookup box: the coverage map already
+				// remembers every checked page, so answering "is this one page in?"
+				// costs a read and nothing else. Deliberately NOT a live check —
+				// an agent should not be able to spend the owner's daily
+				// inspection budget by asking a question.
+				$url = isset( $input['url'] ) ? trim( (string) $input['url'] ) : '';
+				if ( '' !== $url ) {
+					$found            = GoogleIndex::lookup( $url );
+					$view['lookup']   = array(
+						'status' => (string) $found['status'],
+						'url'    => '/' === $url[0] ? home_url( $url ) : $url,
+						'row'    => $found['row'],
+					);
+				}
+
 				return $view;
 			},
 			$manage
@@ -1144,6 +1184,69 @@ final class Registrar {
 			$manage
 		);
 
+		$this->add(
+			'search-media',
+			__( 'Search the media library', 'agentimus' ),
+			'Finds images and other attachments ALREADY in this site\'s media library, so an agent can name '
+				. 'one by id — most often as the featured_image on create-content or update-content, which '
+				. 'accepts an attachment id but had no way to discover one. Searches titles, captions and '
+				. 'descriptions AND alt text (alt is where photographs are usually described — a file called '
+				. 'IMG_4831.jpg may carry the alt "sunrise over the river", and a title-only search would '
+				. 'miss it). An empty query returns the most recent uploads, which is the right way to ask '
+				. '"what is in here?". Returns each attachment\'s id, title, alt, url, mime type, pixel '
+				. 'dimensions and upload date — the url so a client that can see images may look before it '
+				. 'chooses, the dimensions because a 300px logo is not a featured image. '
+				. 'READ-ONLY: it uploads nothing and changes nothing. To bring in a picture the library does '
+				. 'not have, pass an http(s) image URL as featured_image instead and the write tools import '
+				. 'it. There is deliberately no way to upload bytes through this server.',
+			self::obj(
+				array(
+					'query' => self::s( 'Words to look for in titles, captions, descriptions and alt text. Omit or leave empty for the most recent uploads.' ),
+					'limit' => self::i( 'How many to return, 1–' . Media::MAX_RESULTS . ' (default ' . Media::DEFAULT_RESULTS . ').' ),
+					'mime'  => self::s( 'MIME filter, matched as a prefix — "image" (the default) for pictures, "video", "audio", "application/pdf", or "" for everything in the library.' ),
+				)
+			),
+			self::obj(
+				array(
+					'total' => self::i( 'How many rows this answer holds. Never more than limit; a full page may mean there are more, so narrow the query rather than assuming this is everything.' ),
+					'items' => self::arr(
+						self::obj(
+							array(
+								'id'     => self::i( 'Attachment ID — this is what featured_image takes.' ),
+								'title'  => self::s( 'The attachment title, which is often just the filename.' ),
+								'alt'    => self::s( 'Alt text, empty when the owner never wrote any. The most reliable description of what a picture SHOWS.' ),
+								'url'    => self::s( 'Public URL of the full-size file.' ),
+								'mime'   => self::s( 'e.g. image/jpeg.' ),
+								'width'  => self::i( 'Pixel width, 0 when unknown or not an image.' ),
+								'height' => self::i( 'Pixel height, 0 when unknown or not an image.' ),
+								'date'   => self::s( 'Upload date, YYYY-MM-DD.' ),
+							)
+						)
+					),
+				)
+			),
+			function ( $input ) {
+				$items = Media::search(
+					isset( $input['query'] ) ? (string) $input['query'] : '',
+					isset( $input['limit'] ) ? (int) $input['limit'] : Media::DEFAULT_RESULTS,
+					isset( $input['mime'] ) ? (string) $input['mime'] : 'image'
+				);
+				return array(
+					'total' => count( $items ),
+					'items' => $items,
+				);
+			},
+			// The media library's own capability, not the site-admin bar the
+			// reporting tools use: this reads uploads, and upload_files is what
+			// WordPress asks for at upload.php. An editor who can see the library
+			// in wp-admin can see it here, and nobody else can.
+			static function () {
+				return current_user_can( 'upload_files' );
+			}
+		);
+
+		$this->register_resource_abilities();
+
 		// The write tier exists only when the owner deliberately turned it on — AND the
 		// MCP server itself is on, because that is where the switch lives in the UI: a
 		// sub-toggle the owner can't see (MCP card collapsed) must never still be armed
@@ -1154,6 +1257,136 @@ final class Registrar {
 		if ( $this->settings->enabled( 'enable_mcp_server' ) && $this->settings->enabled( 'enable_agent_writes' ) ) {
 			$this->register_write_abilities( $manage );
 		}
+	}
+
+	/**
+	 * The documents this site publishes for agents, registered as abilities so the
+	 * MCP server can offer them as RESOURCES rather than as tools.
+	 *
+	 * The distinction is the point. A tool is something a model DOES; a resource
+	 * is something a client can read and attach on its own, listed with a URI and
+	 * a MIME type. Agentimus has spent its life producing exactly this kind of
+	 * thing — an llms.txt index, a full-text edition, a discovery document, an
+	 * agent card — and until now an agent could only reach them by fetching URLs
+	 * over the open web, which assumes the client has web access at all and knows
+	 * this site's conventions. Offered here, they are simply listed.
+	 *
+	 * Nothing is generated twice: each callback asks the same builder the public
+	 * endpoint asks, in-process. No loopback HTTP — a request to our own site to
+	 * read our own document would be the slowest possible way to answer, and the
+	 * one most likely to fail behind auth or a cache.
+	 *
+	 * Only documents the site ACTUALLY serves are registered. Advertising a
+	 * resource for a disabled endpoint would hand an agent a URI that 404s, which
+	 * is worse than not offering it.
+	 */
+	private function register_resource_abilities() {
+		// Public documents: anyone on the open web can already read these, so the
+		// gate is only "you got through the door", which the server already
+		// enforces. A capability check here would be theatre.
+		$anyone = static function () {
+			return true;
+		};
+
+		if ( $this->settings->enabled( 'enable_llms_txt' ) ) {
+			$this->add(
+				'llms-txt',
+				__( 'llms.txt — this site\'s index for AI', 'agentimus' ),
+				'The site\'s llms.txt: a plain-text index of what this site is, what it publishes, and where '
+					. 'the important pages are, in the llmstxt.org convention. Read this FIRST to understand a '
+					. 'site before fetching anything from it — it is the map, written by the owner rather than '
+					. 'inferred from crawling.',
+				self::obj( array() ),
+				self::obj( array( 'content' => self::s( 'The document, as plain text.' ) ) ),
+				function () {
+					return array( 'content' => ( new LlmsText( $this->settings ) )->llms_txt() );
+				},
+				$anyone,
+				true,
+				false,
+				array( 'uri' => home_url( '/llms.txt' ), 'mimeType' => 'text/plain' )
+			);
+		}
+
+		if ( $this->settings->enabled( 'enable_llms_txt' ) && $this->settings->enabled( 'enable_llms_full' ) ) {
+			$this->add(
+				'llms-full-txt',
+				__( 'llms-full.txt — this site\'s full text', 'agentimus' ),
+				'The site\'s llms-full.txt: the full text of its recent content in one document, so an agent '
+					. 'can ingest the site in a single read instead of crawling page by page. Larger than '
+					. 'llms.txt and bounded by the owner\'s size budget — read llms.txt first if you only need '
+					. 'the shape of the site.',
+				self::obj( array() ),
+				self::obj( array( 'content' => self::s( 'The document, as plain text.' ) ) ),
+				function () {
+					return array( 'content' => ( new LlmsText( $this->settings ) )->llms_full_txt() );
+				},
+				$anyone,
+				true,
+				false,
+				array( 'uri' => home_url( '/llms-full.txt' ), 'mimeType' => 'text/plain' )
+			);
+		}
+
+		$this->add(
+			'discovery-json',
+			__( 'discovery.json — identity, capabilities and APIs', 'agentimus' ),
+			'The site\'s /.well-known/discovery.json: one normalized document naming who runs this site, what '
+				. 'it can do, which APIs it exposes and which agent cards it publishes. Owner-curated, not '
+				. 'inferred — the single predictable place to look before deciding how to work with a site.',
+			self::obj( array() ),
+			self::obj( array( 'content' => self::s( 'The document, as JSON text.' ) ) ),
+			function () {
+				return array( 'content' => ( new Envelope( $this->settings, Registry::instance() ) )->discovery_json() );
+			},
+			$anyone,
+			true,
+			false,
+			array( 'uri' => home_url( '/.well-known/discovery.json' ), 'mimeType' => 'application/json' )
+		);
+
+		$this->add(
+			'agent-card-json',
+			__( 'agent-card.json — this site as an A2A agent', 'agentimus' ),
+			'The site\'s /.well-known/agent-card.json: an A2A agent card describing this site as something '
+				. 'another agent can talk to — its name, description, skills and endpoints.',
+			self::obj( array() ),
+			self::obj( array( 'content' => self::s( 'The document, as JSON text.' ) ) ),
+			function () {
+				return array( 'content' => ( new Envelope( $this->settings, Registry::instance() ) )->agent_card_json() );
+			},
+			$anyone,
+			true,
+			false,
+			array( 'uri' => home_url( '/.well-known/agent-card.json' ), 'mimeType' => 'application/json' )
+		);
+	}
+
+	/**
+	 * The abilities offered as MCP RESOURCES — the documents, never the reports.
+	 *
+	 * Kept apart from mcp_abilities() deliberately: a client lists tools and
+	 * resources separately and treats them differently, and the same ability in
+	 * both lists would be offered twice with two meanings.
+	 *
+	 * @return string[]
+	 */
+	public function mcp_resources() {
+		$names = array();
+		foreach ( array( 'llms-txt', 'llms-full-txt', 'discovery-json', 'agent-card-json' ) as $slug ) {
+			// Registered conditionally above, so ask rather than assume: a resource
+			// pointing at a switched-off endpoint would 404 for whoever read it.
+			if ( function_exists( 'wp_get_ability' ) && wp_get_ability( self::CATEGORY . '/' . $slug ) ) {
+				$names[] = self::CATEGORY . '/' . $slug;
+			}
+		}
+
+		/**
+		 * The documents Agentimus offers over MCP as readable resources.
+		 *
+		 * @param string[] $names Ability names.
+		 */
+		return (array) apply_filters( 'agentimus_mcp_server_resources', $names );
 	}
 
 	/**
@@ -1174,7 +1407,21 @@ final class Registrar {
 				. 'site’s "agents may publish" switch on top of the user’s own publish permission; when it is '
 				. 'off, create a draft (or pending) for the owner to review. Returns the new id and the saved '
 				. 'draft’s AI-readability grade — fix anything under `attention`; check-page has the full '
-				. 'per-check detail.'
+				. 'per-check detail. '
+				// You write the content, not us — this tool stores what it is
+				// handed. So the house rules for the two shapes have to be stated
+				// here, in the contract you read before you write, rather than
+				// applied in a prompt we control. The in-admin assistant follows
+				// the same two shapes; this keeps the site's content consistent
+				// no matter which door it came through.
+				. 'HOW TO WRITE EACH TYPE — a page ("page", or any hierarchical type) is a standing part of the '
+				. 'site (About, Services, Terms, Contact) that a reader arrives at to get one thing done. Write '
+				. 'it short: no article-style opening, headings only where the page truly has parts, no '
+				. 'categories or tags, and no images unless the owner asked for one. A post (or any '
+				. 'non-hierarchical type) is an article: open with a self-contained paragraph that answers the '
+				. 'title, then sections. On a page that states terms or promises — legal, privacy, refunds — '
+				. 'state only what the user actually told you; leave a plain [placeholder] wherever a fact is '
+				. 'missing rather than inventing a jurisdiction, a period, an address or a guarantee.'
 			),
 			self::obj(
 				array(
@@ -1220,7 +1467,16 @@ final class Registrar {
 				. 'featured image alongside the content, or on their own. CAUTION: fields REPLACE — passing '
 				. 'content replaces the current body (posts and pages keep a revision of the old one, but a '
 				. 'content type without revision support does not), and a categories/tags list replaces the '
-				. 'current list ([] clears it). The response includes the post’s AI-readability grade after the save.'
+				. 'current list ([] clears it). The response includes the post’s AI-readability grade after the save. '
+				// Same reason as create-content: the words are yours, so the rule
+				// has to travel in the contract. Editing carries one rule of its
+				// own — the shape is already decided by what you are editing.
+				. 'HOW TO WRITE EACH TYPE — keep the shape the target already has: a page ("page", or any '
+				. 'hierarchical type) stays a short standing page (no article opening, no invented sections, no '
+				. 'categories or tags), and a post stays an article. Do not rewrite a page into an article '
+				. 'because it reads thin — a Terms page is not improved by an introduction. On any page that '
+				. 'states terms or promises, never introduce a fact the page did not already carry: an invented '
+				. 'detail there is a commitment the owner never made.'
 			),
 			self::obj(
 				array(
@@ -1387,6 +1643,12 @@ final class Registrar {
 			// list, so the tool the release notes described did not exist on the
 			// server. Read-only and permission-gated like the rest.
 			self::CATEGORY . '/suggest-internal-links',
+			// Read-only, but it exists FOR the write tier: the featured_image
+			// parameter takes an attachment id, and until this there was no way
+			// for an agent to learn one. Listed unconditionally anyway — knowing
+			// what is in the library is a reading question, and it answers
+			// "which picture is this?" for anyone, writes or not.
+			self::CATEGORY . '/search-media',
 		);
 		if ( $this->settings->enabled( 'enable_agent_writes' ) ) {
 			foreach ( self::WRITE_SLUGS as $slug ) {
@@ -1454,7 +1716,7 @@ final class Registrar {
 			$error_handler,
 			class_exists( $observability ) ? $observability : null,
 			$this->mcp_abilities(),    // Tools.
-			array(),                   // Resources.
+			$this->mcp_resources(),    // Resources.
 			array()                    // Prompts.
 		);
 	}
@@ -1510,7 +1772,7 @@ final class Registrar {
 	 * @param bool     $destructive  Whether a call can lose data that nothing keeps a copy of (update-content: a
 	 *                               body replacement on a post type without revision support is unrecoverable).
 	 */
-	private function add( $slug, $label, $description, array $input_schema, array $output_schema, callable $execute, callable $permission, $readonly = true, $destructive = false ) {
+	private function add( $slug, $label, $description, array $input_schema, array $output_schema, callable $execute, callable $permission, $readonly = true, $destructive = false, array $mcp = array() ) {
 		$name = self::CATEGORY . '/' . $slug;
 
 		// Every ability we register funnels through here, which makes this the one place that can
@@ -1546,6 +1808,15 @@ final class Registrar {
 				'permission_callback' => $permission,
 				'meta'                => array(
 					'show_in_rest' => true,
+					// Declared TWICE, on purpose, because the adapter's two readers
+					// disagree in 0.5.0: RegisterAbilityAsMcpTool reads meta.annotations
+					// at the top level and has no fallback, while
+					// RegisterAbilityAsMcpResource prefers mcp.annotations and emits a
+					// deprecation notice when it finds only the old place. Writing one
+					// location breaks tools; writing the other trips a _doing_it_wrong
+					// on every resource. Writing both satisfies each reader at its
+					// preferred address and warns about nothing — drop the top-level
+					// copy when the adapter's tool path learns to look under mcp.
 					'annotations'  => array(
 						'readonly'    => (bool) $readonly,
 						// Declared per ability. Nothing here deletes, but update-content
@@ -1556,7 +1827,19 @@ final class Registrar {
 					),
 					// Do NOT auto-join the default public MCP server; the scoped server in
 					// register_mcp_server() is the single, deliberate external surface.
-					'mcp'          => array( 'public' => false ),
+					// $mcp carries the extras a RESOURCE needs — the adapter reads its
+					// uri and mimeType from exactly here, and refuses to register a
+					// resource without a uri.
+					'mcp'          => array_merge(
+						array(
+							'public'      => false,
+							'annotations' => array(
+								'readonly'    => (bool) $readonly,
+								'destructive' => (bool) $destructive,
+							),
+						),
+						$mcp
+					),
 				),
 			)
 		);

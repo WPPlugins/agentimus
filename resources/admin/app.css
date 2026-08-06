@@ -54,6 +54,12 @@
   --ar-warn: #ad7b18;
   --ar-bad: #b93c2b;
   --ar-info: #2f5f9e; /* blue — for informational actions (distinct from teal/green) */
+  /* The hover pill behind text buttons. ONE colour for every such button,
+     whatever colour its own text is: hover means "your cursor is here", and a
+     mark that changed hue per button would read as meaning something. Mixed
+     rather than a flat hex so it washes over cream cards and white panels
+     alike instead of stamping a rectangle of the wrong white on one of them. */
+  --ar-hover: color-mix(in srgb, #8bc34a 22%, transparent);
 
   --ar-radius: 4px;
   /* Shared height for the nav bar and the page-head below it, so the two strips
@@ -372,7 +378,6 @@
 .ar-assist__error { margin: 10px 0 0; font-size: 11.5px; font-weight: 500; line-height: 1.55; color: var(--ar-bad); }
 .ar-assist__actions { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
 .ar-assist__actions .ar-assist__go { margin-left: auto; display: inline-flex; align-items: center; gap: 7px; }
-.ar-assist__actions--preview { flex-wrap: wrap; }
 .ar-assist__spacer { flex: 1; }
 /* Compound selector on purpose: the base .ar-spinner (26px) is declared LATER
    in this file and would win the tie — this must outrank it, or every button
@@ -482,38 +487,29 @@
 .ar-assist__resetlink { color: var(--ar-ink-faint); }
 .ar-assist__resetlink:hover { color: var(--ar-bad); }
 
-/* Edit-existing: the second door on the brief screen, the post picker, and
- * the editing banner + status note on the preview. */
-.ar-assist__editentry {
-  margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--ar-line);
-  font-size: 11.5px; color: var(--ar-ink-faint); text-align: right;
-}
-/* Beside the brief's title the second door needs no divider of its own. */
-.ar-assist__labelrow {
-  display: flex; align-items: baseline; justify-content: space-between;
-  gap: 6px 12px; flex-wrap: wrap; margin-bottom: 7px;
-}
-.ar-assist__labelrow .ar-assist__label { margin-bottom: 0; }
-.ar-assist__editentry--top { margin: 0; padding: 0; border-top: 0; }
 .ar-assist__postlist { display: grid; gap: 8px; margin-top: 12px; }
+/* A row is an <a> now, so it carries link resets rather than button ones — and
+   no blocked state: the list stopped refusing rows when it stopped rewriting
+   them. */
 .ar-assist__postitem {
-  appearance: none; text-align: left; cursor: pointer;
+  text-align: left; cursor: pointer; text-decoration: none;
   display: grid; gap: 4px; padding: 10px 12px;
   border: 1px solid var(--ar-line); border-radius: 9px; background: var(--ar-surface);
 }
-.ar-assist__postitem:hover:not(:disabled) { border-color: var(--ar-accent); }
-.ar-assist__postitem.is-blocked { cursor: default; opacity: 0.65; background: var(--ar-surface-2); }
+.ar-assist__postitem:hover { border-color: var(--ar-accent); }
+.ar-assist__postitem:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; }
 .ar-assist__posttitle { font-size: 13px; font-weight: 600; color: var(--ar-ink); }
 .ar-assist__postmeta { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--ar-ink-faint); }
-.ar-assist__postreason { font-size: 11px; color: var(--ar-warn, #a15c00); }
-.ar-assist__editingbar { margin: 0 0 12px; }
-.ar-assist__statusnote { font-family: var(--ar-mono); font-size: 10.5px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ar-ink-faint); }
+/* Where the row goes, said once per row but only on hover/focus — every row
+   goes to the same place, so saying it constantly is noise. */
+.ar-assist__postgo { margin-left: auto; color: var(--ar-accent); opacity: 0; transition: opacity 0.15s ease; }
+.ar-assist__postitem:hover .ar-assist__postgo,
+.ar-assist__postitem:focus-visible .ar-assist__postgo { opacity: 1; }
 
-/* Start over: the one way out, tucked under a rule at the drawer's foot. */
-.ar-assist__reset {
-  display: flex; justify-content: flex-end; align-items: center; gap: 12px; flex-wrap: wrap;
-  margin-top: 16px; padding-top: 10px; border-top: 1px dashed var(--ar-line);
-}
+/* Start over's confirm, wherever it's armed — the brief's action row and both
+   pinned feet share these two. (The brief screen's separate dashed strip is
+   gone: it lived under the buttons and duplicated the link now sitting in the
+   action row beside them.) */
 .ar-assist__resettext { font-size: 11.5px; color: var(--ar-ink-faint); }
 .ar-assist__resetdanger { color: var(--ar-bad); }
 
@@ -548,6 +544,106 @@
    will hold. (The image workshop lives in the block editor now.) */
 .ar-assist__imagesnote { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--ar-line); }
 .ar-assist__librow { display: flex; gap: 8px; align-items: center; }
+
+/* ---- Brief screen -------------------------------------------------------
+   Two labelled fields, stacked: the content type, then the brief. Each opens
+   with a head row carrying its label on the left and — on the type field — the
+   way into the OTHER door on the right, so both paths are visible before
+   anything is typed. */
+/* The field and the way out to the other door share a row, centred on each
+   other — they're alternatives, so they read as one choice, not as a heading
+   with a stray link beside it. The field takes the row; the link keeps only
+   the width of its own words. */
+.ar-assist__typerow2 { display: flex; align-items: center; gap: 14px; }
+.ar-assist__typefield { flex: 1 1 auto; min-width: 0; }
+.ar-assist__editdoor { flex: 0 0 auto; }
+.ar-assist__typenote { margin: 7px 0 0; font-size: 11.5px; line-height: 1.55; color: var(--ar-ink-faint); }
+
+/* The brief's own label, sized as a section heading — it's the screen's real
+   question, and the small-label treatment made it read as a form field. */
+.ar-assist__section {
+  display: block; margin: 20px 0 9px;
+  font-size: 16px; font-weight: 600; letter-spacing: -0.01em; color: var(--ar-ink);
+}
+
+/* Starting frames. Pills rather than buttons: they type for you, they don't
+   commit you to anything, and the weight should say so. */
+.ar-assist__presets { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+.ar-assist__preset {
+  padding: 6px 12px; border: 1px solid var(--ar-line-strong); border-radius: 999px;
+  background: var(--ar-surface); color: var(--ar-ink-soft);
+  font-size: 12px; line-height: 1.2; cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+.ar-assist__preset:hover:not(:disabled) { border-color: var(--ar-accent); color: var(--ar-accent); background: var(--ar-surface-2); }
+.ar-assist__preset:disabled { opacity: 0.5; cursor: default; }
+
+/* Held work, as a card rather than a sentence: after a day away, "your drafted
+   post" identifies nothing — the card carries the actual title. */
+.ar-assist__heldcard {
+  display: flex; gap: 11px; align-items: flex-start;
+  margin-top: 16px; padding: 12px 13px;
+  background: var(--ar-surface-2); border: 1px solid var(--ar-line); border-radius: var(--ar-radius);
+}
+.ar-assist__heldicon {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; border-radius: var(--ar-radius);
+  background: var(--ar-surface); border: 1px solid var(--ar-line); color: var(--ar-accent);
+}
+.ar-assist__heldbody { min-width: 0; }
+.ar-assist__heldlabel { margin: 0; font-size: 11.5px; color: var(--ar-ink-faint); }
+.ar-assist__heldtitle {
+  margin: 1px 0 3px; font-size: 13px; font-weight: 600; color: var(--ar-ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* ---- Input group ---------------------------------------------------------
+   A label welded to its control: one border around both, the label in a shaded
+   segment on the left. Reads as a single object ("Filter by type: Everything")
+   instead of a caption hovering over a field, and it costs a row of height.
+
+   Generic on purpose — any .ar-input or SelectMenu can be dropped inside.
+
+   NOT overflow:hidden, tempting as that is for the corners: SelectMenu's popup
+   is absolutely positioned inside .ar-select, so clipping the group would clip
+   the open menu. The addon rounds its own left corners instead. */
+.ar-inputgroup {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid var(--ar-line-strong);
+  border-radius: var(--ar-radius);
+  background: var(--ar-surface);
+}
+.ar-inputgroup__addon {
+  display: flex; align-items: center; flex: 0 0 auto;
+  padding: 0 12px;
+  border-right: 1px solid var(--ar-line);
+  border-radius: calc(var(--ar-radius) - 1px) 0 0 calc(var(--ar-radius) - 1px);
+  background: var(--ar-surface-2);
+  font-size: 12.5px; font-weight: 600; color: var(--ar-ink-soft); white-space: nowrap;
+}
+.ar-inputgroup > .ar-select { flex: 1 1 auto; min-width: 0; }
+/* The control gives up its own frame — the group wears it now. The id prefix is
+   here to out-specify SelectMenu's scoped rules, which otherwise tie on weight
+   and win or lose on build order. */
+#agentimus-app .ar-inputgroup .ar-select__btn,
+#agentimus-app .ar-inputgroup .ar-input {
+  border: 0; border-radius: 0; background: transparent; box-shadow: none; height: 40px;
+}
+/* One focus ring, drawn by the group, whether the inner control is focused or
+   its menu is open. */
+#agentimus-app .ar-inputgroup:focus-within,
+#agentimus-app .ar-inputgroup:has(.ar-select.is-open) {
+  border-color: var(--ar-accent);
+  box-shadow: 0 0 0 3px rgba(20, 107, 100, 0.13);
+}
+
+/* Full width, so it lines up with the search row above it — a filter that stops
+   short of the field it filters reads as an afterthought. */
+.ar-assist__filtergroup { margin: 10px 0 8px; }
+
+/* What the chosen type will do to the writing, under the field that chose it. */
+.ar-assist__typenote { margin: 7px 0 0; font-size: 11.5px; line-height: 1.55; color: var(--ar-ink-faint); }
 
 /* Refine: revise-in-place bar under the preview. */
 .ar-assist__refine { display: flex; gap: 8px; margin-top: 12px; }
@@ -1606,7 +1702,7 @@ td.ar-edge__n.is-bad { color: var(--ar-bad); font-weight: 600; }
 /* One row = one line, four fixed lanes: title | date | door | chip. Fixed
    widths, not max-content — each row is its own grid, so only fixed lanes
    align ACROSS rows (max-content sized per-row is exactly the old zigzag). */
-.ar-gidx__main { display: grid; grid-template-columns: minmax(0, 1fr) 150px 158px 104px; gap: 2px 16px; align-items: baseline; }
+.ar-gidx__main { display: grid; grid-template-columns: minmax(0, 1fr) 150px 232px 104px; gap: 2px 16px; align-items: baseline; }
 .ar-gidx__meta { display: contents; }
 .ar-gidx__door { text-align: right; white-space: nowrap; }
 .ar-gidx__page { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; }
@@ -1628,8 +1724,33 @@ td.ar-edge__n.is-bad { color: var(--ar-bad); font-weight: 600; }
 .ar-gidx__note.is-warn { color: var(--ar-warn); }
 .ar-gidx__note.is-err { color: var(--ar-bad); }
 /* The quiet door to Search Console — where "Request indexing" lives. */
-.ar-gidx__gsc { margin-left: 10px; font-size: 11px; color: var(--ar-info); text-decoration: none; white-space: nowrap; }
+/* No margin-left: the separator owns the spacing now that Re-check sits beside
+   this, and a stray margin would push the pair off the lane's right edge. */
+.ar-gidx__gsc { font-size: 11px; color: var(--ar-info); text-decoration: none; white-space: nowrap; }
 .ar-gidx__gsc:hover { text-decoration: underline; }
+/* Our record of the owner's own click, under the door it belongs to. Deliberately
+   quiet and deliberately worded as a fact about them, not about Google: no API
+   exposes whether an indexing request is pending, so this is the only claim
+   anyone here can make truthfully. */
+.ar-gidx__opened { display: block; margin-left: 10px; font-size: 10.5px; line-height: 1.6; color: var(--ar-ink-faint); white-space: nowrap; }
+/* In the lookup box the live check sits UNDER the stored answer: the free
+   answer comes first, and asking Google is the deliberate second step. */
+.ar-gidx__checkrow { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin: 10px 0 0; }
+.ar-gidx__checkhint { font-size: 11.5px; color: var(--ar-ink-faint); }
+/* Both doors on ONE line — the reason the door lane above grew from 158px to
+   232px. Stacked, this sat under the Search Console link as an orphan: a lone
+   link dangling below another, adding a second line to every row in the card.
+   Widening a FIXED lane is the honest fix (the width has to stay fixed or rows
+   stop aligning with each other); the extra 74px comes out of the title, which
+   is the only flexible lane and the one best able to give it up.
+
+   Faint until hovered: every row has one, and a lane of live buttons would
+   out-shout the verdicts beside them, which are why anyone is reading the row. */
+.ar-gidx__recheck { margin-left: 0; font-size: 11px; color: var(--ar-ink-faint); text-decoration: none; }
+.ar-gidx__recheck:hover:not(:disabled) { color: var(--ar-info); }
+.ar-gidx__recheck:disabled { opacity: 0.55; cursor: default; }
+/* The separator carries the same weight as the words it divides. */
+.ar-gidx__doorsep { margin: 0 6px; font-size: 11px; color: var(--ar-line-strong); }
 /* The whole-site section under the watchlist. */
 .ar-gidx__siteeyebrow { margin-top: 24px; }
 .ar-gidx__siteline { margin: 8px 0 0; font-size: 13px; line-height: 1.55; color: var(--ar-ink-soft); }
@@ -1677,6 +1798,9 @@ td.ar-edge__n.is-bad { color: var(--ar-bad); font-weight: 600; }
 }
 .ar-gidx__lookup input:focus { outline: 2px solid var(--ar-accent); outline-offset: 1px; border-color: var(--ar-accent); }
 .ar-gidx__lookupmsg { margin-top: 8px; }
+/* A failed Re-check, reported where the rows are — it can be clicked from any
+   of them, so its error can't live inside the lookup box at the foot. */
+.ar-gidx__checkerr { margin: 12px 0 0; }
 .ar-gidx__lookuphint { margin: 6px 0 0; font-size: 11.5px; color: var(--ar-ink-faint); }
 
 /* The ratio track rides INSIDE the tiles box, along its bottom edge — the
@@ -1790,12 +1914,22 @@ td.ar-edge__n.is-bad { color: var(--ar-bad); font-weight: 600; }
   .ar-gidx .ar-act-stats--4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ar-gidx__footcols { grid-template-columns: 1fr; }
   .ar-gidx .ar-wd-stat strong { white-space: nowrap; }
-  /* Rows: the title takes its own line; date left, door and chip right share
-     the second — the request-log byline rule, in grid form. */
-  .ar-gidx__main { grid-template-columns: minmax(0, 1fr) max-content max-content; }
-  .ar-gidx__page { grid-column: 1 / -1; }
-  .ar-gidx__crawl { text-align: left; }
-  .ar-gidx__note { grid-column: 1 / -1; }
+  /* Rows in three lines: title, then date + verdict, then the doors.
+     Every position is stated rather than left to auto-placement, because the
+     doors span the full width and auto-placement never goes back for the chip —
+     it would land on a fourth line of its own. Explicit rows also mean a row
+     with no note simply has no fourth line.
+
+     The doors get their own line because there are two of them now: sharing a
+     max-content lane with the date crushed the 1fr title lane to nothing and
+     the date printed straight through "Re-check". */
+  .ar-gidx__main { grid-template-columns: minmax(0, 1fr) max-content; }
+  .ar-gidx__page { grid-column: 1 / -1; grid-row: 1; }
+  .ar-gidx__crawl { grid-column: 1; grid-row: 2; text-align: left; }
+  .ar-gidx__chip { grid-column: 2; grid-row: 2; }
+  .ar-gidx__door { grid-column: 1 / -1; grid-row: 3; text-align: left; white-space: normal; }
+  .ar-gidx__opened { margin-left: 0; }
+  .ar-gidx__note { grid-column: 1 / -1; grid-row: 4; }
 }
 
 /* Settings: the two setup steps breathe — the first eyebrow was hugging the
@@ -2558,14 +2692,13 @@ select.ar-input {
   display: block;
   width: fit-content;
   margin: 8px 0 0 auto;
-  padding: 2px 0;
+  padding: 2px 5px;
   font-size: 13px;
   color: var(--ar-accent);
   background: transparent;
   border: 0;
   cursor: pointer;
 }
-.ar-svc__add:hover { text-decoration: underline; }
 .ar-signals { display: flex; flex-direction: column; }
 
 /* Known-crawler suggestions */
@@ -2607,14 +2740,36 @@ select.ar-input {
   color: var(--ar-ink-soft); font-size: 12px; line-height: 1.5;
 }
 
+/* No underline anywhere: these sit inside sentences and rails where a rule
+   under every one of them reads as clutter. Colour carries the affordance at
+   rest; hover answers with a soft pill. The padding is carried AT REST, not
+   added on hover — a button that grows under the cursor jostles the
+   separators and words either side on every pass of the mouse, so the room
+   is reserved once and only the fill arrives.
+   Keyboard users get a real focus ring, not a text-decoration to spot. */
 .ar-linkbtn {
-  appearance: none; background: none; border: 0; padding: 0; margin-left: 4px; cursor: pointer;
-  font: inherit; color: var(--ar-accent); text-decoration: underline;
+  appearance: none; background: none; border: 0; padding: 0 5px; margin-left: 4px; cursor: pointer;
+  font: inherit; color: var(--ar-accent); text-decoration: none; border-radius: 8px;
+  transition: color 0.15s ease, background-color 0.15s ease;
 }
-.ar-linkbtn:hover { color: var(--ar-ink); }
+.ar-linkbtn:hover { color: var(--ar-ink); background: var(--ar-hover); }
+.ar-linkbtn:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; }
+
+/* One hover language across the app: these text buttons used to answer with a
+   rule of their own. Same pill, same reserved room. */
+.ar-tags__edit, .ar-wiz__moretypes, .ar-svc__add, .ar-rev-link {
+  padding: 0 5px; border-radius: 8px;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+.ar-tags__edit:hover, .ar-wiz__moretypes:hover, .ar-svc__add:hover, .ar-rev-link:hover {
+  background: var(--ar-hover);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ar-linkbtn, .ar-tags__edit, .ar-wiz__moretypes, .ar-svc__add, .ar-rev-link { transition: none; }
+}
 /* Disabled must LOOK disabled — a full-color underlined link that silently
    ignores clicks reads as broken, not busy. */
-.ar-linkbtn:disabled, .ar-linkbtn:disabled:hover { color: var(--ar-ink-faint); text-decoration: none; cursor: default; opacity: 0.7; }
+.ar-linkbtn:disabled, .ar-linkbtn:disabled:hover { color: var(--ar-ink-faint); text-decoration: none; background: none; box-shadow: none; cursor: default; opacity: 0.7; }
 
 /* Content types — compact, scalable selectable cards */
 /* Same grid as the cards below, so the search lines up to the columns. */
@@ -2625,8 +2780,7 @@ select.ar-input {
 .ar-types-search { grid-column: 1 / span 2; padding: 9px 13px; } /* exactly two cards wide */
 .ar-types-meta { grid-column: 3 / -1; display: flex; align-items: center; justify-content: flex-end; gap: 14px; }
 .ar-types-count { font-family: var(--ar-mono); font-size: 11px; color: var(--ar-ink-faint); }
-.ar-types-bar .ar-linkbtn { font-family: var(--ar-mono); font-size: 11px; text-decoration: none; }
-.ar-types-bar .ar-linkbtn:hover { text-decoration: underline; }
+.ar-types-bar .ar-linkbtn { font-family: var(--ar-mono); font-size: 11px; }
 
 /* Scroll only when the list gets long; small sites never scroll. */
 .ar-types-scroll {
@@ -2713,10 +2867,9 @@ select.ar-input {
 }
 /* The chip label doubles as an "edit" button — click to pop it back into the input. */
 .ar-tags__edit {
-  appearance: none; border: 0; background: none; cursor: pointer; padding: 0;
+  appearance: none; border: 0; background: none; cursor: pointer; padding: 0 5px;
   color: inherit; font-family: inherit; font-size: inherit; line-height: 1.3;
 }
-.ar-tags__edit:hover { text-decoration: underline; text-underline-offset: 2px; }
 .ar-tags__x {
   appearance: none; border: 0; background: none; cursor: pointer;
   color: rgba(243, 240, 231, 0.6); font-size: 15px; line-height: 1; padding: 0;
@@ -2996,7 +3149,6 @@ html { scrollbar-gutter: stable; }
 }
 
 .ar-wiz__moretypes { margin-top: 2px; align-self: flex-start; font-family: var(--ar-mono); font-size: 11px; text-decoration: none; }
-.ar-wiz__moretypes:hover { text-decoration: underline; }
 
 /* The services repeater: one bordered block per service, the fields inside. */
 .ar-wiz__svc { border: 1px solid var(--ar-line); border-radius: 6px; padding: 12px 14px 14px; }
@@ -4619,14 +4771,19 @@ button.ar-act-more:hover { color: var(--ar-ink); }
 .ar-rev-btn--block { color: var(--ar-bad); border-color: #e6c1b9; }
 .ar-rev-btn--block:hover:not(:disabled) { background: #f9ece9; }
 .ar-rev-link {
-  appearance: none; cursor: pointer; border: 0; background: none; padding: 0;
+  appearance: none; cursor: pointer; border: 0; background: none; padding: 0 5px;
   font-family: var(--ar-sans); font-size: 12px; font-weight: 500; color: var(--ar-ink-soft);
-  transition: color 0.14s ease;
+  transition: color 0.14s ease, background-color 0.15s ease;
 }
-.ar-rev-link:hover { color: var(--ar-ink); text-decoration: underline; }
+.ar-rev-link:hover { color: var(--ar-ink); }
 .ar-rev-link:disabled { color: var(--ar-ink-faint); cursor: default; text-decoration: none; }
 .ar-rev-link--details { color: var(--ar-info); }
-.ar-rev-link--details.is-on { text-decoration: underline; }
+/* Open is a STATE, not a hover — it holds the chip down rather than wearing a
+   rule, so the app has one mark for "this button is live" in both cases. */
+.ar-rev-link--details.is-on {
+  color: var(--ar-info);
+  background: var(--ar-hover);
+}
 
 /* Details panel — the honest evidence (verification + UA), collapsed by default. */
 .ar-rev-details { margin-top: 11px; padding-top: 11px; border-top: 1px solid var(--ar-line); display: flex; flex-direction: column; gap: 8px; }
