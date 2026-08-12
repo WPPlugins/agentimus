@@ -13,17 +13,17 @@
 
 namespace Agentimus\Bing;
 
-use Agentimus\Visibility\Crypto;
+use Agentimus\ConnectionStore;
+use Agentimus\Crypto;
 
 defined( 'ABSPATH' ) || exit;
 
 final class Settings {
 
+	use ConnectionStore;
+
 	/** @var string Option key. */
 	const OPTION = 'agentimus_bing';
-
-	/** @var array|null Lazily-loaded, defaults-merged settings. */
-	private $cache = null;
 
 	/**
 	 * Every stored field with its empty default.
@@ -41,7 +41,22 @@ final class Settings {
 			'last_query_error' => '', // The query-stats side of the poll fails on its own line — crawl data staying fresh must not mask it, or vice versa.
 			'feeds'        => array(), // Bing's own sitemap record (GetFeeds): url, lastReadAt (Y-m-d, Bing's date), urls. Kept on feed-poll failure — Bing's dates stay honest without our own age line.
 			'feeds_at'     => 0, // When the feeds snapshot was last refreshed.
+			'traffic_at'   => 0, // When the daily traffic series last refreshed SUCCESSFULLY — the trend's staleness line reads this, so a failing poll ages it honestly.
 		);
+	}
+
+	/**
+	 * Stamp a successful traffic-series poll. Success only: last-good data on
+	 * a blip is right, but a trend quietly stale for a week must be able to
+	 * say so on screen instead of posing as current — the same rule Google's
+	 * daily_at follows ({@see \Agentimus\Google\Module}).
+	 *
+	 * @return void
+	 */
+	public function record_traffic_poll() {
+		$all               = $this->all();
+		$all['traffic_at'] = time();
+		$this->persist( $all );
 	}
 
 	/**
@@ -56,31 +71,6 @@ final class Settings {
 		$all['feeds']    = array_slice( $rows, 0, 20 );
 		$all['feeds_at'] = time();
 		$this->persist( $all );
-	}
-
-	/**
-	 * The resolved, defaults-merged settings.
-	 *
-	 * @return array
-	 */
-	public function all() {
-		if ( null === $this->cache ) {
-			$stored      = get_option( self::OPTION, array() );
-			$this->cache = wp_parse_args( is_array( $stored ) ? $stored : array(), $this->defaults() );
-		}
-		return $this->cache;
-	}
-
-	/**
-	 * One resolved value.
-	 *
-	 * @param string $key      Field name.
-	 * @param mixed  $fallback Returned when the field is unknown.
-	 * @return mixed
-	 */
-	public function get( $key, $fallback = null ) {
-		$all = $this->all();
-		return array_key_exists( $key, $all ) ? $all[ $key ] : $fallback;
 	}
 
 	/**
@@ -101,7 +91,7 @@ final class Settings {
 	 * @return string
 	 */
 	public function api_key() {
-		return Crypto::decrypt( (string) $this->get( 'api_key', '' ) );
+		return $this->secret( 'api_key' );
 	}
 
 	/**
@@ -152,20 +142,6 @@ final class Settings {
 	}
 
 	/**
-	 * Record the outcome of a poll — a timestamp always, an error only when
-	 * one happened (a clean poll clears the previous error).
-	 *
-	 * @param string $error Human-readable failure, or '' for a clean poll.
-	 * @return void
-	 */
-	public function record_poll( $error = '' ) {
-		$all                 = $this->all();
-		$all['last_poll_at'] = time();
-		$all['last_error']   = sanitize_text_field( (string) $error );
-		$this->persist( $all );
-	}
-
-	/**
 	 * Record the query-stats half of the poll — its own field, so a failure
 	 * here is never hidden behind healthy crawl numbers.
 	 *
@@ -195,16 +171,5 @@ final class Settings {
 			'lastError'     => (string) $all['last_error'],
 			'lastQueryError' => (string) $all['last_query_error'],
 		);
-	}
-
-	/**
-	 * Persist and refresh the cache.
-	 *
-	 * @param array $all The full settings array.
-	 * @return void
-	 */
-	private function persist( array $all ) {
-		update_option( self::OPTION, $all, false ); // autoload OFF — read on demand only.
-		$this->cache = $all;
 	}
 }

@@ -13,8 +13,10 @@
  * firewall). Verification is a three-state fact (verified / failed / not-checked), never a
  * score.
  */
-import { impostorDetail, scannerDetail } from '../reviewCopy.js';
-import { tipGuard } from '../tipGuard.js';
+import { impostorDetail, scannerDetail } from '../js/reviewCopy.js';
+import { tipGuard } from '../js/tipGuard.js';
+import { relTimeShort } from '../js/wpDate.js';
+import { copyText } from '../js/clipboard.js';
 
 export default {
   name: 'ReviewMenu',
@@ -30,6 +32,10 @@ export default {
     // is — a stable, quiet resting state (no count badge) rather than vanishing the
     // moment the queue clears. With logging off there's nothing to watch, so hide it.
     enabled: { type: Boolean, default: false },
+    // The boot payload's cached queue count (the WP sidebar bubble's own
+    // number). Holds the badge truthful for the beat before the first
+    // activity payload lands — the live list takes over the moment it does.
+    seed: { type: Number, default: 0 },
     // Whether "Store IP addresses for flagged clients" is currently on. Drives the
     // impostor Details copy: with it off we say "turn it on for future visits"; with it
     // on but no IP stored (a hit that predates it) we say so instead of misleadingly
@@ -62,6 +68,10 @@ export default {
       return (this.threats.sources || []).filter((s) => !s.blocked);
     },
     count() {
+      // Before the first activity payload arrives the parent passes threats
+      // as {} — no sources array at all. That is "not answered yet", not
+      // "zero": the boot seed holds the badge steady until the list lands.
+      if (!Array.isArray(this.threats.sources)) return Number(this.seed) || 0;
       return this.pending.length;
     },
     // "Needs attention": the clear problems — a caught impersonator or a legacy-device
@@ -199,7 +209,7 @@ export default {
           why: `It signed its request as ${s.signer} — but the signature didn’t match ${s.signer}’s published key. Only the real operator can produce a valid one.`,
           recommend: s.refused
             ? 'It got nothing: every attempt was refused before your content was served. Listed here so you know it happened — no action needed.'
-            : 'Turn on blocking (with the spoofed-agents rule) and this is refused automatically.',
+            : 'Turn on blocking (with the spoofed-crawlers rule) and this is refused automatically.',
         };
       }
       // Proven genuine by signature — the other side of the same coin.
@@ -313,6 +323,28 @@ export default {
       if ('spoofed' === s.verdict) return { text: 'the real source', tone: 'danger' };
       return { text: 'reverse DNS', tone: 'muted' };
     },
+    // The home page a self-declared crawler names in its own User-Agent, and what
+    // answered there when the site last looked (a weekly background check — never
+    // on this render). null when it declares none.
+    //
+    // Three states, and the third is deliberately empty of judgement: a request
+    // that got nowhere may be THIS server's network, so it must not read as
+    // evidence about the crawler.
+    homeLine(s) {
+      if (!s.guide || !s.guide.url) return null;
+      // A proven impostor copied its whole User-Agent, URL included: that page is
+      // the real operator's and will answer. Showing it here would read as a point
+      // in this client's favour on a card that has already caught it out.
+      if ('spoofed' === s.verdict) return null;
+      const r = s.guide.reachable || null;
+      const line = { url: s.guide.url, host: s.guide.host || s.guide.url };
+      if (!r) return { ...line, text: 'not checked yet', tone: 'muted' };
+      if ('answers' === r.state) return { ...line, text: 'answers', tone: 'ok' };
+      if ('missing' === r.state) {
+        return { ...line, text: r.code ? `nothing there (${r.code})` : 'no such site', tone: 'warn' };
+      }
+      return { ...line, text: 'couldn’t reach it — says nothing', tone: 'muted' };
+    },
     detailSentence(s) {
       if ('spoofed' === s.verdict) {
         return impostorDetail({
@@ -330,9 +362,22 @@ export default {
         return scannerDetail({ ipCount: (s.ips && s.ips.length) || 0 });
       }
       if (s.guide && s.guide.url) {
-        return `It points to ${s.guide.host || 'a site'} in its own User-Agent — its claim, not verified. Open it with care, then Allow or Block.`;
+        const host = s.guide.host || 'a site';
+        const state = (s.guide.reachable && s.guide.reachable.state) || '';
+        // What the page says about itself is still only its claim — a reachable
+        // page proves somebody is home, never who this client is.
+        if ('answers' === state) {
+          return `It points to ${host} in its own User-Agent, and that page answers — read it before you decide. Still its own claim, not proof of who it is.`;
+        }
+        if ('missing' === state) {
+          return `It points to ${host} in its own User-Agent, and there is nothing there. A crawler worth allowing keeps a page saying who it is and how to block it. Research it below, then Allow or Block.`;
+        }
+        if ('unreached' === state) {
+          return `It points to ${host} in its own User-Agent. This site couldn’t reach that page, which may be its own network — that says nothing either way. Open it with care, then Allow or Block.`;
+        }
+        return `It points to ${host} in its own User-Agent — its claim, not verified. Open it with care, then Allow or Block.`;
       }
-      return 'It isn’t in the known-bot list and declares no home page of its own. Research it below, then Allow or Block.';
+      return 'It isn’t in the known-crawler list and declares no home page of its own. Research it below, then Allow or Block.';
     },
     // ---- Styled UA tooltip + click-to-copy (mirrors ActivityPanel) -------------
     showUaTip(ev, text) {
@@ -360,32 +405,8 @@ export default {
     },
     async copyValue(text, label = 'User-Agent') {
       if (!text) return;
-      let ok = false;
-      try {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(text);
-          ok = true;
-        }
-      } catch (e) { /* fall through to the legacy path */ }
-      if (!ok) ok = this.legacyCopy(text);
+      const ok = await copyText(text);
       this.$emit('flash', ok ? 'success' : 'error', ok ? `${label} copied.` : 'Could not copy — select the text and copy manually.');
-    },
-    legacyCopy(text) {
-      try {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.setAttribute('readonly', '');
-        ta.style.position = 'fixed';
-        ta.style.top = '-1000px';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        const ok = document.execCommand('copy');
-        document.body.removeChild(ta);
-        return ok;
-      } catch (e) {
-        return false;
-      }
     },
     // ---- Small helpers ---------------------------------------------------------
     engineName(s) {
@@ -452,15 +473,7 @@ export default {
       return { ai: 'AI crawler', seo: 'SEO crawler', search: 'Search engine', social: 'Social preview' }[kind] || 'Crawler';
     },
     ago(iso) {
-      const then = new Date(iso).getTime();
-      if (!then) return '';
-      const s = Math.max(0, Math.round((Date.now() - then) / 1000));
-      if (s < 60) return 'just now';
-      const m = Math.round(s / 60);
-      if (m < 60) return `${m}m ago`;
-      const h = Math.round(m / 60);
-      if (h < 24) return `${h}h ago`;
-      return `${Math.round(h / 24)}d ago`;
+      return relTimeShort(new Date(iso).getTime());
     },
   },
 };
@@ -499,7 +512,7 @@ export default {
           role="switch"
           :aria-checked="live"
           :aria-label="`Auto-refresh — check for new activity every ${liveInterval} seconds`"
-          :title="live ? `Auto-refresh is on — checking every ${liveInterval}s. Click to stop.` : `Auto-refresh is off — click to check every ${liveInterval}s.`"
+          v-tip="live ? `Auto-refresh is on — checking every ${liveInterval}s. Click to stop.` : `Auto-refresh is off — click to check every ${liveInterval}s.`"
           @click="$emit('set-live', !live)"
         >
           <span class="ar__live-dot" aria-hidden="true"></span>
@@ -542,8 +555,8 @@ export default {
             <div class="ar-rev-body">
               <div class="ar-rev-nameline">
                 <span class="ar-rev-name">{{ rowTitle(s) }}</span>
-                <span v-if="s.flags.heavy" class="ar-rev-tag is-heavy">High volume</span>
-                <span v-if="s.flags.new" class="ar-rev-tag is-new" :title="s.firstSeen ? `First seen ${ago(s.firstSeen)}` : null">{{ newChip(s) }}</span>
+                <span v-if="s.flags && s.flags.heavy" class="ar-rev-tag is-heavy">High volume</span>
+                <span v-if="s.flags && s.flags.new" class="ar-rev-tag is-new" v-tip="s.firstSeen ? `First seen ${ago(s.firstSeen)}` : null">{{ newChip(s) }}</span>
               </div>
 
               <!-- The hero: verification / identity state, coloured by severity. -->
@@ -572,7 +585,7 @@ export default {
                   <button type="button" class="ar-rev-btn ar-rev-btn--allow" :disabled="isBlocking(s) || isAllowing(s)" @click="doAllow(s)">
                     {{ isAllowing(s) ? 'Allowing…' : 'Allow' }}
                   </button>
-                  <button type="button" class="ar-rev-btn ar-rev-btn--block" :disabled="isBlocking(s) || isAllowing(s)" :title="'Blocks user-agents matching “' + s.token + '”'" @click="doBlock(s)">
+                  <button type="button" class="ar-rev-btn ar-rev-btn--block" :disabled="isBlocking(s) || isAllowing(s)" v-tip="'Blocks user-agents matching “' + s.token + '”'" @click="doBlock(s)">
                     {{ isBlocking(s) ? 'Blocking…' : 'Block' }}
                   </button>
                 </template>
@@ -607,6 +620,18 @@ export default {
             <div v-if="s.network" class="ar-rev-kv">
               <span class="ar-rev-kv__k">Network</span>
               <span class="ar-rev-kv__v ar-rev-network">{{ s.network }}<span class="ar-rev-network__note" :class="'is-' + networkLine(s).tone">· {{ networkLine(s).text }}</span></span>
+            </div>
+
+            <!-- The home page it declares in its own UA, and whether that page answers.
+                 A link, because the whole point is that the owner can go and look; the
+                 note beside it is what the weekly background check found. -->
+            <div v-if="homeLine(s)" class="ar-rev-kv">
+              <span class="ar-rev-kv__k">Home page</span>
+              <span class="ar-rev-kv__v ar-rev-home"><a
+                :href="homeLine(s).url"
+                target="_blank"
+                rel="noopener noreferrer nofollow"
+              >{{ homeLine(s).host }}</a><span class="ar-rev-home__note" :class="'is-' + homeLine(s).tone">· {{ homeLine(s).text }}</span></span>
             </div>
 
             <!-- Admin "Re-check": re-run reverse-DNS live now on this client's captured IP(s).
@@ -652,7 +677,7 @@ export default {
                   :key="ip.ip"
                   type="button"
                   class="ar-rev-ip"
-                  :title="`Click to copy — seen ${ip.hits}×`"
+                  v-tip="`Click to copy — seen ${ip.hits}×`"
                   @click.stop="copyValue(ip.ip, 'IP address')"
                 >{{ ip.ip }}</button>
               </span>
@@ -680,7 +705,7 @@ export default {
           </div>
         </li>
       </ul>
-      <p v-else-if="count" class="ar-rev-empty">Nothing in this view.</p>
+      <p v-else-if="count" class="ar-rev-empty">Nothing in this view — the clients waiting for you are under the other tab.</p>
       <p v-else class="ar-rev-empty">Nothing needs a look right now.</p>
       </div>
 

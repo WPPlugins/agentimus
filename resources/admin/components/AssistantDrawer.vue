@@ -2,7 +2,7 @@
 /**
  * The writing assistant's drawer — right-hand panel on desktop (the underlying
  * screen stays readable beside it: composing is a side-by-side activity), full
- * sheet on phones. Summoned by the nav-bar quill.
+ * sheet on phones. Summoned by the nav-bar spark.
  *
  * v1 flow, deliberately linear: brief → ONE structured generation → preview card
  * → explicit "Create draft" (or pending). Compose writes nothing; create can only
@@ -10,7 +10,9 @@
  *
  * The parent renders this with v-show, not v-if, so a composed preview SURVIVES
  * closing the drawer — Esc on a stray key never costs the owner a generation.
- * House dialog rules otherwise: Esc or Close only, the scrim doesn't close.
+ * Esc, Close and the scrim all close (his call): unlike the confirm dialogs,
+ * closing here can never lose anything — the brief and any held draft persist
+ * to localStorage and reopen exactly where they were.
  *
  * A composed draft is a PAID artifact, so the held draft (+ its brief) is also
  * persisted to localStorage: reloads, browser restarts and closed tabs all
@@ -20,36 +22,11 @@
  * from another month never ambushes anyone. Deliberately NOT auto-created as a
  * WP draft: "nothing is saved until you say so" stays literally true.
  */
-import { confirm } from '../confirm.js';
+import { confirm } from '../js/confirm.js';
 import SelectMenu from './SelectMenu.vue';
 
 const HELD_KEY = 'agentimus:assistant:held';
 const HELD_TTL_MS = 7 * 24 * 3600 * 1000;
-
-/**
- * Starting frames for the brief, one set per shape.
- *
- * Every seed is written as a fill-in-the-blanks sentence rather than a finished
- * instruction: the [brackets] are the point — they show the owner exactly which
- * decisions are theirs, and a brief still carrying them tells the model where it
- * must not guess. Nothing here is stored or sent as a mode; a chip only ever
- * types into the box on the owner's behalf.
- */
-const ARTICLE_PRESETS = [
-  { label: 'SEO article', seed: 'A practical article on [topic] for [audience] — what actually matters, the mistakes people make, and a short checklist to finish. Around 900 words.' },
-  { label: 'Tutorial', seed: 'A step-by-step tutorial showing how to [task], for someone who [level of experience]. Numbered steps, what to expect after each one, and a short troubleshooting section at the end.' },
-  { label: 'Comparison', seed: 'A fair comparison of [A] and [B] for [audience] — where each one wins, where each falls short, and a clear answer on who should pick which.' },
-  { label: 'Product review', seed: 'An honest review of [product] after real use — what it does well, what it doesn’t, who it suits and who should skip it. No marketing voice.' },
-];
-
-const PAGE_PRESETS = [
-  { label: 'About', seed: 'An About page for [who] — what they do, what they’re known for, and how to get in touch. Warm, specific, not boastful. Short.' },
-  { label: 'Services', seed: 'A Services page covering [service one] and [service two] — what each includes, who it’s for, and what happens after someone gets in touch.' },
-  { label: 'Contact', seed: 'A Contact page — the ways to reach [who], what to expect for a reply, and what to include in a first message.' },
-  // The placeholder instruction is repeated here on purpose: this is the one
-  // preset where an invented fact becomes a commitment the owner never made.
-  { label: 'Terms / Policy', seed: 'A [Terms of service / Privacy policy] page covering [what it has to cover]. Leave a [placeholder] anywhere I haven’t given you a fact — do not invent a company name, jurisdiction, retention period or guarantee.' },
-];
 
 export default {
   name: 'AssistantDrawer',
@@ -63,11 +40,10 @@ export default {
   emits: ['close', 'flash'],
   data() {
     return {
-      step: 'idle', // idle | outline | composing | preview | creating | done
+      step: 'idle', // idle | outline | composing | preview | creating
       prompt: '',
       draft: null,
       statusChoice: 'draft',
-      post: null,
       error: '',
       // The outline gate: a cheap skeleton (title + sections) the owner shapes
       // BEFORE the expensive generation. Rerolling a skeleton costs pennies.
@@ -169,14 +145,33 @@ export default {
       // about one thing ("Describe the post"), never as a heading.
       return found ? (found.singular || found.label).toLowerCase() : 'post';
     },
+    // The chooser beside it names the STATUS; this names the ACT. Together they
+    // read "Pending Review → Create", which is the whole truth.
+    //
+    // It said "Submit for review" for a moment and that was worse than the bug
+    // it fixed: submit implies a recipient, and on a site whose only user is the
+    // owner there is nobody to submit to — the post simply sits in Pending. A
+    // verb that promises an audience the site may not have is a new lie in place
+    // of the old one. "Create" promises only what actually happens.
+    commitLabel() {
+      return 'creating' === this.step ? 'Creating…' : 'Create';
+    },
     // Is there anything for "Start over" to clear? A typed-but-unsent brief
     // counts: it's work, even though nothing has been paid for yet.
     hasWorkToClear() {
       return !!(this.draft || this.outline || this.prompt.trim());
     },
     // Which frames to offer, decided by the same shape that decides the prompt.
+    // Whatever the SERVER offers for this type. Posts and Pages are the two
+    // whose conventions we can honestly claim to know; a Product, an Event or a
+    // Recipe gets frames that fit any content, and a plugin can replace them
+    // through `agentimus_assistant_presets` ({@see \Agentimus\Assistant}).
+    // Nothing is decided here — a second opinion in the client is how the box
+    // ends up offering "Product review" to someone writing their own product.
     presets() {
-      return this.isPageShape ? PAGE_PRESETS : ARTICLE_PRESETS;
+      const slug = this.writeType || this.defaultType;
+      const found = this.types.find((t) => t.slug === slug);
+      return (found && Array.isArray(found.presets)) ? found.presets : [];
     },
     // SelectMenu takes { value, label }; the boot list speaks slug/label.
     typeOptions() {
@@ -324,6 +319,16 @@ export default {
         }
         if (draft) {
           ['topics', 'tags', 'categories', 'images'].forEach((k) => { if (!Array.isArray(draft[k])) draft[k] = []; });
+          // A stash can outlive the rule that filled it: a draft held from before
+          // this type's taxonomies were checked (or from a week ago) still carries
+          // terms the type cannot hold, and the preview would show rows the write
+          // is going to drop. The server is the authority on what this type takes
+          // — mirror it here so what you see is what gets created.
+          const allows = this.types.find((ty) => ty.slug === (held.writeType || this.defaultType));
+          if (allows && allows.terms) {
+            if (!allows.terms.tags) draft.tags = [];
+            if (!allows.terms.categories) draft.categories = [];
+          }
           this.draft = draft;
           this.step = 'preview'; // Reopen exactly where they left off.
         } else {
@@ -602,16 +607,49 @@ export default {
     // destroyed by a click that only meant "give me a starting point". Focus
     // lands back in the textarea with the caret at the end, because the seed is
     // a sentence to finish, not an answer.
-    applyPreset(p) {
+    // A chip SWAPS the frame; it never stacks another one on top.
+    //
+    // These seeds are whole briefs, so appending produced two contradictory
+    // instructions in one box — "a practical article on [topic]" immediately
+    // followed by "a step-by-step tutorial showing how to [task]" — and the
+    // model was handed both. Changing your mind about the shape is the ordinary
+    // reason to click a second chip, and stacking is never what that meant.
+    //
+    // The one thing a swap must not do is throw away words the owner wrote. An
+    // untouched seed (or an empty box) is nobody's work, so it is replaced in
+    // silence; anything they have typed or filled in is theirs, and gets asked
+    // about first.
+    async applyPreset(p) {
       const current = this.prompt.trim();
-      this.prompt = current ? current + '\n\n' + p.seed : p.seed;
+      const theirs = current && !this.isUntouchedSeed(current);
+      if (theirs) {
+        const ok = await confirm({
+          title: 'Replace your brief?',
+          message: `“${p.label}” starts a fresh frame. What you have written here will be replaced.`,
+          confirmLabel: 'Replace it',
+          cancelLabel: 'Keep mine',
+          within: '.ar-drawer',
+        });
+        if (!ok) return;
+      }
+      this.prompt = p.seed;
       this.$nextTick(() => {
         const el = this.$refs.promptEl;
         if (!el) return;
         el.focus();
-        el.setSelectionRange(el.value.length, el.value.length);
-        el.scrollTop = el.scrollHeight;
+        // Land on the first blank, so the very next keystroke fills the decision
+        // the frame is asking for rather than appending to the end of it.
+        const at = el.value.indexOf('[');
+        if (at >= 0) el.setSelectionRange(at, el.value.indexOf(']', at) + 1);
+        else el.setSelectionRange(el.value.length, el.value.length);
+        el.scrollTop = 0;
       });
+    },
+    // Is the box holding a seed exactly as a chip left it? Checked against every
+    // type's seeds, not just this one's — the chooser can change which chips are
+    // on offer while a seed from the previous type still sits in the box.
+    isUntouchedSeed(text) {
+      return (this.types || []).some((t) => (t.presets || []).some((p) => p.seed === text));
     },
     openPicker() {
       this.step = 'pick';
@@ -687,7 +725,6 @@ export default {
       this.step = 'idle';
       this.prompt = '';
       this.draft = null;
-      this.post = null;
       this.error = '';
       this.refineText = '';
       this.prevDraft = null;
@@ -702,9 +739,6 @@ export default {
         if (this.$refs.promptEl) this.$refs.promptEl.focus();
       });
     },
-    statusLabel(status) {
-      return 'pending' === status ? 'Pending review' : 'Draft';
-    },
   },
 };
 </script>
@@ -713,8 +747,9 @@ export default {
   <Teleport to="body">
     <transition name="ar-drawer">
       <div v-if="open" class="ar-drawer" aria-hidden="false">
-        <!-- Scrim: dims, deliberately does NOT close (house rule: Esc or Close only). -->
-        <div class="ar-drawer__scrim" aria-hidden="true"></div>
+        <!-- Scrim: dims AND closes — nothing can be lost here (state persists
+             to localStorage), so the click-away is a safe exit, not a hazard. -->
+        <div class="ar-drawer__scrim" aria-hidden="true" @click="$emit('close')"></div>
 
         <div
           ref="panel"
@@ -726,10 +761,14 @@ export default {
           @keydown.esc="$emit('close')"
         >
           <div class="ar-drawer__head">
+            <!-- The launcher's spark, repeated: this badge is the first thing you
+                 see after pressing it, so the two have to be the same mark. Drawn
+                 here rather than shared because the sizes differ (16 vs 15) and a
+                 component for one path would cost more than the duplication —
+                 but they change together. Class name kept from the quill era. -->
             <span class="ar-drawer__quill" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M20.5 3.5c-4-.5-8.3 1-11.2 3.9-2 2-3.3 4.6-3.8 7.2L3 17.1l3.9 3.9 2.5-2.5c2.6-.5 5.2-1.8 7.2-3.8 2.9-2.9 4.4-7.2 3.9-11.2z" />
-                <path d="M14.5 9.5L4.5 19.5" />
+                <path d="M12 3.2c1.1 5.3 2.5 6.7 7.8 7.8-5.3 1.1-6.7 2.5-7.8 7.8-1.1-5.3-2.5-6.7-7.8-7.8 5.3-1.1 6.7-2.5 7.8-7.8Z" />
               </svg>
             </span>
             <div class="ar-drawer__titles">
@@ -891,8 +930,8 @@ export default {
               </div>
               <!-- Same words and classes as the outline and preview feet — one
                    confirm exists in this drawer, not three lookalikes. -->
-              <div v-else class="ar-assist__actions">
-                <span class="ar-assist__resettext">Clear everything here and start fresh? Nothing on your site is affected.</span>
+              <div v-else class="ar-assist__actions ar-assist__footrow--confirm">
+                <span class="ar-assist__resettext">Clear everything here and start fresh?</span>
                 <span class="ar-assist__spacer"></span>
                 <button type="button" class="ar-linkbtn ar-assist__resetdanger" @click="confirmStartOver">Yes, clear it</button>
                 <button type="button" class="ar-linkbtn" @click="confirmReset = false">Keep it</button>
@@ -1084,8 +1123,8 @@ export default {
                     {{ writeLabel }}
                   </button>
                 </div>
-                <div v-else class="ar-assist__footrow">
-                  <span class="ar-assist__resettext">Clear everything here and start fresh? Nothing on your site is affected.</span>
+                <div v-else class="ar-assist__footrow ar-assist__footrow--confirm">
+                  <span class="ar-assist__resettext">Clear everything here and start fresh?</span>
                   <span class="ar-assist__spacer"></span>
                   <button type="button" class="ar-linkbtn ar-assist__resetdanger" @click="confirmStartOver">Yes, clear it</button>
                   <button type="button" class="ar-linkbtn" @click="confirmReset = false">Keep it</button>
@@ -1140,7 +1179,15 @@ export default {
                 <p v-if="error" class="ar-assist__error ar-assist__footerror" role="alert">{{ error }}</p>
                 <!-- Targeted revision: one instruction, one AI call, the draft revised in
                      place — with a one-step Undo, because a revision overwrites a paid
-                     generation. "Try again" stays the full reroll. -->
+                     generation. "New draft" stays the full reroll: it keeps the
+                     brief and the outline and writes another one, exactly as
+                     "New outline" does a rung up — same grammar, same meaning,
+                     and the one action that gets you a different draft without
+                     giving up the inputs. It replaced "Try again", which read as
+                     "the last one failed" and was indistinguishable from its
+                     neighbour "Start over", and then "Draft again", which did not
+                     say that the draft on screen is the one being replaced. The
+                     undo line above catches that: one step back, always. -->
                 <div class="ar-assist__refine">
                   <input
                     v-model="refineText"
@@ -1161,58 +1208,41 @@ export default {
                   <button type="button" class="ar-linkbtn" @click="undoRefine">Undo — bring it back</button>
                 </p>
                 <template v-if="!confirmReset">
-                  <!-- Edit mode has no sibling links, so Start over joins the
-                       commit row instead of sitting stranded on its own line. -->
-                  <div v-if="'write' === mode" class="ar-assist__footrow">
+                  <!-- The preview's own way back: retry, reopen the brief or the
+                       outline, or clear it. This row once gated on a `mode` that
+                       no longer exists, so it silently never rendered and the
+                       preview became commit-or-close. -->
+                  <div class="ar-assist__footrow">
                     <button type="button" class="ar-linkbtn ar-assist__resetlink" :disabled="refining || 'creating' === step" @click="confirmReset = true">Start over</button>
                     <span class="ar-assist__spacer"></span>
                     <button type="button" class="ar-linkbtn" :disabled="refining || 'creating' === step" @click="editBrief">Edit the brief</button>
                     <button v-if="outline" type="button" class="ar-linkbtn" :disabled="refining || 'creating' === step" @click="step = 'outline'">Edit the outline</button>
-                    <button type="button" class="ar-linkbtn" :disabled="refining || 'creating' === step" @click="compose(usedOutline)">Try again</button>
+                    <button type="button" class="ar-linkbtn" :disabled="refining || 'creating' === step" @click="compose(usedOutline)">New draft</button>
                   </div>
                   <div class="ar-assist__footrow ar-assist__footrow--commit">
                     <span class="ar-assist__spacer"></span>
                     <select v-model="statusChoice" class="ar-assist__status" :disabled="refining || 'creating' === step" aria-label="Save as">
-                      <option value="draft">as a draft</option>
-                      <option value="pending">as pending review</option>
+                      <option value="draft">Draft</option>
+                      <option value="pending">Pending Review</option>
                     </select>
-                    <button type="button" class="ar-btn ar-assist__go" :disabled="refining || 'creating' === step" @click="create">
-                      <span v-if="'creating' === step" class="ar-spinner ar-assist__spin" aria-hidden="true"></span>
-                      {{ 'creating' === step ? 'Creating…' : 'Create draft' }}
+                    <!-- The status noun lives in the chooser; this button is the
+                         verb. "Create draft" standing over "as pending review"
+                         was untrue, and "Submit for review" replaced it with a
+                         promise of a reviewer the site may not have. data-reserve
+                         holds the busy label so the row keeps its width. -->
+                    <button type="button" class="ar-btn ar-assist__go ar-btn--reserve" data-reserve="Creating…" :disabled="refining || 'creating' === step" @click="create">
+                      <span><span v-if="'creating' === step" class="ar-spinner ar-assist__spin" aria-hidden="true"></span>{{ commitLabel }}</span>
                     </button>
                   </div>
                 </template>
-                <div v-else class="ar-assist__footrow">
-                  <span class="ar-assist__resettext">Clear everything here and start fresh? Nothing on your site is affected.</span>
+                <div v-else class="ar-assist__footrow ar-assist__footrow--confirm">
+                  <span class="ar-assist__resettext">Clear everything here and start fresh?</span>
                   <span class="ar-assist__spacer"></span>
                   <button type="button" class="ar-linkbtn ar-assist__resetdanger" @click="confirmStartOver">Yes, clear it</button>
                   <button type="button" class="ar-linkbtn" @click="confirmReset = false">Keep it</button>
                 </div>
               </div>
             </template>
-
-            <!-- ============ Done ============ -->
-            <template v-else-if="'done' === step">
-              <div class="ar-assist__done">
-                <span class="ar-assist__doneicon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><path d="M8.2 12.4l2.6 2.6 5-5.4" /></svg>
-                </span>
-                <h3 class="ar-assist__donetitle">{{ statusLabel(post.status) + ' created' }}</h3>
-                <p class="ar-assist__donetext">
-                  “{{ post.title }}” is waiting {{ 'pending' === post.status ? 'for review' : 'in your drafts' }} —
-                  nothing is published.
-                </p>
-                <div class="ar-assist__doneactions">
-                  <a class="ar-btn" :href="post.editUrl" target="_blank" rel="noopener noreferrer">Open in editor</a>
-                  <button type="button" class="ar-btn ar-btn--ghost" @click="writeAnother">Write another</button>
-                </div>
-                <p class="ar-assist__nudge">
-                  Tip: in the editor, run the <strong>AI Readability</strong> check (the Agentimus box)
-                  before publishing — it grades exactly what answer engines look for.
-                </p>
-              </div>
-            </template>
-
 
           </div>
         </div>

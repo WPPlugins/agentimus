@@ -66,6 +66,28 @@ final class Report {
 	}
 
 	/**
+	 * How many pages the ACTIVE source can speak about, or 0 for "all of them".
+	 *
+	 * Every page-level figure in this plugin — a worklist row, a page's focus, a
+	 * coverage verdict — is drawn from the one source {@see source_state()} picks.
+	 * On Bing that source knows about {@see \Agentimus\Bing\Module::QUERY_TOP_PAGES}
+	 * pages and no more, so "no searches have reached this page" is only true for
+	 * pages inside that sample; outside it, the honest sentence is "Bing doesn't
+	 * report this one". Screens that cannot tell those apart present a sample as
+	 * the whole site, which is the one thing this card set exists to avoid.
+	 *
+	 * @return int Pages covered, or 0 when the source reports every page.
+	 */
+	public static function page_cap() {
+		$state  = self::source_state();
+		$source = (string) $state['source'];
+		if ( '' === $source || ! isset( $state['sources'][ $source ]['pageCap'] ) ) {
+			return 0;
+		}
+		return (int) $state['sources'][ $source ]['pageCap'];
+	}
+
+	/**
 	 * The performance summary, MCP-shaped.
 	 *
 	 * @param \Agentimus\Settings $core   Core settings.
@@ -83,9 +105,11 @@ final class Report {
 			'counts'     => array( 'queries' => 0, 'pages' => 0 ),
 			'topQueries' => array(),
 			'topPages'   => array(),
-			// Google-only extras — empty-but-present for Bing, whose API has
-			// no daily split and no Discover. `ready` gates the week-on-week
-			// claim: zeros where the truth is "unknown yet" would be a lie.
+			// The trend extras — empty-but-present until a source fills them.
+			// Both engines report a daily split (Google via the date dimension,
+			// Bing via GetRankAndTrafficStats); only Discover is Google's.
+			// `ready` gates the week-on-week claim: zeros where the truth is
+			// "unknown yet" would be a lie.
 			'daily'      => array(),
 			'weekly'     => array(
 				'ready'    => false,
@@ -113,29 +137,89 @@ final class Report {
 			);
 		}
 
-		if ( 'google' === $state['source'] ) {
-			$out = array_merge( $out, self::google_extras() );
-		}
+		$out           = array_merge( $out, self::extras( $state['source'] ) );
+		$out['totals'] = self::apply_series_totals( $out['totals'], $state['source'] );
 
 		return $out;
 	}
 
 	/**
-	 * The Google-only extras — daily series, week-on-week, Discover — from
-	 * one producer, so the admin screen and an assistant can never be told
-	 * different trends. Bing has no daily split and no Discover; callers
-	 * simply don't ask for its extras.
+	 * One source's window totals for ANY card that quotes them — the Search
+	 * Performance tiles and the dashboard's audience row must never disagree
+	 * about the same engine.
 	 *
-	 * @return array{daily:array,weekly:array,discover:array{impressions:int,clicks:int}}
+	 * For Bing, the stored query rows are its top-N sample and undercount the
+	 * site (measured live: the sample held 1,388 of 8,047 impressions), so
+	 * when the daily traffic series covers the snapshot's window it supplies
+	 * clicks and impressions instead; `series` says whether it did. Google's
+	 * rows ARE the full report, so its sums pass through untouched.
+	 *
+	 * @param string $source 'bing' or 'google'.
+	 * @return array{clicks:int,impressions:int,rows:int,start:string,end:string,series:bool}
 	 */
-	public static function google_extras() {
+	public static function window_totals( $source ) {
+		$t           = Table::totals( $source );
+		$t['series'] = false;
+		if ( 'bing' === $source && '' !== $t['start'] ) {
+			$d = \Agentimus\Bing\Table::traffic_totals( $t['start'], $t['end'] );
+			if ( $d['days'] > 0 ) {
+				$t['clicks']      = $d['clicks'];
+				$t['impressions'] = $d['impressions'];
+				$t['series']      = true;
+			}
+		}
+		return $t;
+	}
+
+	/**
+	 * Swap sampled totals for the daily series' where the series answers —
+	 * shared by both doors ({@see performance()} and the REST controller), so
+	 * the admin and an assistant read the same tiles. Position is left as the
+	 * sample's impression-weighted figure: the daily series carries no rank.
+	 *
+	 * @param array  $totals A Performance::build() totals block.
+	 * @param string $source 'bing' or 'google'.
+	 * @return array
+	 */
+	public static function apply_series_totals( array $totals, $source ) {
+		$wt = self::window_totals( $source );
+		if ( empty( $wt['series'] ) ) {
+			return $totals;
+		}
+		$totals['clicks']      = $wt['clicks'];
+		$totals['impressions'] = $wt['impressions'];
+		$totals['ctr']         = $wt['impressions'] > 0 ? round( ( $wt['clicks'] / $wt['impressions'] ) * 100, 1 ) : 0.0;
+		return $totals;
+	}
+
+	/**
+	 * The trend extras — daily series, week-on-week, Discover — from one
+	 * producer, so the admin screen and an assistant can never be told
+	 * different trends. Google's series lives in the trend option, Bing's in
+	 * its daily table; both come out in one shape. Discover stays Google's:
+	 * Bing has no equivalent surface, and 0 there means exactly that.
+	 *
+	 * @param string $source 'bing' or 'google'.
+	 * @return array{daily:array,weekly:array,updatedAt:int,discover:array{impressions:int,clicks:int}}
+	 */
+	public static function extras( $source ) {
+		if ( 'bing' === $source ) {
+			$daily = \Agentimus\Bing\Table::traffic_series( \Agentimus\Google\Module::TREND_KEEP );
+			return array(
+				'daily'     => array_slice( $daily, -112 ),
+				'weekly'    => self::weekly_from_daily( $daily ),
+				'updatedAt' => (int) ( new \Agentimus\Bing\Settings() )->get( 'traffic_at', 0 ),
+				'discover'  => array( 'impressions' => 0, 'clicks' => 0 ),
+			);
+		}
+
 		$trend    = get_option( \Agentimus\Google\Module::TREND_OPTION, array() );
 		$trend    = is_array( $trend ) ? $trend : array();
 		$daily    = isset( $trend['daily'] ) && is_array( $trend['daily'] ) ? array_values( $trend['daily'] ) : array();
 		$discover = isset( $trend['discover'] ) && is_array( $trend['discover'] ) ? $trend['discover'] : array();
 		return array(
 			// The recent series, not the whole archive — 16 weeks tells the
-			// story; the option keeps the longer history.
+			// story; the store keeps the longer history.
 			'daily'     => array_slice( $daily, -112 ),
 			'weekly'    => self::weekly_from_daily( $daily ),
 			// 0 = never refreshed; readers show a staleness note past ~3 days
@@ -204,6 +288,8 @@ final class Report {
 			'counts'         => array( 'opportunities' => 0, 'almost' => 0, 'seen' => 0, 'setAside' => 0 ),
 			'almostThere'    => array(),
 			'seenNotClicked' => array(),
+			'collisions'     => array(),
+			'collisionsTotal' => 0,
 		);
 
 		$connected = $state['sources']['bing']['connected'] || $state['sources']['google']['connected'];
@@ -247,10 +333,47 @@ final class Report {
 			'seen'          => (int) $report['counts']['seen'],
 			'setAside'      => (int) $report['counts']['set_aside'],
 		);
-		$out['almostThere']    = array_map( array( __CLASS__, 'wire_card' ), $report['almost_there'] );
-		$out['seenNotClicked'] = array_map( array( __CLASS__, 'wire_card' ), $report['seen_not_chosen'] );
+		$out['almostThere']    = self::mark_waiting( array_map( array( __CLASS__, 'wire_card' ), $report['almost_there'] ), Opportunities::KIND_NEAR );
+		$out['seenNotClicked'] = self::mark_waiting( array_map( array( __CLASS__, 'wire_card' ), $report['seen_not_chosen'] ), Opportunities::KIND_SEEN );
+
+		// Searches several pages are splitting — same snapshot, same set-aside
+		// list, so a page parked on the Optimize ledger stops being counted
+		// against a search here too. The wire carries the heaviest few; the
+		// total says what was held back (no silent caps).
+		$collisions             = Collisions::build( Table::snapshot( $state['source'] ), $aside, $aside_urls );
+		$out['collisionsTotal'] = count( $collisions );
+		$out['collisions']      = array_map( array( Collisions::class, 'wire' ), array_slice( $collisions, 0, 5 ) );
 
 		return $out;
+	}
+
+	/**
+	 * Flag the pages whose owner-side work is already finished.
+	 *
+	 * This is the AGENT'S copy of the worklist, and it was the last place still
+	 * telling the old lie. The admin screens learned to separate "still needs an
+	 * edit" from "done, waiting on the next report"; an assistant asked to take a
+	 * page from here and rewrite its title and description was still being handed
+	 * pages whose title and description were already written — and would dutifully
+	 * rewrite them.
+	 *
+	 * Same test as every other surface ({@see Standing}), so the agent and the
+	 * owner cannot be told different things about the same page.
+	 *
+	 * @param array  $cards Wire cards.
+	 * @param string $kind  Opportunities::KIND_NEAR or ::KIND_SEEN.
+	 * @return array<int,array>
+	 */
+	private static function mark_waiting( array $cards, $kind ) {
+		$done = Standing::map( Standing::card_ids( $cards ), $kind );
+		foreach ( $cards as &$card ) {
+			$id = (int) $card['postId'];
+			// A page with no post behind it can never be judged finished: nothing
+			// to measure, no title field to read. "We cannot tell" is never "done".
+			$card['waiting'] = $id > 0 && ! empty( $done[ $id ] );
+		}
+		unset( $card );
+		return $cards;
 	}
 
 	/**

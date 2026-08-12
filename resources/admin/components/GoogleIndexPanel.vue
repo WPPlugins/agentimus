@@ -17,7 +17,8 @@
  *
  * Off state = one quiet pointer at Settings → Data sources. No form here.
  */
-import { formatDate } from '../wpDate.js';
+import { formatDate, relTimeShort } from '../js/wpDate.js';
+import RefreshCrank from './RefreshCrank.vue';
 
 // The problem buckets, in reading order (most-lost first) — keyed by the
 // SERVER's stateKey, whose per-state totals are counted before the row cap,
@@ -35,6 +36,7 @@ const GROUP_META = [
 
 export default {
   name: 'GoogleIndexPanel',
+  components: { RefreshCrank },
   props: {
     api: { type: Object, default: null },
     // Rendered with v-show, so it stays mounted across tab switches.
@@ -284,7 +286,6 @@ export default {
       this.error = '';
       try {
         this.view = await this.api.getGoogleIndex();
-        this.loaded = true;
         // Fetched group rows may predate this fresh view — re-read the open
         // ones, forget the rest.
         this.refreshGroups();
@@ -298,6 +299,9 @@ export default {
       } catch (e) {
         this.error = e && e.message ? e.message : 'Could not load the Google index status.';
       } finally {
+        // In finally, not the try: a failed FIRST load must still leave the
+        // skeleton for the error/off states, not hang on it forever.
+        this.loaded = true;
         this.loading = false;
       }
     },
@@ -563,14 +567,7 @@ export default {
       return t ? formatDate(new Date(t), true) : '';
     },
     agoMin(ts) {
-      const t = Number(ts || 0) * 1000;
-      if (!t) return '';
-      const m = Math.round((Date.now() - t) / 60000);
-      if (m < 1) return 'just now';
-      if (m < 60) return `${m}m ago`;
-      const h = Math.round(m / 60);
-      if (h < 24) return `${h}h ago`;
-      return `${Math.round(h / 24)}d ago`;
+      return relTimeShort(Number(ts || 0) * 1000);
     },
     goSettings() {
       this.$emit('navigate', { tab: 'settings', anchor: 'ar-sec-google' });
@@ -581,8 +578,25 @@ export default {
 
 <template>
   <div class="ar-gidx">
+    <!-- First fetch in flight: the card's own shape in skeleton — a blank
+         stretch under the caption read as a broken screen, not a loading one. -->
+    <section v-if="!loaded" class="ar-card" role="status" aria-label="Loading Google index data">
+      <div class="ar-skel-head" aria-hidden="true">
+        <span class="ar-skel ar-skel--title"></span>
+        <span class="ar-skel ar-skel--line" style="width: 58%"></span>
+      </div>
+      <div class="ar-skel-tiles" aria-hidden="true">
+        <span class="ar-skel ar-skel--tile"></span>
+        <span class="ar-skel ar-skel--tile"></span>
+        <span class="ar-skel ar-skel--tile"></span>
+      </div>
+      <div class="ar-skel-lines" aria-hidden="true">
+        <span class="ar-skel ar-skel--line" style="width: 72%"></span>
+        <span class="ar-skel ar-skel--line" style="width: 44%"></span>
+      </div>
+    </section>
     <!-- Off: one quiet pointer, no form, no nagging. -->
-    <section v-if="loaded && !connected" class="ar-card ar-card--muted">
+    <section v-else-if="!connected" class="ar-card ar-card--muted">
       <h2 class="ar-card__title">In Google's Index <span class="ar-card__tag">Off</span></h2>
       <p class="ar-card__lead ar-gidx__offlead">
         Google's index is what AI Overviews, AI Mode and Gemini read. Connect Google
@@ -595,7 +609,15 @@ export default {
     </section>
 
     <section v-else-if="connected" class="ar-card">
-      <h2 class="ar-card__title">In Google's Index <span class="ar-card__tag">Google · checked daily</span></h2>
+      <div class="ar-card__titlewrap">
+        <h2 class="ar-card__title">In Google's Index <span class="ar-card__tag">Google · checked daily</span></h2>
+        <RefreshCrank
+          :busy="loading"
+          :aria-label="loading ? 'Re-reading Google index data…' : 'Re-read Google index data'"
+          :title="loading ? 'Re-reading…' : 'Re-read Google index data'"
+          @refresh="load"
+        />
+      </div>
       <p class="ar-card__lead">
         Whether Google's index holds this site's pages — not how they rank or earn
         (that's Search Performance below), just whether they're in. Everything finds
@@ -640,7 +662,7 @@ export default {
 
       <!-- A checkNow loop that dies must say so HERE, where the owner is
            looking — the closing error slot below only renders disconnected. -->
-      <p v-if="error" class="ar-log__error" role="alert">{{ error }}</p>
+      <p v-if="error" class="ar-log__error" role="alert">{{ error }} — try Refresh, and if it persists, reload the page.</p>
 
       <!-- Quota is a state, not a fault — named in its own words so a partial
            list never reads as a partial site. -->
@@ -744,7 +766,7 @@ export default {
           <details
             v-for="g in problemGroups"
             :key="g.key"
-            class="ar-opp__noiselist ar-gidx__grp"
+            class="ar-fold ar-opp__noiselist ar-gidx__grp"
             @toggle="onGroupToggle(g.key, $event)"
           >
             <summary>{{ g.label }} ({{ g.count.toLocaleString() }} {{ g.count === 1 ? 'page' : 'pages' }})</summary>
@@ -808,24 +830,24 @@ export default {
              problem above, as an announcement when it heals, or by URL in the
              lookup. -->
 
-        <!-- Two matched cards close the section: the site-level pointers
-             (Search Console's complete archive, the registered-sitemap
-             health) beside the per-page lookup — answered from the STORED
-             checks, no live call, no quota spent. -->
-        <div class="ar-gidx__footcols">
-          <div class="ar-gidx__footbox">
-            <p>
-              The complete list, every state, lives in
-              <a v-if="gscPagesLink" class="ar-gidx__gsc" :href="gscPagesLink" target="_blank" rel="noopener">Search Console's Pages report ↗</a>
-              — the group counts above are complete.
-            </p>
-            <p v-if="sitemapNote" :class="{ 'ar-gidx__warned': sitemapNote.warn }">
-              {{ sitemapNote.text }}
-              <a v-if="sitemapNote.warn && gscSitemapsLink" class="ar-gidx__gsc" :href="gscSitemapsLink" target="_blank" rel="noopener">Open Sitemaps in Search Console</a>
-            </p>
-          </div>
-          <div class="ar-gidx__footbox">
-            <span class="ar-perf__eyebrow ar-gidx__secname">Look up a page</span>
+        <!-- The site-level pointers, in the shared facts grammar: a hairline
+             off the rows, each line carrying the right rail's ↳ mark. The
+             per-page lookup below gets the card's full width — a found row
+             answers in the same four-lane grammar as the problem rows above. -->
+        <div class="ar-gidx__facts">
+          <p class="ar-gidx__sitemap">
+            The complete list, every state, lives in
+            <a v-if="gscPagesLink" class="ar-gidx__gsc" :href="gscPagesLink" target="_blank" rel="noopener">Search Console's Pages report ↗</a>
+            — the group counts above are complete.
+          </p>
+          <p v-if="sitemapNote" class="ar-gidx__sitemap" :class="{ 'is-warn': sitemapNote.warn }">
+            {{ sitemapNote.text }}
+            <a v-if="sitemapNote.warn && gscSitemapsLink" class="ar-gidx__gsc" :href="gscSitemapsLink" target="_blank" rel="noopener">Open Sitemaps in Search Console</a>
+          </p>
+        </div>
+
+        <div class="ar-gidx__lookupsec">
+            <span class="ar-perf__eyebrow ar-gidx__secname">Look up a page — from the stored checks</span>
             <div class="ar-gidx__lookup">
               <input
                 type="text"
@@ -835,6 +857,7 @@ export default {
                 aria-label="Look up a page by URL"
                 @keyup.enter="runLookup"
               />
+              <button type="button" class="ar-gidx__lookupbtn" :disabled="lookupBusy" @click="runLookup">Look up</button>
             </div>
             <template v-if="lookupOut">
               <ul v-if="lookupOut.status === 'found' && lookupOut.row" class="ar-gidx__list ar-gidx__list--grouped">
@@ -876,9 +899,10 @@ export default {
             <p class="ar-gidx__lookuphint">
               Answers come from the stored daily checks, not a live call — this is
               your own record of what Google said, not a new question to Google.
-              A page not checked yet says so.
+              A page not checked yet says so. When the stored answer isn't fresh
+              enough, <strong>Re-check</strong> on the answer asks Google live,
+              spending one of the day's inspections.
             </p>
-          </div>
         </div>
 
         <p class="ar-card__note ar-cf-note">

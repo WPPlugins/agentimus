@@ -1,0 +1,124 @@
+/* ============================================================================
+   Agentimus — dark palettes per wp-admin COLOR SCHEME
+   (Users → Profile → Admin Color Scheme)
+
+   The base dark palette (app.css) is keyed to wp-admin's classic charcoal, so
+   it sits naturally beside Fresh, Midnight and friends. Schemes with a
+   different key get their own dark here — and ONLY dark: light mode keeps the
+   designed cream palette everywhere (its scheme flavour is the separate
+   PHP-side SchemeInk feature — see inc/SchemeInk.php).
+
+   HOW IT WORKS — no PHP, no JS: wp-admin stamps `admin-color-<slug>` on
+   <body>, the theme toggle stamps `data-ar-theme` on <html>, and a block here
+   simply redefines the design tokens where both match. Everything the app
+   paints — teleported modals, toasts and tooltips included — lives inside
+   <body>, so nothing escapes a re-key, and every wash, tint and chip below
+   the tokens re-derives on its own.
+
+   ADDING A SCHEME (a third-party one too) is one block in this shape — from
+   this file or from any admin stylesheet loaded after the app's:
+
+     :root[data-ar-theme="dark"] body.admin-color-<slug> {
+       --ar-paper:   ...;  ( the page canvas — darkest )
+       --ar-surface: ...;  ( cards )
+       --ar-surface-2: ...;( raised: chips, dark buttons, menus )
+       --ar-ink: ...; --ar-ink-soft: ...; --ar-ink-faint: ...;
+       --ar-line: ...; --ar-line-strong: ...;
+       ( optional: --ar-chrome / --ar-chrome-bright / --ar-chrome-line
+         re-key the rail identity — see Coffee's gold below )
+       ( re-keying --ar-accent here? re-key --ar-good and --ar-chrome with it:
+         both are declared FROM the accent at :root, not at body )
+     }
+
+   Keep ink ≥ 4.5:1 on surface, and keep the ink family in the SAME
+   temperature as the ground (a warm ink on a cool ground is a quiet clash).
+   A scheme with no block here falls back to the charcoal base — nothing
+   breaks. Values below are Heera's hand-tuned picks (paper/surface anchors)
+   with the rest of each family derived to match.
+   ========================================================================= */
+
+/* ---- Default (slug: modern) — WP 7.1's neutral near-black ---------------- */
+:root[data-ar-theme="dark"] body.admin-color-modern {
+  --ar-paper: #151515;
+  --ar-surface: #242424;
+  --ar-surface-2: #2e2e2e;
+  --ar-field: #2d2d2d; /* surface, lightness +3.5 — his hand-picked input tone. */
+  --ar-ink: #dedede;
+  --ar-ink-soft: #a3a3a3;
+  /* Raised with the base dark faint (2026-08-11): #6f was unreadable small. */
+  --ar-ink-faint: #8b8b8b;
+  --ar-line: #383838;
+  --ar-line-strong: #464646;
+  /* The Worth-knowing card's gold on the neutral near-black (his pick
+     2026-08-12): a paler parchment gold, brighter than the cool schemes'
+     sand so it carries on a ground with no warmth of its own. */
+  --ar-note-gold: #d2bd8e;
+  --ar-note-glow: #d2bd8e;
+}
+/* The two hue-carrying literals in the dark overrides go neutral with it. */
+:root[data-ar-theme="dark"] body.admin-color-modern .ar-btn:hover:not(:disabled) { background: #383838; }
+/* The parchment gold at the base 55% made a bright frame on the near-black —
+   the card's border sits a step darker here (his call, 2026-08-12). */
+:root[data-ar-theme="dark"] body.admin-color-modern .ar-aud__note {
+  border-color: color-mix(in srgb, var(--ar-note-gold) 32%, var(--ar-line));
+}
+/* The row hairlines inside the six big dashboard panels, his exact pick
+   (2026-08-12): a clean step off the near-black without going bright.
+   Other dialects keep the token-derived line from app.css. */
+:root[data-ar-theme="dark"] body.admin-color-modern .ar-sys__rows li,
+:root[data-ar-theme="dark"] body.admin-color-modern .ar-aud__rows li {
+  border-color: #433f3f;
+}
+:root[data-ar-theme="dark"] body.admin-color-modern .ar-about-snippet { background: #111111; }
+
+/* ---- Coffee — the same idea in that scheme's warm brown key -------------- */
+:root[data-ar-theme="dark"] body.admin-color-coffee {
+  --ar-paper: #202020;
+  --ar-surface: #35322f;
+  --ar-surface-2: #403c38;
+  --ar-field: #3e3b37; /* surface, lightness +3.5 — same warm key, a breath brighter. */
+  --ar-ink: #e2dfdb;
+  --ar-ink-soft: #a8a49e;
+  /* Raised with the base dark faint (2026-08-11), keeping the warm cast. */
+  --ar-ink-faint: #918c83;
+  --ar-line: #46423d;
+  --ar-line-strong: #55504a;
+  /* The rail identity goes GOLD here (his pick) — coffee and gold, while
+     good/PASS keeps meaning green. */
+  --ar-chrome: #c09c5c;
+  --ar-chrome-bright: #d4b478;
+  --ar-chrome-line: color-mix(in srgb, #c09c5c 24%, var(--ar-line));
+  /* The Worth-knowing card's gold on coffee's brown (his pick 2026-08-12):
+     a quieter bronze, so the card separates from a surface that is already
+     warm instead of doubling its brass. */
+  --ar-note-gold: #af9a6d;
+  --ar-note-glow: #af9a6d;
+}
+:root[data-ar-theme="dark"] body.admin-color-coffee .ar-btn:hover:not(:disabled) { background: #4a453f; }
+:root[data-ar-theme="dark"] body.admin-color-coffee .ar-about-snippet { background: #181715; }
+/* Coffee's card, his hue pair (2026-08-12): the ground casts from a brighter
+   brass (#cda54e) than the bronze the text wears, and the frame is a flat
+   muted olive-tan — quieter than the text's bronze. Same day, later round:
+   the ground base moved from paper to the panels' surface-2 at the note's
+   new slight strength, when the whole note left its warm room to sit on the
+   cards' own paper. */
+:root[data-ar-theme="dark"] body.admin-color-coffee .ar-aud__note {
+  --ar-note: color-mix(in srgb, #cda54e 8%, var(--ar-surface-2));
+  border-color: #776e58;
+}
+
+/* ---- Fresh & Midnight — base palette serves both, ONE exception (his picks
+   2026-08-12): the Worth-knowing card's gold goes a grey-warmed sand against
+   their cool charcoal and slate, where the base #c2a157 ran too brassy.
+   Everything else on both stays the base dark. */
+:root[data-ar-theme="dark"] body.admin-color-fresh,
+:root[data-ar-theme="dark"] body.admin-color-midnight {
+  --ar-note-gold: #b2a484;
+  --ar-note-glow: #b2a484;
+}
+/* Same step-darker frame as Modern's (his call, 2026-08-12): the sand at the
+   base 55% still framed too bright on the cool grounds. */
+:root[data-ar-theme="dark"] body.admin-color-fresh .ar-aud__note,
+:root[data-ar-theme="dark"] body.admin-color-midnight .ar-aud__note {
+  border-color: color-mix(in srgb, var(--ar-note-gold) 32%, var(--ar-line));
+}

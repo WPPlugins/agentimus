@@ -13,7 +13,7 @@
  *                    signals, averaged over a cached sample of posts.
  *   Cited     (15) — measured citation: the AI-Visibility "seen in answers" rate.
  *
- * A pillar with no data yet (no published posts to grade; AI Visibility not set up)
+ * A pillar with no data yet (no published posts to grade; citation checks not set up)
  * is EXCLUDED and its weight redistributed across the rest — a well-configured new
  * site is never penalised for an outcome it hasn't had the chance to produce. If the
  * site is hidden from crawlers ("Search engine visibility" fails) the score is floored
@@ -91,13 +91,9 @@ final class Score {
 		$flags = array();
 		$post  = $post_id > 0 ? get_post( $post_id ) : null;
 		if ( $post && 'publish' === $post->post_status
-			&& in_array( (string) $post->post_type, $this->citability_post_types(), true )
-			&& $this->is_gradeable( $post ) ) {
-			foreach ( PageCheck::analyze( $post ) as $row ) {
-				if ( 'pass' !== $row['status'] ) {
-					$flags[] = (string) $row['label'];
-				}
-			}
+			&& in_array( (string) $post->post_type, Gradeability::post_types(), true )
+			&& Gradeability::is_gradeable( $post, $this->ignored_ids() ) ) {
+			$flags = PageCheck::flags( $post );
 		}
 		$this->flags_memo[ $post_id ] = $flags;
 		return $flags;
@@ -113,7 +109,7 @@ final class Score {
 	public function report( $readiness = null ) {
 		$readiness = is_array( $readiness ) ? $readiness : ( new Readiness( $this->settings ) )->report();
 		$optimize  = $this->optimize();
-		// AI Visibility (citation tracking) is opt-in. When off, the Cited rung is dropped
+		// Citation checks are opt-in. When off, the Cited rung is dropped
 		// entirely — no measurement, no rung — and its weight is redistributed across the
 		// rest, so the score is a clean four-rung ladder.
 		$track   = (bool) $this->settings->get( 'enable_visibility', false );
@@ -143,7 +139,7 @@ final class Score {
 			$this->signal_rung( 'optimized', __( 'Optimized', 'agentimus' ), $scores['optimized'], $this->optimize_note( $optimize ), '' ),
 		);
 		if ( $track ) {
-			// Route the Cited rung to the right AI Visibility sub-view: Settings when the
+			// Route the Cited rung to the right Visibility sub-view: Settings when the
 			// setup isn't complete enough to run a check (no engine key / no questions),
 			// otherwise Results.
 			$ready_to_run = '' === ( new Visibility\Runner( new Visibility\Settings() ) )->blocking_reason();
@@ -172,6 +168,13 @@ final class Score {
 	 * Score a subset of readiness rows: pass = 1, warn = 0.5, fail = 0, as a 0–100
 	 * average. Null when none of the ids are present (nothing to score). Pure.
 	 *
+	 * 'off' rows are left out of BOTH sides of the fraction. Counting one as a
+	 * pass paid a full point for a switched-off feature (100 is earned, never
+	 * rounded into); counting it as anything else would fine the owner twice,
+	 * because the feature's own warn row already carries the cost of the switch.
+	 * A rung somehow all-off ends up with $n = 0 and returns null — excluded
+	 * from the blend, never a division by zero.
+	 *
 	 * @param array<int,array<string,mixed>> $rows Readiness rows.
 	 * @param array<int,string>              $ids  Ids that belong to this pillar.
 	 * @return int|null
@@ -181,6 +184,9 @@ final class Score {
 		$n   = 0;
 		foreach ( $rows as $r ) {
 			if ( ! isset( $r['id'] ) || ! in_array( $r['id'], $ids, true ) ) {
+				continue;
+			}
+			if ( isset( $r['status'] ) && 'off' === $r['status'] ) {
 				continue;
 			}
 			++$n;
@@ -207,7 +213,15 @@ final class Score {
 			$acc     += (float) $val * $w;
 			$total_w += $w;
 		}
-		return $total_w > 0 ? (int) round( $acc / $total_w ) : 0;
+		if ( $total_w <= 0 ) {
+			return 0;
+		}
+		$avg = $acc / $total_w;
+		// 100 is EARNED, never rounded into. Three perfect pillars and a 99
+		// blend to 99.65, which round() proudly called 100 — on a card whose
+		// own rung column said "4 to fix" two lines below. A composite may
+		// only read 100 when every pillar it counted actually is.
+		return ( $avg < 100 ) ? min( 99, (int) round( $avg ) ) : 100;
 	}
 
 	/**
@@ -288,6 +302,11 @@ final class Score {
 	/**
 	 * Count passing vs total checks for a rung's ids. Pure.
 	 *
+	 * 'off' rows stay out of the total, mirroring rows_score(): a rung scoring
+	 * 100 must also read "6/6", and the rail's "N to fix" chip is total minus
+	 * pass — an off row in the total would wear that chip as work to do, when
+	 * there is nothing to do here (the feature's warn row holds the work).
+	 *
 	 * @param array<int,array<string,mixed>> $rows Readiness rows.
 	 * @param array<int,string>              $ids  Ids in this rung.
 	 * @return array{pass:int,total:int}
@@ -297,6 +316,9 @@ final class Score {
 		$total = 0;
 		foreach ( $rows as $r ) {
 			if ( ! isset( $r['id'] ) || ! in_array( $r['id'], $ids, true ) ) {
+				continue;
+			}
+			if ( isset( $r['status'] ) && 'off' === $r['status'] ) {
 				continue;
 			}
 			++$total;
@@ -339,166 +361,6 @@ final class Score {
 		return $result;
 	}
 
-	/**
-	 * Post types graded for content citability (the Optimize pillar): articles, pages
-	 * and doc-like content — the stuff written to be read and cited. Commerce products
-	 * are excluded, because a product page is short by design and isn't written to be
-	 * quoted, so article checks (thin content, quotable passages) misfire on it. Starts
-	 * from the agent-visible types, drops known commerce types, and is filterable both
-	 * ways so an adapter can exclude its own type or force a custom one back in.
-	 *
-	 * @return string[]
-	 */
-	private function citability_post_types() {
-		/**
-		 * Commerce/product post types to exclude from citability grading. Seeded with the
-		 * common carts (WooCommerce, EDD, FluentCart).
-		 *
-		 * @param string[] $commerce Post-type slugs treated as commerce, not articles.
-		 */
-		$commerce = (array) apply_filters(
-			'agentimus_commerce_post_types',
-			array( 'product', 'product_variation', 'download', 'shop_order', 'shop_coupon', 'fluent-products' )
-		);
-
-		$types = array_values( array_diff( Content::post_types(), $commerce ) );
-
-		/**
-		 * The exact post types graded for content citability, after commerce is removed.
-		 *
-		 * @param string[] $types Post-type slugs to grade.
-		 */
-		return array_values( (array) apply_filters( 'agentimus_citability_post_types', $types ) );
-	}
-
-	/**
-	 * Whether a sampled post is a real article whose content can be graded for citability.
-	 * Excludes the structural and empty pages that would otherwise read as false positives:
-	 *
-	 *  - The blog-index container ("Posts page"): WordPress renders the loop, so it has no
-	 *    authored content of its own — grading it "thin" is always wrong.
-	 *  - Any page with no extractable text: a front page the theme renders, a page-builder
-	 *    or form page, a placeholder. There's nothing to expand, or the content lives where
-	 *    neither the plugin nor an agent can read it — either way "thin content" is a false
-	 *    positive, not an article to improve.
-	 *
-	 * @param \WP_Post $post The sampled post.
-	 * @return bool
-	 */
-	private function is_gradeable( \WP_Post $post ) {
-		if ( (int) $post->ID === (int) get_option( 'page_for_posts' ) ) {
-			return false;
-		}
-		// Commerce plugins' designated pages (cart, checkout, account, shop…) are
-		// structural in exactly the Posts-page way: a shortcode/block container
-		// the plugin renders. Grading one "thin" tells the owner to fatten their
-		// cart page — advice nobody should follow.
-		if ( in_array( (int) $post->ID, $this->commerce_page_ids(), true ) ) {
-			return false;
-		}
-		// The plugin-agnostic version of the same fact: authored content that is
-		// only a container (shortcodes / namespaced plugin blocks, no prose of the
-		// author's own) — whatever plugin it belongs to, known here or not.
-		if ( self::is_container_content( (string) $post->post_content ) ) {
-			return false;
-		}
-		// Owner set-aside: pages marked "not cited content" from the worklist — content
-		// that isn't meant to be quoted (a landing/utility/index page). Always surfaced
-		// as a visible "set aside" count, so this never silently inflates the score.
-		if ( in_array( (int) $post->ID, $this->ignored_ids(), true ) ) {
-			return false;
-		}
-		if ( str_word_count( wp_strip_all_tags( (string) Content::markdown_source( $post ) ) ) < 1 ) {
-			return false;
-		}
-		/**
-		 * Exclude a specific page/post from content-citability grading (the Optimize
-		 * pillar) — e.g. a utility page an owner or adapter doesn't want graded as an article.
-		 *
-		 * @param bool     $gradeable Default true.
-		 * @param \WP_Post $post      The post being considered.
-		 */
-		return (bool) apply_filters( 'agentimus_gradeable_post', true, $post );
-	}
-
-	/**
-	 * Pages a commerce plugin has designated as its structural surfaces (cart,
-	 * checkout, account, shop…). Never gradable as articles — they're containers
-	 * the plugin fills at render time.
-	 *
-	 * The WooCommerce options are read directly rather than through
-	 * wc_get_page_id(), which only exists while Woo is active — the designation
-	 * itself is the signal, and compat layers set the same options without Woo
-	 * loaded (FluentCart sites carry them, proven live). FluentCart's own store
-	 * settings are scanned for any `*_page_id` entry. Anything else can use the
-	 * `agentimus_gradeable_post` filter above.
-	 *
-	 * @return int[]
-	 */
-	private function commerce_page_ids() {
-		$ids = array();
-		foreach ( array( 'cart', 'checkout', 'myaccount', 'shop', 'terms' ) as $key ) {
-			$ids[] = (int) get_option( 'woocommerce_' . $key . '_page_id', 0 );
-		}
-		$ids = array_merge( $ids, self::page_id_entries( get_option( 'fluent_cart_store_settings' ) ) );
-		return array_values( array_filter( array_unique( array_map( 'intval', $ids ) ) ) );
-	}
-
-	/**
-	 * Whether authored content is only a CONTAINER: shortcodes and/or namespaced
-	 * plugin blocks with (next to) no prose of the author's own. The rendered
-	 * page may well have words — a cart says "your cart is empty" — but they
-	 * belong to the rendering plugin, so "thin content" advice is unactionable:
-	 * there is nothing in the editor to expand.
-	 *
-	 * The markers are structural, not plugin names: a shortcode token, or a block
-	 * with a namespace (`wp:woocommerce/cart`, `wp:someplugin/thing`) — core
-	 * blocks (`wp:paragraph`) carry no namespace, so authored block content never
-	 * trips this. Measured on wpftest: Woo's cart/checkout/account pages strip to
-	 * 0–14 skeleton words; a real article keeps its full count.
-	 *
-	 * @param string $raw Raw post_content.
-	 * @return bool
-	 */
-	private static function is_container_content( $raw ) {
-		$raw = (string) $raw;
-		if ( '' === trim( $raw ) ) {
-			return false; // The empty-page gate below owns this case.
-		}
-		$has_marker = preg_match( '#<!--\s*wp:[a-z][\w-]*/#i', $raw ) // namespaced (plugin) block
-			|| preg_match( '#\[[a-zA-Z][\w-]*[^\]]*\]#', $raw );      // shortcode token
-		if ( ! $has_marker ) {
-			return false;
-		}
-		$prose = preg_replace( '#<!--\s*/?wp:[^>]*-->#', ' ', $raw );
-		$prose = preg_replace( '#\[/?[a-zA-Z][\w-]*[^\]]*\]#', ' ', $prose );
-		$prose = trim( wp_strip_all_tags( (string) $prose ) );
-		// Under 20 words around a plugin widget isn't an article — it's a caption.
-		return str_word_count( $prose ) < 20;
-	}
-
-	/**
-	 * Collect the integer values of keys ending in `_page_id`, anywhere in a
-	 * settings tree — the shape both FluentCart's flat and nested settings use.
-	 *
-	 * @param mixed $tree An option value: an array of settings, or anything else.
-	 * @return int[]
-	 */
-	private static function page_id_entries( $tree ) {
-		if ( ! is_array( $tree ) ) {
-			return array();
-		}
-		$out = array();
-		foreach ( $tree as $key => $value ) {
-			if ( is_array( $value ) ) {
-				$out = array_merge( $out, self::page_id_entries( $value ) );
-			} elseif ( is_string( $key ) && '_page_id' === substr( $key, -8 ) && (int) $value > 0 ) {
-				$out[] = (int) $value;
-			}
-		}
-		return $out;
-	}
-
 	private function compute_optimize() {
 		$ids = $this->sample_ids();
 		if ( empty( $ids ) ) {
@@ -512,7 +374,7 @@ final class Score {
 		$issues = array();
 		foreach ( (array) $ids as $id ) {
 			$post = get_post( (int) $id );
-			if ( ! $post || ! $this->is_gradeable( $post ) ) {
+			if ( ! $post || ! Gradeability::is_gradeable( $post, $this->ignored_ids() ) ) {
 				continue;
 			}
 			$rows  = PageCheck::analyze( $post );
@@ -553,11 +415,11 @@ final class Score {
 
 	private function optimize_note( array $optimize ) {
 		if ( null === $optimize['score'] ) {
-			return __( 'No published posts to grade yet.', 'agentimus' );
+			return __( 'No published posts to grade yet — publish your first post and this rung starts measuring.', 'agentimus' );
 		}
 		return sprintf(
 			/* translators: %d: number of posts/pages sampled. */
-			_n( 'Citability across your %d most recently edited post or page.', 'Citability across your %d most recently edited posts and pages.', (int) $optimize['posts'], 'agentimus' ),
+			_n( 'How easily an AI can read, quote and credit your %d most recently edited post or page.', 'How easily an AI can read, quote and credit your %d most recently edited posts and pages.', (int) $optimize['posts'], 'agentimus' ),
 			(int) $optimize['posts']
 		);
 	}
@@ -632,7 +494,7 @@ final class Score {
 			'featured_image' => __( 'Set a featured image so link previews have a picture.', 'agentimus' ),
 			'freshness'      => __( 'Refresh it — engines favour current pages.', 'agentimus' ),
 		);
-		return isset( $map[ $id ] ) ? $map[ $id ] : __( 'Improve its citability in the editor.', 'agentimus' );
+		return isset( $map[ $id ] ) ? $map[ $id ] : __( 'Open it in the editor — the Agentimus box shows what to improve.', 'agentimus' );
 	}
 
 	/**
@@ -676,7 +538,7 @@ final class Score {
 	 * @return int[]
 	 */
 	private function sample_ids() {
-		$types = $this->citability_post_types();
+		$types = Gradeability::post_types();
 		if ( empty( $types ) ) {
 			return array();
 		}
@@ -714,7 +576,7 @@ final class Score {
 		$out = array();
 		foreach ( $this->sample_ids() as $id ) {
 			$post = get_post( $id );
-			if ( ! $post || ! $this->is_gradeable( $post ) ) {
+			if ( ! $post || ! Gradeability::is_gradeable( $post, $this->ignored_ids() ) ) {
 				continue;
 			}
 			foreach ( PageCheck::analyze( $post ) as $r ) {
@@ -775,7 +637,7 @@ final class Score {
 	}
 
 	/* ---------------------------------------------------------------------- *
-	 *  Measure — the one pillar that reflects a real outcome (AI Visibility).
+	 *  Measure — the one pillar that reflects a real outcome (citation checks).
 	 * ---------------------------------------------------------------------- */
 
 	/**
@@ -842,7 +704,7 @@ final class Score {
 			$vscore   = (int) $summary['visibilityScore'];
 			$ago      = human_time_diff( $run, time() );
 			// A citation reading goes stale with time. Past the cutoff it no longer
-			// represents today, so it's kept only as a dated reference (the AI Visibility
+			// represents today, so it's kept only as a dated reference (the Citations
 			// tab still shows the figure + "Last run" date) and dropped from the composite.
 			$stale_after = (int) apply_filters( 'agentimus_cited_stale_days', self::CITED_STALE_DAYS );
 			$stale       = $stale_after > 0 && ( time() - $run ) > $stale_after * DAY_IN_SECONDS;
@@ -852,10 +714,10 @@ final class Score {
 
 		switch ( $state ) {
 			case 'unset':
-				$note = __( 'Not measured — add an AI provider key under AI Visibility to track whether engines cite you.', 'agentimus' );
+				$note = __( 'Not measured — add an AI provider key under Visibility → Citations to track whether engines cite you.', 'agentimus' );
 				break;
 			case 'failed':
-				$note = __( 'Every check failed on the last run — check your AI provider key.', 'agentimus' );
+				$note = __( 'Every check failed on the last run — open Visibility → Citations to check the provider key and re-run.', 'agentimus' );
 				break;
 			case 'stale':
 				$note = sprintf(
@@ -884,7 +746,7 @@ final class Score {
 				}
 				break;
 			default: // 'never'.
-				$note = __( 'AI Visibility is set up — run a check to measure whether engines cite you.', 'agentimus' );
+				$note = __( 'Citation checks are set up — run one to measure whether engines cite you.', 'agentimus' );
 				break;
 		}
 
@@ -911,8 +773,11 @@ final class Score {
 		$out = array();
 
 		// Config gaps — reuse each readiness row's own fix + jump-to-fix action.
+		// 'off' rows are skipped with the passes: they carry no fix of their own,
+		// and the switched-off feature's warn row is already in this list — one
+		// switch must never queue two actions.
 		foreach ( $readiness as $r ) {
-			if ( 'pass' === $r['status'] ) {
+			if ( 'pass' === $r['status'] || 'off' === $r['status'] ) {
 				continue;
 			}
 			$out[] = array(
@@ -948,7 +813,7 @@ final class Score {
 				// own label stays accurate for every check, present and future.
 				'why'      => sprintf(
 					/* translators: 1: number of flagged posts/pages, 2: the check's warning label. */
-					_n( '%1$d item flags “%2$s” — open it to fix in the editor (its AI Readability panel).', '%1$d items flag “%2$s” — open one to fix in the editor (its AI Readability panel).', (int) $issue['count'], 'agentimus' ),
+					_n( '%1$d item flags “%2$s” — open it and the Agentimus box in the editor shows the fix.', '%1$d items flag “%2$s” — open one and the Agentimus box in the editor shows the fix.', (int) $issue['count'], 'agentimus' ),
 					(int) $issue['count'],
 					(string) $issue['label']
 				),
@@ -967,19 +832,19 @@ final class Score {
 				$out[] = array(
 					'id'       => 'visibility_failing',
 					'pillar'   => 'cited',
-					'title'    => __( 'AI Visibility is failing', 'agentimus' ),
-					'why'      => __( 'Every check failed on the last run — usually an expired or rate-limited provider key. Open AI Visibility to check the key and re-run.', 'agentimus' ),
+					'title'    => __( 'Citation checks are failing', 'agentimus' ),
+					'why'      => __( 'Every check failed on the last run — usually an expired or rate-limited provider key. Open Visibility → Citations to check the key and re-run.', 'agentimus' ),
 					'severity' => 'warn',
-					'action'   => array( 'label' => __( 'Open AI Visibility', 'agentimus' ), 'tab' => 'visibility' ),
+					'action'   => array( 'label' => __( 'Open Visibility', 'agentimus' ), 'tab' => 'visibility' ),
 				);
 			} elseif ( in_array( $state, array( 'unset', 'never' ), true ) ) {
 				$out[] = array(
 					'id'       => 'measure_setup',
 					'pillar'   => 'cited',
 					'title'    => __( 'Measure AI citations', 'agentimus' ),
-					'why'      => __( 'Set up AI Visibility (your own AI keys) to track whether engines mention and link to you over time.', 'agentimus' ),
+					'why'      => __( 'Set up citation checks (your own AI keys, under Visibility → Citations) to track whether engines mention and link to you over time.', 'agentimus' ),
 					'severity' => 'info',
-					'action'   => array( 'label' => __( 'Open AI Visibility', 'agentimus' ), 'tab' => 'visibility' ),
+					'action'   => array( 'label' => __( 'Open Visibility', 'agentimus' ), 'tab' => 'visibility' ),
 				);
 			}
 		}

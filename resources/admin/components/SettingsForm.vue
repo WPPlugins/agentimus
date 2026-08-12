@@ -3,16 +3,20 @@ import TagInput from './TagInput.vue';
 import SelectMenu from './SelectMenu.vue';
 import IpChecker from './IpChecker.vue';
 import ClientManager from './ClientManager.vue';
-import { bindDocEsc } from '../docEsc.js';
-import { confirm } from '../confirm.js';
-import { uaTip } from '../uaTip.js';
-import { formatDate, formatTime } from '../wpDate.js';
+import { bindDocEsc } from '../js/docEsc.js';
+import { confirm } from '../js/confirm.js';
+import { uaTip } from '../js/uaTip.js';
+import { formatDate, formatTime } from '../js/wpDate.js';
 
-import { groupIcon } from '../groupIcons.js';
+import { groupIcon } from '../js/groupIcons.js';
+import CloudflareCard from './CloudflareCard.vue';
+import BingCard from './BingCard.vue';
+import GoogleCard from './GoogleCard.vue';
+import McpServerCard from './McpServerCard.vue';
 
 export default {
   name: 'SettingsForm',
-  components: { TagInput, IpChecker, SelectMenu, ClientManager },
+  components: { TagInput, IpChecker, SelectMenu, ClientManager, CloudflareCard, BingCard, GoogleCard, McpServerCard },
   // The styled hover bubble (the admin's ONLY tooltip — native title="…" is banned:
   // it can't be themed, appears late, and truncates). Used by the Verified-bots chips.
   mixins: [uaTip],
@@ -52,7 +56,7 @@ export default {
     defaults: { type: Object, default: () => ({}) },
     llmsFullEstimate: { type: Object, default: () => ({}) },
   },
-  emits: ['save-profile', 'save-services', 'reset', 'reopen-wizard', 'clients-changed', 'flash'],
+  emits: ['save-profile', 'save-services', 'reset', 'reopen-wizard', 'clients-changed', 'flash', 'navigate'],
   data() {
     return {
       // Which settings group the sub-nav is showing. One group is visible at a
@@ -70,35 +74,6 @@ export default {
       verAddBusy: false, // Probing the ranges URL server-side before accepting it.
       verAddError: '', // The probe's verdict when the URL didn't check out.
       digestTestSending: false, // The weekly-email "send a test" button's in-flight lock.
-      // The Cloudflare data source (Data sources group). Status is fetched lazily,
-      // the first time that group is opened — most visits never need it.
-      cf: null, // The /cloudflare status payload, or null before the first load.
-      cfToken: '', // The paste field. Sent once on Connect, then cleared — never stored client-side.
-      cfConnecting: false,
-      cfDisconnecting: false,
-      cfError: '', // The last connect/disconnect failure, shown above the field.
-      cfJustConnected: false, // Shows the "first numbers are in" pointer right after a connect.
-      cfChecked: false, // False until the first status read answers — the UI must not claim "Not connected" while still asking.
-      cfConflicts: [], // EVERY active conflict, hidden-on-log or not — this ledger empties only when situations really end.
-      bing: null, // Bing connection status (never the key).
-      bingChecked: false, // Same three-state honesty as the Cloudflare rail.
-      bingCode: '', // The msvalidate paste field; cleared after save.
-      bingKey: '', // The API key paste field. Sent once on Connect, then cleared.
-      bingSavingCode: false,
-      bingConnecting: false,
-      bingDisconnecting: false,
-      bingError: '',
-      bingJustConnected: false,
-      google: null, // Google connection status (never the key).
-      googleChecked: false,
-      googleKey: '', // The service-account JSON — read from the chosen file (or pasted). Sent once on Connect, then cleared.
-      googleKeyName: '', // The chosen file's name, so the row shows what was picked.
-      googleFileError: '',
-      googlePasteOpen: false, // The paste fallback, for anyone who can't reach the file.
-      googleConnecting: false,
-      googleDisconnecting: false,
-      googleError: '',
-      googleJustConnected: false,
       typeQuery: '',
       catQuery: '',
       nsQuery: '',
@@ -109,144 +84,24 @@ export default {
       showAdvanced: !!(this.settings && (this.settings.oauth_auth_server || '').trim()),
       oauthChecking: false,
       oauthCheck: null,
-      mcpCopied: false,
-      // The connection token (the primary connect path). `mcpTokenPlain` holds the
-      // plaintext for THIS page life only — the server keeps a fingerprint and can
-      // never show it again, so a reload legitimately loses it.
-      mcpToken: null,
-      mcpTokenPlain: '',
-      mcpTokenScope: 'read',
-      mcpTokenBusy: false,
-      mcpTokenError: '',
-      mcpTokenCopied: false,
-      // Connected agents — the OAuth grants the owner approved on the consent
-      // page. Each carries its own scope and its own revoke.
-      oauthGrants: [],
-      oauthBusy: '',
-      oauthError: '',
-      // The live last-call fact from /mcp-status; overrides the page-load copy.
-      mcpLiveLastCall: null,
-      // Which assistant's setup steps the help fold is showing.
-      mcpSetupPick: 'claude',
-      mcpRecipeCopied: false,
-      mcpCardCopied: '',
-      // The MCP connect helper. The pasted/minted application password lives ONLY
-      // in this component's state — never saved, never sent anywhere except into
-      // the config text the user copies. Navigating away forgets it.
-      mcpClient: 'claude-desktop',
-      mcpKeyName: 'Claude Desktop', // follows the picker until the user edits it
-      mcpKeyNameTouched: false,
-      mcpPassword: '',
-      mcpKeyCreating: false,
-      mcpKeyError: '',
-      mcpKeyWarn: '', // the duplicate-name case — a warning with a way out, not a failure
-      mcpKeyWarnOpen: false, // the "?" dialog carrying that warning's full story
-      mcpScopeOpen: false, // the "?" dialog behind the key-scope fact in the step head
-      mcpKeyCreated: '', // name of the key just minted — powers the "shown once" note
-      mcpKeyCopied: false,
-      mcpSnippetCopied: false,
-      mcpSnippetOpen: false, // the raw config, collapsed by default — most people just copy
-      // The live status probe. 'checking' until the browser has asked the endpoint;
-      // the saved-state snapshot is what separates "off until you save" from "down".
-      mcpProbe: 'checking',
-      mcpSavedEnabled: false,
-      mcpTestRunning: false,
-      mcpTestChecks: [],
     };
   },
   mounted() {
     window.addEventListener('resize', this.updateScrollHint);
-    window.addEventListener('focus', this.onWindowFocus);
-    document.addEventListener('visibilitychange', this.onWindowFocus);
-    // Status probe for the MCP card — only meaningful for the SAVED state; a
-    // freshly flipped toggle shows "turns on when you save" instead.
-    this.mcpSavedEnabled = !!(this.settings && this.settings.enable_mcp_server);
-    if (this.mcpSavedEnabled) {
-      this.probeMcpStatus();
-      this.loadMcpToken();
-      this.loadOauthGrants();
-    }
   },
   beforeUnmount() {
     window.removeEventListener('resize', this.updateScrollHint);
-    window.removeEventListener('focus', this.onWindowFocus);
-    document.removeEventListener('visibilitychange', this.onWindowFocus);
     if (this._unEscReset) this._unEscReset();
-    if (this._unEscTaken) this._unEscTaken();
-    if (this._unEscScope) this._unEscScope();
   },
   watch: {
-    // The Cloudflare status is only visible inside this group, so it loads on
-    // first arrival. No re-fetch-on-return tricks needed: the warnings list
-    // shows every ACTIVE conflict whether or not the owner hid its pin on the
-    // Request Log, so a hide over there cannot make this list stale — the set
-    // only changes when a situation starts or really ends.
-    group(key) {
-      if (key === 'sources' && !this.cf) this.loadCloudflare();
-      if (key === 'sources' && !this.bing) this.loadBing();
-      if (key === 'sources' && !this.google) this.loadGoogle();
-    },
     // Document-level Esc while the reset dialog is open — the panel-scoped
     // handler dies as soon as focus leaves the panel (e.g. a backdrop click).
     showReset(open) {
       if (this._unEscReset) this._unEscReset();
       this._unEscReset = open ? bindDocEsc(() => this.closeReset()) : null;
     },
-    // A finished save is the moment the MCP switch actually takes effect — refresh
-    // the saved-state snapshot and re-probe, so the status line follows reality.
-    busy(now, was) {
-      if (was && !now) {
-        this.mcpSavedEnabled = !!(this.settings && this.settings.enable_mcp_server);
-        if (this.mcpSavedEnabled) {
-          this.probeMcpStatus();
-          this.loadMcpToken();
-          this.loadOauthGrants();
-        }
-      }
-    },
-    // Same catch-up rule as the Agent Access screen: arriving at Settings re-reads
-    // the token's metadata, so "Not used yet" / "Last used…" tells today's truth,
-    // not the page-load's. (The plaintext is untouched — it only exists at creation.)
-    active(on) {
-      if (!on || !this.mcpSavedEnabled) return;
-      this.loadMcpToken();
-      this.loadOauthGrants(); // A connect approved in another tab shows up on arrival.
-    },
-    // Turning the write tier off must not leave a "read and write" choice
-    // selected — the walls moved, so the key's request follows them down.
-    'settings.enable_agent_writes'(on) {
-      if (!on && 'write' === this.mcpTokenScope) this.mcpTokenScope = 'read';
-    },
-    // A different key invalidates any test verdict on screen.
-    mcpPassword() {
-      this.mcpTestChecks = [];
-    },
-    // Doc-level Esc for the duplicate-name explainer, same convention as every
-    // dialog here — a panel-scoped handler dies as soon as focus leaves it.
-    mcpKeyWarnOpen(open) {
-      if (this._unEscTaken) this._unEscTaken();
-      this._unEscTaken = open ? bindDocEsc(() => { this.mcpKeyWarnOpen = false; }) : null;
-    },
-    mcpScopeOpen(open) {
-      if (this._unEscScope) this._unEscScope();
-      this._unEscScope = open ? bindDocEsc(() => { this.mcpScopeOpen = false; }) : null;
-    },
   },
   computed: {
-    // The service account's address, read out of the pasted key file in the
-    // browser (nothing is sent). It is what Search Console must be told about,
-    // and it is otherwise buried in a wall of JSON — the step people get stuck
-    // on. A half-typed or wrong-shaped paste simply yields '' rather than throwing.
-    googleKeyEmail() {
-      const raw = (this.googleKey || '').trim();
-      if (raw.length < 20 || raw[0] !== '{') return '';
-      try {
-        const data = JSON.parse(raw);
-        return data && data.type === 'service_account' && data.client_email ? String(data.client_email) : '';
-      } catch (e) {
-        return ''; // Still typing, or not a key file — say nothing rather than guess.
-      }
-    },
     // The Verified-bots registry as one list: built-ins (toggleable) then the owner's
     // custom entries (removable). Mirrors VerifierRegistry::entries() server-side.
     verifierRows() {
@@ -334,334 +189,6 @@ export default {
     // The connection-token cards. Each says how one client is added; the ones
     // needing OAuth (Wave 2) are listed as coming, not hidden — the owner should
     // see the whole map. `cmd` cards copy a line; `deep` cards open the editor.
-    mcpConnectCards() {
-      const url = (this.mcpServer && this.mcpServer.endpoint) || '';
-      const tok = this.mcpTokenPlain;
-      const auth = tok ? `Authorization: Bearer ${tok}` : 'Authorization: Bearer <TOKEN>';
-      return [
-        {
-          key: 'claude-code',
-          label: 'Claude Code',
-          kind: 'Terminal',
-          steps: ['Copy the command.', 'Run it in your terminal. Done.'],
-          copy: `claude mcp add --transport http agentimus ${url} --header "${auth}"`,
-        },
-        {
-          key: 'claude-desktop',
-          label: 'Claude Desktop',
-          kind: 'App',
-          steps: ['Settings → Connectors → Add custom connector.', 'Paste the address, then add the token when asked.'],
-          copy: url,
-        },
-        {
-          key: 'cursor',
-          label: 'Cursor',
-          kind: 'Editor',
-          steps: ['Click the button — Cursor opens, already filled in.', 'Confirm the install inside Cursor.'],
-          deeplink: this.cursorDeeplink,
-          deeplinkLabel: 'Add to Cursor',
-          note: 'Needs a recent Cursor — old versions ignore the button and show nothing.',
-        },
-        {
-          key: 'vscode',
-          label: 'VS Code',
-          kind: 'Editor',
-          steps: ['Click the button — VS Code opens, already filled in.', 'Confirm the install inside VS Code.'],
-          deeplink: this.vscodeDeeplink,
-          deeplinkLabel: 'Add to VS Code',
-        },
-        {
-          key: 'claude-ai',
-          label: 'Claude on claude.ai',
-          kind: 'Web · Mobile',
-          soon: 'Coming next: connect with a one-time approval — no token to paste.',
-        },
-        {
-          key: 'chatgpt',
-          label: 'ChatGPT',
-          kind: 'Web',
-          soon: 'Coming next: connect with a one-time approval — no token to paste.',
-        },
-        {
-          key: 'other',
-          label: 'Any MCP client',
-          kind: 'Generic',
-          steps: ['Server address: the line below.', `Send the token as ${auth}`],
-          copy: url,
-        },
-      ];
-    },
-    // One line per assistant that can reach this site — OAuth grants first
-    // (each its own identity), then the shared token as one row. The card's
-    // whole point: every key that opens the door is listed in ONE place, with
-    // the same exit next to it.
-    mcpConnections() {
-      const rows = this.oauthGrants.map((g) => ({
-        kind: 'grant',
-        id: g.clientId,
-        name: g.name,
-        host: g.host,
-        when: this.grantWhen(g),
-        live: !!g.lastUsed,
-        scope: g.scope,
-        grant: g,
-      }));
-      if (this.mcpToken) {
-        rows.push({
-          kind: 'token',
-          id: 'shared-token',
-          name: 'Shared token',
-          host: 'any assistant holding it',
-          when: this.mcpTokenLastUsedText
-            ? `Created ${this.mcpTokenCreatedText} · ${this.mcpTokenLastUsedText.replace(/^Last used /, 'last used ')}`
-            : `Created ${this.mcpTokenCreatedText} · not used yet`,
-          live: !!(this.mcpToken && this.mcpToken.last_used_at),
-          scope: this.mcpToken.scope,
-        });
-      }
-      return rows;
-    },
-    // "Running · 15 tools · last call 2 minutes ago" — the three status facts
-    // that used to be spread over a strip, a paragraph and a hint.
-    mcpToolCount() {
-      const n = this.mcpServer && this.mcpServer.toolCount;
-      return Number.isFinite(n) && n > 0 ? n : 0;
-    },
-    // The setup recipe for the assistant picked in the help fold. Most entries
-    // are now "paste the address" — that is what OAuth bought us — so the
-    // token only appears where a client genuinely can't ask for approval.
-    mcpRecipe() {
-      const url = (this.mcpServer && this.mcpServer.endpoint) || '';
-      const tok = this.mcpTokenPlain;
-      const map = {
-        claude: {
-          title: 'Claude — web, desktop, mobile',
-          steps: [
-            'Settings → Connectors → Add custom connector.',
-            'Paste the address above. Claude opens a page on this site asking for your approval.',
-            'Approve, and Claude appears in Connected assistants.',
-          ],
-        },
-        'claude-code': {
-          title: 'Claude Code — terminal',
-          steps: ['Run this command.', 'Start Claude Code — it sends you here to approve.'],
-          copy: `claude mcp add --transport http agentimus ${url}`,
-        },
-        cursor: {
-          title: 'Cursor — editor',
-          steps: [
-            'Settings → MCP → add a server with the address above, no key.',
-            'Ask Cursor something about your site; it shows an Authenticate button.',
-            'Approve here, and Cursor is connected.',
-          ],
-          note: 'Needs a recent Cursor — old versions ignore MCP install links and show nothing.',
-        },
-        vscode: {
-          title: 'VS Code — editor',
-          steps: [
-            'Command Palette → MCP: Add Server → HTTP → paste the address above.',
-            'Confirm, then approve here when it asks.',
-          ],
-        },
-        chatgpt: {
-          title: 'ChatGPT — web, desktop & Codex',
-          steps: [
-            'In ChatGPT: Settings → Security → turn on “Developer mode”. It unlocks custom connectors (ChatGPT pauses its memory feature while it is on).',
-            'Plugins → the “+” button → paste the address above, keep Authentication on “OAuth”, and Create.',
-            '“Sign in with Agentimus” opens a page on this site — approve, and ChatGPT appears in Connected assistants.',
-            'Codex can’t ask for approval: create a token under “Shared token” below and send it as this header.',
-          ],
-          copy: tok ? `Authorization: Bearer ${tok}` : 'Authorization: Bearer <create a token below>',
-          note: 'Site behind Cloudflare? Free-plan “Bot Fight Mode” blocks ChatGPT’s calls with a 403 — turn it off for this to work. Verified July 2026.',
-        },
-        other: {
-          title: 'Any MCP client',
-          steps: [
-            'Give it the address above, over HTTP transport.',
-            'If it can ask for approval, it sends you here. If it cannot, create one under “Shared token” below and send it as a Bearer header.',
-          ],
-          copy: tok ? `Authorization: Bearer ${tok}` : '',
-        },
-      };
-      return map[this.mcpSetupPick] || map.claude;
-    },
-    // Cursor takes base64-encoded JSON; VS Code takes URL-encoded JSON. Both
-    // carry the header so the client arrives already authenticated.
-    mcpDeeplinkConfig() {
-      return {
-        type: 'http',
-        url: (this.mcpServer && this.mcpServer.endpoint) || '',
-        headers: { Authorization: `Bearer ${this.mcpTokenPlain}` },
-      };
-    },
-    cursorDeeplink() {
-      if (!this.mcpTokenPlain) return '';
-      const json = JSON.stringify(this.mcpDeeplinkConfig);
-      let b64;
-      try {
-        b64 = btoa(json);
-      } catch (e) {
-        b64 = btoa(unescape(encodeURIComponent(json)));
-      }
-      return `cursor://anysphere.cursor-deeplink/mcp/install?name=agentimus&config=${encodeURIComponent(b64)}`;
-    },
-    vscodeDeeplink() {
-      if (!this.mcpTokenPlain) return '';
-      const cfg = encodeURIComponent(JSON.stringify({ name: 'agentimus', ...this.mcpDeeplinkConfig }));
-      return `vscode:mcp/install?${cfg}`;
-    },
-    // "Read and write" can only be offered when the write tier is actually on —
-    // the token is a door key, the settings are the walls.
-    mcpWritesAvailable() {
-      return !!this.settings.enable_agent_writes;
-    },
-    mcpTokenCreatedText() {
-      if (!this.mcpToken) return '';
-      return formatDate(new Date(this.mcpToken.created_at * 1000));
-    },
-    // The line ThinkRank can't print: our own request log knows who called last.
-    mcpTokenLastUsedText() {
-      if (!this.mcpToken || !this.mcpToken.last_used_at) return '';
-      const who = (this.mcpToken.last_used_ua || '').trim();
-      const when = this.relTime(new Date(this.mcpToken.last_used_at * 1000).toISOString());
-      return who ? `Last used ${when} by ${who}` : `Last used ${when}`;
-    },
-    mcpClients() {
-      // Desktop-app agents lead (most Agentimus owners aren't coders), the
-      // developer CLIs follow. Code editors (Cursor, VS Code, Windsurf) are
-      // deliberately not featured — their users are served by "Other tools",
-      // and the manual keeps per-editor recipes. keyName is the suggested
-      // application-password name where the tab label is too compound for one.
-      return [
-        { key: 'claude-desktop', label: 'Claude Desktop' },
-        { key: 'codex', label: 'ChatGPT / Codex', keyName: 'Codex' },
-        { key: 'claude-code', label: 'Claude Code' },
-        { key: 'other', label: 'Other tools' },
-      ];
-    },
-    mcpAppPw() {
-      return (this.mcpServer && this.mcpServer.appPasswords) || {};
-    },
-    mcpUsername() {
-      return (this.mcpServer && this.mcpServer.username) || 'YOUR-USERNAME';
-    },
-    // WordPress shows application passwords as "xxxx xxxx xxxx …" and ignores the
-    // spaces when checking them — strip them so the header is canonical.
-    mcpPasswordClean() {
-      return (this.mcpPassword || '').replace(/\s+/g, '');
-    },
-    // "Basic <this>" — base64 of user:password, computed locally. btoa() rejects
-    // characters above U+00FF (a non-ASCII username), so fall back through a
-    // UTF-8 byte encoding, which is what the server decodes anyway.
-    mcpAuthB64() {
-      if (!this.mcpPasswordClean) return '';
-      const raw = `${this.mcpUsername}:${this.mcpPasswordClean}`;
-      try {
-        return btoa(raw);
-      } catch (e) {
-        return btoa(unescape(encodeURIComponent(raw)));
-      }
-    },
-    // The placeholder keeps an uncredentialed snippet honest: it's visibly not a
-    // value, and the nudge under the box says how to fill it.
-    mcpAuthShown() {
-      return this.mcpAuthB64 || '<KEY>';
-    },
-    mcpSnippet() {
-      const url = (this.mcpServer && this.mcpServer.endpoint) || '';
-      const auth = this.mcpAuthShown;
-      switch (this.mcpClient) {
-        case 'claude-code':
-          return `claude mcp add --transport http agentimus ${url} \\\n  --header "Authorization: Basic ${auth}"`;
-        case 'claude-desktop':
-          // Desktop's connector UI can't send a login header (OAuth only), so this
-          // rides the mcp-remote bridge. The header value goes through env with NO
-          // space after the colon in args — Claude Desktop on Windows mangles
-          // spaces inside args (documented mcp-remote workaround); env is safe.
-          return [
-            '{',
-            '  "mcpServers": {',
-            '    "agentimus": {',
-            '      "command": "npx",',
-            '      "args": [',
-            '        "-y", "mcp-remote",',
-            `        "${url}",`,
-            '        "--header", "Authorization:${AGENTIMUS_AUTH}"',
-            '      ],',
-            `      "env": { "AGENTIMUS_AUTH": "Basic ${auth}" }`,
-            '    }',
-            '  }',
-            '}',
-          ].join('\n');
-        case 'codex':
-          return `[mcp_servers.agentimus]\nurl = "${url}"\nhttp_headers = { "Authorization" = "Basic ${auth}" }`;
-        default:
-          return [
-            'Transport   Streamable HTTP (MCP)',
-            `URL         ${url}`,
-            'Auth        HTTP Basic — WordPress username + application password',
-            `Header      Authorization: Basic ${auth}`,
-            '',
-            'Tool only speaks stdio? Bridge it:',
-            `  npx -y mcp-remote ${url} --header "Authorization: Basic ${auth}"`,
-          ].join('\n');
-      }
-    },
-    mcpClientLabel() {
-      const c = this.mcpClients.find((x) => x.key === this.mcpClient);
-      return c ? c.label : 'AI tool';
-    },
-    // Plain-HTTP endpoints trip two different wires — most MCP clients refuse
-    // insecure remote hosts, and WordPress won't issue application passwords
-    // without TLS off a local machine — so say it once, up front.
-    mcpEndpointInsecure() {
-      return /^http:\/\//i.test((this.mcpServer && this.mcpServer.endpoint) || '');
-    },
-    // Generic on purpose: the active tab already names the tool, and the step
-    // head says "Copy the setup" — repeating the client name here was noise.
-    mcpCopyLabel() {
-      return this.mcpClient === 'other' ? 'Copy the connection facts' : 'Copy the setup';
-    },
-    // What the status strip shows. 'unsaved' wins over the probe: the switch only
-    // takes effect on save, and claiming "running"/"down" before that would lie
-    // in one direction or the other.
-    mcpStatus() {
-      if (this.settings && this.settings.enable_mcp_server && !this.mcpSavedEnabled) return 'unsaved';
-      return this.mcpProbe;
-    },
-    // "Last AI tool call: 2 hours ago — key “Claude Code” (admin)." — from Agent
-    // access, external clients only (credentialed runs). Silent when the site
-    // can't know (no Abilities API hooks): absence of a claim, not a claim of absence.
-    mcpLastCallText() {
-      const l = this.mcpLiveLastCall || (this.mcpServer && this.mcpServer.lastToolCall);
-      if (!l || !l.known) return '';
-      if (!l.call) return 'No AI client has called a tool yet.';
-      const key = l.call.key ? `key “${l.call.key}”` : 'a since-revoked key';
-      const user = l.call.user ? ` (${l.call.user})` : '';
-      return `Last AI tool call: ${this.relTime(l.call.at)} — ${key}${user}.`;
-    },
-    // The same fact, shortened for the status rail: the rail is scanned, not
-    // read, so it carries when and who — the full sentence lives in the log.
-    mcpRailCallText() {
-      const l = this.mcpLiveLastCall || (this.mcpServer && this.mcpServer.lastToolCall);
-      if (!l || !l.known) return '';
-      if (!l.call) return 'no assistant has called yet';
-      const who = l.call.key ? ` by ${l.call.key}` : '';
-      return `last call ${this.relTime(l.call.at)}${who}`;
-    },
-    // Where the config goes and what to do next — the part each tool does differently.
-    mcpSnippetHint() {
-      switch (this.mcpClient) {
-        case 'claude-code':
-          return 'Run this in a terminal. Add --scope user to connect it in every folder, not just the current one.';
-        case 'claude-desktop':
-          return 'Add this to claude_desktop_config.json (Claude Desktop → Settings → Developer → Edit Config), merge into "mcpServers" if the file already has servers, and restart the app. Needs Node.js — Desktop can’t send a login header itself, so the small mcp-remote bridge carries it.';
-        case 'codex':
-          return 'Add this to ~/.codex/config.toml — the one file covers the Codex CLI, the IDE extension, and Codex in the ChatGPT desktop app (needs a recent Codex; older versions had no HTTP server support). Inside a session, /mcp shows whether it connected.';
-        default:
-          return 'Any MCP client that speaks Streamable HTTP and can send a header connects with these facts; the bridge line covers tools that only launch local (stdio) servers.';
-      }
-    },
     // ------------------------------------------------------------------------
     // The settings page is split into a few labelled groups, shown one at a time
     // via the sub-nav. Order runs broad → specific: what you publish, who you
@@ -670,8 +197,8 @@ export default {
       return [
         { key: 'identity', label: 'Identity', hint: 'Who owns this site' },
         { key: 'discovery', label: 'Discovery', hint: 'Files & data AI can read' },
-        { key: 'access', label: 'AI access', hint: 'What bots may do — and who to block' },
-        { key: 'exposure', label: 'Exposure', hint: 'Limit what your site reveals to bots & scanners' },
+        { key: 'access', label: 'AI access', hint: 'What crawlers may do — and who to block' },
+        { key: 'exposure', label: 'Exposure', hint: 'Limit what your site reveals to crawlers & scanners' },
         { key: 'sources', label: 'Data sources', hint: 'Outside services Agentimus reads from — optional, read-only' },
         { key: 'advanced', label: 'Advanced', hint: 'Trust, developer & maintenance' },
       ];
@@ -680,6 +207,16 @@ export default {
     activeGroupHint() {
       const g = this.groups.find((x) => x.key === this.group);
       return g ? g.hint : '';
+    },
+    // The owner's own list, then the ones plugins offered — two groups rather
+    // than one mixed grid. A border alone made the odd card out look like a
+    // rendering glitch; a labelled group under a rule says what it is. Empty
+    // groups drop out, so a site with no integrations never sees the heading.
+    typeGroups() {
+      return [
+        { key: 'own', label: '', types: this.filteredPostTypes.filter((pt) => !pt.forced) },
+        { key: 'plugin', label: 'Offered by plugins', types: this.filteredPostTypes.filter((pt) => pt.forced) },
+      ].filter((g) => g.types.length);
     },
     filteredPostTypes() {
       const q = this.typeQuery.trim().toLowerCase();
@@ -691,15 +228,21 @@ export default {
           (pt.source && pt.source.toLowerCase().includes(q)),
       );
     },
+    // Everything actually advertised — the owner's picks PLUS the plugin-offered
+    // types they have not refused. Counting only post_types read "3 / 8" on a
+    // site advertising four.
     selectedTypeCount() {
-      const sel = Array.isArray(this.settings.post_types) ? this.settings.post_types : [];
-      const slugs = this.postTypes.map((p) => p.slug);
-      return sel.filter((s) => slugs.includes(s)).length;
+      return this.postTypes.filter((pt) => this.typeShowsOn(pt)).length;
     },
     // The read capabilities the CURRENT selection advertises — computed exactly like
     // the discovery adapter does (type REST bases first, then the union of their
     // public taxonomies' bases, deduped), so this preview and the Discovery hub can
     // never disagree. Types the payload marks non-advertising (no restBase) add nothing.
+    // The types a plugin switched on, by name — for the one line under the grid
+    // that explains the dashed cards.
+    forcedTypes() {
+      return (this.postTypes || []).filter((p) => p.forced).map((p) => p.label);
+    },
     advertisedCapabilities() {
       const sel = Array.isArray(this.settings.post_types) ? this.settings.post_types : [];
       const bases = [];
@@ -796,7 +339,7 @@ export default {
         .filter(([, token]) => !hit(token, allowed) && hit(token, blocked))
         .map(([name, token]) => `${name} (you block ${token})`);
       if (!hidden.length) return '';
-      return ` Hidden by your own bot policy right now: ${hidden.join(', ')} — that agent does the reading, so its button would only ever fail. Unblock it, or add it to your always-allowed list, to show the button.`;
+      return ` Hidden by your own crawler rules right now: ${hidden.join(', ')} — that is the reader the assistant sends to fetch your page, so its button would only ever fail. Unblock it, or add it to your always-allowed list, to show the button.`;
     },
     features() {
       // Plain-language labels; the real filename/term stays in the hint so it's
@@ -805,13 +348,13 @@ export default {
         { key: 'enable_llms_txt', label: 'AI page guide', hint: 'A plain map of your pages, topics and recent posts for assistants. (file: llms.txt)' },
         { key: 'enable_llms_full', label: 'Full text for AI', hint: 'Bundles your pages and recent posts into one document an assistant can read in a single pass. (file: llms-full.txt)' },
         { key: 'enable_markdown', label: 'Plain-text versions', hint: 'Lets assistants fetch a clean text version of any included page — add .md to its URL.' },
-        { key: 'enable_robots', label: 'Crawler rules', hint: 'States your preferences to crawlers and blocks known AI-training bots by name. (file: robots.txt)' },
+        { key: 'enable_robots', label: 'Crawler rules', hint: 'States your preferences to crawlers and blocks known AI-training crawlers by name. (file: robots.txt)' },
         { key: 'enable_schema', label: 'Rich data for search', hint: 'Adds structured data search engines and assistants understand (JSON-LD). Leave off if your SEO plugin already does this.' },
         { key: 'enable_page_checks', label: 'AI readability tips', hint: 'Adds an “AI Readability” panel in the post editor with per-page tips (headings, summary, thin content, image alt). Editor-only — nothing is shown to visitors.' },
         { key: 'enable_share_copy', label: 'Share drafts', hint: 'Adds a “Share” tab in the post editor with ready-to-post drafts for X, Facebook, LinkedIn, WhatsApp, Telegram and Reddit — written from the post itself, polished with AI per card if a provider is set up. Editor-only; nothing is ever posted for you.' },
         { key: 'enable_ask_ai', label: 'Ask-AI buttons', hint: 'A small “Ask AI about this post” row after each post: one click opens ChatGPT, Claude, Perplexity, Google AI Mode or Grok pre-filled with the post’s address — and the assistant’s visit shows up in your request log. Plain links, no script; nothing is sent until a reader clicks.' + this.askAiPolicyNote },
         // Citation checks deliberately have NO row here: their key hangs inside
-        // their own door — the Citations tab on the always-on AI Visibility
+        // their own door — the Citations tab on the always-on Visibility
         // screen — exactly like the data sources activate by their own setup.
         { key: 'enable_sitemap', label: 'Sitemap', hint: 'With no SEO plugin installed, Agentimus serves your sitemap — including the last-changed dates WordPress core’s own leaves out. With an SEO plugin, it steps aside and only fills the gap when nothing else provides one.' },
         { key: 'enable_changes', label: 'Change feed', hint: 'A JSON feed of recently added or updated pages so assistants can re-check just what changed, instead of re-reading your whole site. (file: agentimus-changes.json)' },
@@ -840,7 +383,7 @@ export default {
         {
           key: 'tidy_head_links',
           label: 'Tidy page-head links',
-          hint: 'Removes a few rarely-used auto-generated links from your pages’ source code (the short-link and oEmbed embed links), trimming the technical footprint bots scrape. No effect on how your pages look or rank.',
+          hint: 'Removes a few rarely-used auto-generated links from your pages’ source code (the short-link and oEmbed embed links), trimming the technical footprint crawlers scrape. No effect on how your pages look or rank.',
         },
         {
           key: 'disable_xmlrpc',
@@ -908,7 +451,7 @@ export default {
       if (!this.settings.enable_ai_header && !this.settings.enable_tdmrep) {
         return 'robots.txt is only a request a crawler can ignore. Turn on a channel below to also publish your choice as a standardized signal that’s harder to skip.';
       }
-      return 'robots.txt is only a request a crawler can ignore — so your “no AI training” choice also goes out in the standardized signals below, which are harder for a bot to skip.';
+      return 'robots.txt is only a request a crawler can ignore — so your “no AI training” choice also goes out in the standardized signals below, which are harder for a crawler to skip.';
     },
     isOrg() {
       return this.identity.entity_type !== 'Person';
@@ -1163,566 +706,6 @@ export default {
       if (i === -1) arr.push(name);
       else arr.splice(i, 1);
     },
-    // ── Cloudflare data source ─────────────────────────────────────────────
-    async loadCloudflare() {
-      if (!this.api) return;
-      try {
-        this.cf = await this.api.getCloudflareStatus();
-      } catch (e) {
-        // Leave cf null — the card renders its connect state; a failed status
-        // read is not worth a banner.
-      } finally {
-        this.cfChecked = true;
-      }
-      this.loadCfConflicts();
-    },
-    // The full ledger: visible AND hidden conflicts, warns first. Hiding a pin
-    // on the Request Log is a display choice over there — it never removes a
-    // conflict from here; only a really-ended situation does.
-    async loadCfConflicts() {
-      if (!this.api || !this.cf || !this.cf.connected) {
-        this.cfConflicts = [];
-        return;
-      }
-      try {
-        const s = await this.api.getCloudflareSummary(7);
-        const shown = (s.conflicts || []).map((c) => ({ ...c, hiddenOnLog: false }));
-        const hidden = (s.hiddenConflicts || []).map((c) => ({ ...c, hiddenOnLog: true }));
-        this.cfConflicts = [...shown, ...hidden].sort(
-          (a, b) => (a.level === 'warn' ? 0 : 1) - (b.level === 'warn' ? 0 : 1)
-        );
-      } catch (e) {
-        this.cfConflicts = [];
-      }
-    },
-    async connectCloudflare() {
-      const token = this.cfToken.trim();
-      if (!token || this.cfConnecting || !this.api) return;
-      this.cfConnecting = true;
-      this.cfError = '';
-      try {
-        // The server verifies the token, finds the zone, then runs a first poll
-        // inline — so success means there are already numbers to look at.
-        this.cf = await this.api.connectCloudflare(token);
-        this.cfToken = '';
-        this.cfJustConnected = true;
-      } catch (e) {
-        this.cfError = e && e.message ? e.message : 'Could not connect to Cloudflare.';
-      } finally {
-        this.cfConnecting = false;
-      }
-    },
-    async disconnectCloudflare() {
-      if (this.cfDisconnecting || !this.api) return;
-      const ok = await confirm({
-        title: 'Disconnect Cloudflare?',
-        message: 'Agentimus forgets the token and stops polling right away. The Cloudflare numbers already stored stay in your database, and reconnecting resumes where it left off.',
-        confirmLabel: 'Disconnect',
-        cancelLabel: 'Cancel',
-        tone: 'danger',
-      });
-      if (!ok) return;
-      this.cfDisconnecting = true;
-      this.cfError = '';
-      try {
-        this.cf = await this.api.disconnectCloudflare();
-        this.cfJustConnected = false;
-      } catch (e) {
-        this.cfError = e && e.message ? e.message : 'Could not disconnect.';
-      } finally {
-        this.cfDisconnecting = false;
-      }
-    },
-    // The last poll, in the site's own date/time format (never toLocale*).
-    cfPolledText() {
-      if (!this.cf || !this.cf.lastPollAt) return '';
-      const d = new Date(this.cf.lastPollAt * 1000);
-      return `${formatDate(d)} ${formatTime(d)}`;
-    },
-    // ── Bing data source ───────────────────────────────────────────────────
-    async loadBing() {
-      if (!this.api) return;
-      try {
-        this.bing = await this.api.getBingStatus();
-      } catch (e) {
-        // Leave bing null — a failed status read is not worth a banner.
-      } finally {
-        this.bingChecked = true;
-      }
-    },
-    async saveBingCode() {
-      const code = this.bingCode.trim();
-      if (!code || this.bingSavingCode || !this.api) return;
-      this.bingSavingCode = true;
-      this.bingError = '';
-      try {
-        this.bing = await this.api.saveBingCode(code);
-        this.bingCode = '';
-      } catch (e) {
-        this.bingError = (e && e.message) || 'Could not save the verification code.';
-      } finally {
-        this.bingSavingCode = false;
-      }
-    },
-    async connectBing() {
-      const key = this.bingKey.trim();
-      if (!key || this.bingConnecting || !this.api) return;
-      this.bingConnecting = true;
-      this.bingError = '';
-      try {
-        this.bing = await this.api.connectBing(key);
-        this.bingKey = '';
-        this.bingJustConnected = true;
-      } catch (e) {
-        this.bingError = (e && e.message) || 'Could not connect to Bing.';
-      } finally {
-        this.bingConnecting = false;
-      }
-    },
-    async loadGoogle() {
-      if (!this.api) return;
-      try {
-        this.google = await this.api.getGoogleStatus();
-      } catch (e) {
-        // Leave google null — a failed status read is not worth a banner.
-      }
-      this.googleChecked = true;
-    },
-    // Read the chosen key file in the browser. Nothing is uploaded: the text
-    // becomes the same value a paste would have produced, and only Connect
-    // sends it — to this site's own REST route.
-    readGoogleKeyFile(event) {
-      const file = event.target && event.target.files && event.target.files[0];
-      if (!file) return;
-      this.googleFileError = '';
-      if (file.size > 64 * 1024) {
-        this.googleFileError = 'That file is far larger than a service-account key. Choose the small .json file Google downloaded.';
-        return;
-      }
-      const reader = new FileReader();
-      reader.onload = () => {
-        this.googleKey = String(reader.result || '').trim();
-        this.googleKeyName = file.name;
-        this.googlePasteOpen = false;
-        if (!this.googleKeyEmail) {
-          this.googleFileError = 'That file doesn’t look like a service-account key — it should start with {"type": "service_account". Check you picked the JSON key, not another download.';
-        }
-      };
-      reader.onerror = () => {
-        this.googleFileError = 'That file could not be read. Try choosing it again.';
-      };
-      reader.readAsText(file);
-    },
-    async connectGoogle() {
-      const keyJson = this.googleKey.trim();
-      if (!keyJson || this.googleConnecting || !this.api) return;
-      this.googleConnecting = true;
-      this.googleError = '';
-      try {
-        this.google = await this.api.connectGoogle(keyJson);
-        this.googleKey = '';
-        this.googleKeyName = '';
-        this.googleFileError = '';
-        this.googlePasteOpen = false;
-        this.googleJustConnected = true;
-      } catch (e) {
-        this.googleError = (e && e.message) || 'Could not connect to Google.';
-      } finally {
-        this.googleConnecting = false;
-      }
-    },
-    async disconnectGoogle() {
-      if (this.googleDisconnecting || !this.api) return;
-      const ok = await confirm({
-        title: 'Disconnect Google?',
-        message: 'Agentimus forgets the service-account key and stops polling right away. The numbers already stored stay in your database — reconnecting is one paste.',
-        confirmLabel: 'Disconnect',
-        cancelLabel: 'Cancel',
-        tone: 'danger',
-      });
-      if (!ok) return;
-      this.googleDisconnecting = true;
-      this.googleError = '';
-      try {
-        this.google = await this.api.disconnectGoogle();
-        this.googleJustConnected = false;
-      } catch (e) {
-        this.googleError = (e && e.message) || 'Could not disconnect.';
-      } finally {
-        this.googleDisconnecting = false;
-      }
-    },
-    googlePolledText() {
-      if (!this.google || !this.google.lastPollAt) return '';
-      const d = new Date(this.google.lastPollAt * 1000);
-      return `${formatDate(d)} ${formatTime(d)}`;
-    },
-    async disconnectBing() {
-      if (this.bingDisconnecting || !this.api) return;
-      const ok = await confirm({
-        title: 'Disconnect Bing?',
-        message: 'Agentimus forgets the key and stops polling right away. The Bing numbers already stored stay in your database, and the printed verification tag stays too — reconnecting is one paste.',
-        confirmLabel: 'Disconnect',
-        cancelLabel: 'Cancel',
-        tone: 'danger',
-      });
-      if (!ok) return;
-      this.bingDisconnecting = true;
-      this.bingError = '';
-      try {
-        this.bing = await this.api.disconnectBing();
-        this.bingJustConnected = false;
-      } catch (e) {
-        this.bingError = (e && e.message) || 'Could not disconnect.';
-      } finally {
-        this.bingDisconnecting = false;
-      }
-    },
-    bingHost() {
-      const url = (this.bing && this.bing.siteUrl) || '';
-      return url.replace(/^https?:\/\//, '').replace(/\/$/, '');
-    },
-    bingPolledText() {
-      if (!this.bing || !this.bing.lastPollAt) return '';
-      const d = new Date(this.bing.lastPollAt * 1000);
-      return `${formatDate(d)} ${formatTime(d)}`;
-    },
-    async copyPlainText(text) {
-      if (!text) return false;
-      let ok = false;
-      // navigator.clipboard needs a secure context (HTTPS or localhost); on plain
-      // HTTP it's absent or throws, so fall back to the legacy execCommand path.
-      try {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(text);
-          ok = true;
-        }
-      } catch (e) { /* fall through */ }
-      if (!ok) {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.setAttribute('readonly', '');
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
-        document.body.removeChild(ta);
-      }
-      return ok;
-    },
-    async copyMcpEndpoint() {
-      if (!(await this.copyPlainText((this.mcpServer && this.mcpServer.endpoint) || ''))) return;
-      this.mcpCopied = true;
-      clearTimeout(this._mcpCopyTimer);
-      this._mcpCopyTimer = setTimeout(() => { this.mcpCopied = false; }, 2000);
-    },
-    /* ---- connected agents (OAuth grants) -------------------------------- */
-    async loadOauthGrants() {
-      try {
-        const res = await this.api.getOauthGrants();
-        this.oauthGrants = (res && res.grants) || [];
-      } catch (e) {
-        this.oauthGrants = [];
-      }
-    },
-    // One assistant out, the others untouched — the reason per-agent grants
-    // exist at all. Same danger dialog as the token's kill switch.
-    async confirmRevokeGrant(grant) {
-      const ok = await confirm({
-        title: `Disconnect ${grant.name}?`,
-        message: `${grant.name} loses access right away. Every other connected assistant keeps working. It can connect again by asking for your approval.`,
-        confirmLabel: 'Disconnect',
-        cancelLabel: 'Cancel',
-        tone: 'danger',
-      });
-      if (ok) this.revokeOauthGrant(grant);
-    },
-    async revokeOauthGrant(grant) {
-      if (this.oauthBusy) return;
-      this.oauthBusy = grant.clientId;
-      this.oauthError = '';
-      try {
-        const res = await this.api.revokeOauthGrant(grant.clientId);
-        this.oauthGrants = (res && res.grants) || [];
-      } catch (e) {
-        this.oauthError = e.message || 'Could not disconnect that assistant.';
-      } finally {
-        this.oauthBusy = '';
-      }
-    },
-    // "Approved today · last used 2 minutes ago" — one line, two facts, and it
-    // says "not used yet" rather than inventing a time.
-    grantWhen(grant) {
-      const approved = `Approved ${formatDate(new Date(grant.approved * 1000))}`;
-      if (!grant.lastUsed) return `${approved} · not used yet`;
-      return `${approved} · last used ${this.relTime(new Date(grant.lastUsed * 1000).toISOString())}`;
-    },
-
-    /* ---- connection token ---------------------------------------------- */
-    async loadMcpToken() {
-      try {
-        const res = await this.api.getMcpToken();
-        this.mcpToken = (res && res.token) || null;
-        if (this.mcpToken) this.mcpTokenScope = this.mcpToken.scope;
-      } catch (e) {
-        this.mcpToken = null;
-      }
-    },
-    // Create or rotate — the same act. Rotating ends every current connection,
-    // so the button that calls this says so.
-    async createMcpToken() {
-      if (this.mcpTokenBusy) return;
-      this.mcpTokenBusy = true;
-      this.mcpTokenError = '';
-      try {
-        const res = await this.api.createMcpToken(this.mcpTokenScope);
-        this.mcpTokenPlain = (res && res.plaintext) || '';
-        this.mcpToken = (res && res.token) || null;
-      } catch (e) {
-        this.mcpTokenError = e.message || 'Could not create the token.';
-      } finally {
-        this.mcpTokenBusy = false;
-      }
-    },
-    // Rotation is as final as disconnection for every currently connected
-    // assistant, so it earns the same dialog — and the warning lives THERE,
-    // not in a hint line beside the button.
-    async confirmRotateMcpToken() {
-      const ok = await confirm({
-        title: 'Rotate the connection token?',
-        message: 'Rotating ends every current connection at once. Assistants can only reconnect with the new token.',
-        confirmLabel: 'Rotate Token',
-        cancelLabel: 'Cancel',
-        tone: 'danger',
-      });
-      if (ok) this.createMcpToken();
-    },
-    // The kill switch goes through the shared danger dialog — a quiet inline
-    // confirm proved missable in the very first review walk.
-    async confirmRevokeMcpToken() {
-      const ok = await confirm({
-        title: 'Disconnect every assistant?',
-        message: 'The connection token stops working right away. Every assistant using it loses access until you create a new token.',
-        confirmLabel: 'Disconnect Everything',
-        cancelLabel: 'Cancel',
-        tone: 'danger',
-      });
-      if (ok) this.revokeMcpToken();
-    },
-    async revokeMcpToken() {
-      if (this.mcpTokenBusy) return;
-      this.mcpTokenBusy = true;
-      this.mcpTokenError = '';
-      try {
-        await this.api.revokeMcpToken();
-        this.mcpToken = null;
-        this.mcpTokenPlain = '';
-      } catch (e) {
-        this.mcpTokenError = e.message || 'Could not disconnect.';
-      } finally {
-        this.mcpTokenBusy = false;
-      }
-    },
-    async copyMcpTokenPlain() {
-      if (!(await this.copyPlainText(this.mcpTokenPlain))) return;
-      this.mcpTokenCopied = true;
-      clearTimeout(this._mcpTokenCopyTimer);
-      this._mcpTokenCopyTimer = setTimeout(() => { this.mcpTokenCopied = false; }, 2000);
-    },
-    async copyMcpRecipe() {
-      if (!(await this.copyPlainText(this.mcpRecipe.copy || ''))) return;
-      this.mcpRecipeCopied = true;
-      clearTimeout(this._mcpRecipeTimer);
-      this._mcpRecipeTimer = setTimeout(() => { this.mcpRecipeCopied = false; }, 2000);
-    },
-    async copyMcpCard(card) {
-      if (!card.copy || !(await this.copyPlainText(card.copy))) return;
-      this.mcpCardCopied = card.key;
-      clearTimeout(this._mcpCardCopyTimer);
-      this._mcpCardCopyTimer = setTimeout(() => { this.mcpCardCopied = ''; }, 2000);
-    },
-    async copyMcpSnippet() {
-      if (!(await this.copyPlainText(this.mcpSnippet))) return;
-      this.mcpSnippetCopied = true;
-      clearTimeout(this._mcpSnippetCopyTimer);
-      this._mcpSnippetCopyTimer = setTimeout(() => { this.mcpSnippetCopied = false; }, 2000);
-    },
-    // Copies the key exactly as the field shows it (spaces and all) — that's the
-    // form WordPress displays, and it signs in either way.
-    async copyMcpKey() {
-      if (!(await this.copyPlainText(this.mcpPassword))) return;
-      this.mcpKeyCopied = true;
-      clearTimeout(this._mcpKeyCopyTimer);
-      this._mcpKeyCopyTimer = setTimeout(() => { this.mcpKeyCopied = false; }, 2000);
-    },
-    onMcpKeyNameInput() {
-      this.mcpKeyNameTouched = true;
-      // The warning names a specific name; typing moved on from it.
-      this.mcpKeyWarn = '';
-      this.mcpKeyWarnOpen = false;
-    },
-    pickMcpClient(key) {
-      this.mcpClient = key;
-      // The key-name suggestion follows the picker (one key per tool, named after
-      // it, so revoking one later is unambiguous) — but never over a user's edit.
-      if (!this.mcpKeyNameTouched) {
-        const c = this.mcpClients.find((x) => x.key === key);
-        this.mcpKeyName = c && key !== 'other' ? (c.keyName || c.label) : 'AI tool';
-        this.mcpKeyWarn = ''; // the warning names a specific name; it moved on
-        this.mcpKeyWarnOpen = false;
-      }
-    },
-    // "2 hours ago" for the status strip — coarse on purpose; the precise
-    // timestamp lives one click away in Agent access.
-    relTime(iso) {
-      const t = Date.parse(iso || '');
-      if (!t) return 'recently';
-      const s = Math.max(0, (Date.now() - t) / 1000);
-      if (s < 90) return 'just now';
-      if (s < 3600) return `${Math.round(s / 60)} minutes ago`;
-      if (s < 172800) { const h = Math.round(s / 3600); return h === 1 ? '1 hour ago' : `${h} hours ago`; }
-      const d = Math.round(s / 86400);
-      return d < 30 ? `${d} days ago` : formatDate(new Date(t));
-    },
-    // Is the server actually answering? Asked over an AUTHENTICATED admin route
-    // (agentimus/v1/mcp-status) rather than an unauthenticated GET to the MCP endpoint
-    // itself: the endpoint correctly answers 401 to a credential-less request, which
-    // the browser logs as a red console error on every admin load. The status route
-    // reports the same liveness (is our MCP route registered?) server-side, with a
-    // clean 200 via the nonce — so the console stays quiet.
-    // Approving happens in ANOTHER window — the assistant's app, or a consent tab.
-    // So the moment this window gets focus back is exactly the moment the card is
-    // most likely to be lying. Cheaper and calmer than polling: no timers, no
-    // requests while the owner is elsewhere.
-    onWindowFocus() {
-      if (document.hidden || !this.active || !this.mcpSavedEnabled) return;
-      this.probeMcpStatus();
-      this.loadOauthGrants();
-      this.loadMcpToken();
-    },
-    async probeMcpStatus() {
-      this.mcpProbe = 'checking';
-      try {
-        const res = await this.api.getMcpStatus();
-        this.mcpProbe = res && res.running ? 'running' : 'unreachable';
-        // The probe carries the live last-call fact too, so the status rail
-        // stops quoting whatever was true when the page loaded.
-        if (res && res.lastToolCall) this.mcpLiveLastCall = res.lastToolCall;
-      } catch (e) {
-        this.mcpProbe = 'unreachable';
-      }
-    },
-    // The proof step: the exact calls an AI client makes — initialize, then
-    // tools/list on the returned session — with the key from step 2 and no
-    // cookies, so a pass means the server AND the credential both work.
-    async runMcpTest() {
-      if (this.mcpTestRunning || !this.mcpAuthB64) return;
-      this.mcpTestRunning = true;
-      const checks = [];
-      this.mcpTestChecks = checks;
-      const url = (this.mcpServer && this.mcpServer.endpoint) || '';
-      const headers = {
-        'Content-Type': 'application/json',
-        Accept: 'application/json, text/event-stream',
-        Authorization: `Basic ${this.mcpAuthB64}`,
-      };
-      const rpc = (id, method, params) => JSON.stringify({ jsonrpc: '2.0', id, method, params });
-      try {
-        let res = null;
-        try {
-          res = await fetch(url, {
-            method: 'POST', credentials: 'omit', headers,
-            body: rpc(1, 'initialize', {
-              protocolVersion: '2025-03-26',
-              capabilities: {},
-              clientInfo: { name: 'agentimus-settings-test', version: '1' },
-            }),
-          });
-        } catch (e) {
-          checks.push({ state: 'fail', label: 'Server reachable', note: 'the request never got an answer — is the site reachable from this browser?' });
-          return;
-        }
-        if (res.status === 404) {
-          checks.push({ state: 'fail', label: 'Server reachable', note: 'the address returned “not found” — save the settings with the switch on, then retry' });
-          return;
-        }
-        checks.push({ state: 'ok', label: 'Server reachable' });
-        if (res.status === 401 || res.status === 403) {
-          checks.push({ state: 'fail', label: 'Sign-in accepted', note: `the site refused this key — check the username (${this.mcpUsername}) and the key itself; a wrong username fails exactly like a wrong password` });
-          return;
-        }
-        checks.push({ state: 'ok', label: 'Sign-in accepted', note: `as ${this.mcpUsername}` });
-        let init = null;
-        try { init = await res.json(); } catch (e) { /* judged below */ }
-        if (!res.ok || !init || !init.result) {
-          checks.push({ state: 'fail', label: 'MCP handshake (initialize)', note: `unexpected answer (HTTP ${res.status})` });
-          return;
-        }
-        const server = init.result.serverInfo || {};
-        checks.push({ state: 'ok', label: 'MCP handshake (initialize)', note: [server.name, server.version].filter(Boolean).join(' ') });
-        let list = null;
-        try {
-          list = await fetch(url, {
-            method: 'POST', credentials: 'omit',
-            headers: {
-              ...headers,
-              'Mcp-Session-Id': res.headers.get('Mcp-Session-Id') || '',
-              'MCP-Protocol-Version': init.result.protocolVersion || '2025-03-26',
-            },
-            body: rpc(2, 'tools/list', {}),
-          });
-        } catch (e) { /* judged below */ }
-        let tools = null;
-        if (list && list.ok) {
-          try { tools = (await list.json()).result.tools; } catch (e) { /* judged below */ }
-        }
-        if (Array.isArray(tools)) {
-          checks.push({ state: 'ok', label: `Tools listed — ${tools.length} available to this user` });
-        } else {
-          checks.push({ state: 'fail', label: 'Tools listed', note: list ? `unexpected answer (HTTP ${list.status})` : 'the request never got an answer' });
-        }
-      } finally {
-        this.mcpTestRunning = false;
-      }
-    },
-    // Mint an application password for the signed-in user via core's own REST
-    // endpoint. Core returns the plaintext exactly once — it flows straight into
-    // the config below and nowhere else.
-    async createMcpKey() {
-      if (this.mcpKeyCreating || !this.api) return;
-      const name = (this.mcpKeyName || '').trim() || 'AI tool';
-      this.mcpKeyCreating = true;
-      this.mcpKeyError = '';
-      this.mcpKeyWarn = '';
-      try {
-        // Core's REST endpoint accepts duplicate names without complaint, so a
-        // double-click would silently mint two identical-looking keys — and the
-        // first one lives on, orphaned but valid. Check by name first and say
-        // what to do instead.
-        const existing = await this.api.listAppPasswords(this.mcpAppPw.endpoint).catch(() => null);
-        if (Array.isArray(existing)
-          && existing.some((k) => (k.name || '').toLowerCase() === name.toLowerCase())) {
-          this.mcpKeyWarn = `A key named “${name}” already exists (see Users → Profile → Application Passwords). Pick a different name, or revoke the old one first — creating a second key with the same name would leave the old one live and the two indistinguishable.`;
-          return;
-        }
-        const res = await this.api.createAppPassword(this.mcpAppPw.endpoint, name);
-        this.mcpPassword = (res && res.password) || '';
-        this.mcpKeyCreated = (res && res.name) || name;
-        if (!this.mcpPassword) {
-          // A 2xx without the one-time password would leave a key the user can
-          // never use — name that plainly instead of showing an empty config.
-          this.mcpKeyCreated = '';
-          this.mcpKeyError = 'The key was created but WordPress didn’t return it — revoke it under Users → Profile and try again there.';
-        }
-      } catch (e) {
-        // Core's own message is the honest one here — e.g. a permissions refusal,
-        // or application passwords having been switched off since page load.
-        this.mcpKeyError = e && e.message ? e.message : 'Could not create the key.';
-      } finally {
-        this.mcpKeyCreating = false;
-      }
-    },
     // The same-origin RFC 9728 doc the plugin publishes from this setting. We
     // check OUR OWN site (not the third-party auth server) on purpose: it's
     // readable cross-origin-free, and it answers the real question — "is my auth
@@ -1765,7 +748,7 @@ export default {
         try { doc = await res.json(); } catch (e) { doc = null; }
         const servers = doc && Array.isArray(doc.authorization_servers) ? doc.authorization_servers : [];
         if (servers.some((s) => norm(s) === norm(entered))) {
-          this.oauthCheck = { ok: true, msg: 'Published ✓ — agents can now discover your login server at /.well-known/oauth-protected-resource.' };
+          this.oauthCheck = { ok: true, msg: 'Published ✓ — AI assistants can now discover your login server at /.well-known/oauth-protected-resource.' };
         } else if (servers.length) {
           this.oauthCheck = { ok: false, msg: `Published, but it still lists ${servers[0]} — save your latest change, then check again.` };
         } else {
@@ -1838,6 +821,32 @@ export default {
       if (!Array.isArray(this.settings.allowed_agents)) this.settings.allowed_agents = [];
       if (!this.settings.allowed_agents.includes(name)) this.settings.allowed_agents.push(name);
     },
+    // What the tick shows. For a type the OWNER picked, their own list; for one
+    // a PLUGIN offered, the plugin's yes minus any veto.
+    //
+    // The veto is read from the LIVE settings object, never from pt.vetoed —
+    // that field is a photograph taken when the page loaded, so unticking wrote
+    // the veto (it worked) while the card carried on showing a tick.
+    typeShowsOn(pt) {
+      if (!pt.forced) return this.isTypeOn(pt.slug);
+      const vetoed = Array.isArray(this.settings.post_types_vetoed) ? this.settings.post_types_vetoed : [];
+      return !vetoed.includes(pt.slug);
+    },
+    // Clicking a plugin-offered card records a VETO (or clears one) rather than
+    // editing the owner's own list. Ticking it removes the veto — which hands
+    // the decision back to the plugin rather than pinning the type on, so if the
+    // plugin later stops asking, the type simply goes.
+    toggleTypeCard(pt) {
+      if (!pt.forced) {
+        this.toggleType(pt.slug);
+        return;
+      }
+      if (!Array.isArray(this.settings.post_types_vetoed)) this.settings.post_types_vetoed = [];
+      const list = this.settings.post_types_vetoed;
+      const i = list.indexOf(pt.slug);
+      if (i === -1) list.push(pt.slug);
+      else list.splice(i, 1);
+    },
     isTypeOn(slug) {
       return Array.isArray(this.settings.post_types) && this.settings.post_types.includes(slug);
     },
@@ -1900,7 +909,7 @@ export default {
          stack. Styled as a segmented control — visually distinct from the
          masthead tabs so the two nav levels never read as the same control. -->
     <div class="ar-tabpanel">
-      <nav class="ar-tabpanel__tabs" aria-label="Settings sections">
+      <nav class="ar-tabpanel__tabs ar-tabpanel__tabs--scroll" aria-label="Settings sections">
         <button
           v-for="g in groups"
           :key="g.key"
@@ -1965,7 +974,7 @@ export default {
           Records which AI assistants fetch your AI files, and counts the visitors AI sends you
           (“Traffic from AI”). Everything is stored on your own site — no IP addresses by default (one optional
           setting stores IPs for flagged crawlers only), nothing sent anywhere. You read the summary on the
-          Dashboard, and the full reports under More → AI Traffic and More → Request Log.
+          Dashboard, and the full reports under More → Visitors and More → Request Log.
         </p>
 
         <label id="ar-feat-enable_activity" class="ar-toggle">
@@ -1983,7 +992,7 @@ export default {
             <span class="ar-toggle__track" aria-hidden="true"></span>
             <span class="ar-toggle__text">
               <strong>Find missed AI sources (diagnostic)</strong>
-              <small>“Traffic from AI” only counts assistants it recognises, and a miss leaves no trace. Turn this on and Agentimus also lists the referrers it <em>couldn’t</em> name — so you can see whether an assistant is being overlooked. Records the site name and <code>utm_source</code> tag only: still no IPs, nothing sent anywhere. It writes a row for every visit referred from another site, so switch it on for a week, read the list under More → AI Traffic, then switch it off.</small>
+              <small>“Traffic from AI” only counts assistants it recognises, and a miss leaves no trace. Turn this on and Agentimus also lists the referrers it <em>couldn’t</em> name — so you can see whether an assistant is being overlooked. Records the site name and <code>utm_source</code> tag only: still no IPs, nothing sent anywhere. It writes a row for every visit referred from another site, so switch it on for a week, read the list under More → Visitors, then switch it off.</small>
             </span>
           </label>
 
@@ -2055,7 +1064,7 @@ export default {
       <section id="ar-sec-digest" class="ar-card">
         <h2 class="ar-card__title">Weekly Email</h2>
         <p class="ar-card__lead">
-          Once a week, Agentimus emails you a short note about what AI did on your site: agent visits,
+          Once a week, Agentimus emails you a short note about what AI did on your site: AI reads,
           readers arriving from AI answers, impostors caught, and your readiness score. It is built only
           from the data already stored on your site and sent with WordPress’s own mail — nothing else
           leaves your server. A week with nothing to report sends nothing.
@@ -2123,7 +1132,7 @@ export default {
         <p class="ar-card__lead">
           A full-page cache or CDN in front of your site (Cloudflare, an Nginx or Varnish cache, a caching
           plugin) speeds up your pages — but it can get between AI and Agentimus two ways: it can serve stored
-          copies of your AI files (so agent fetches aren’t logged and the files go stale), and it can hide the
+          copies of your AI files (so fetches of them aren’t logged and the files go stale), and it can hide the
           visitors AI sends you (so “Traffic from AI” under-counts). These settings handle both. None of them
           matter if nothing caches your site.
         </p>
@@ -2141,8 +1150,8 @@ export default {
           <input v-model="settings.bypass_shared_cache" type="checkbox" />
           <span class="ar-toggle__track" aria-hidden="true"></span>
           <span class="ar-toggle__text">
-            <strong>Keep AI endpoints out of your cache</strong>
-            <small>If a cache or CDN sits in front of your site, it can serve stored copies of your AI files (<code>llms.txt</code>, the <code>.well-known</code> docs, the change feed) — so those agent fetches never reach WordPress, the log under-counts them, and the change feed can go stale. Turn this on and Agentimus asks caches not to store those files (a <code>no-store</code> header), so each fetch reaches WordPress and is counted and current. It works with any cache that respects that header; a cache told to “cache everything” or ignore origin headers still needs a rule set there. If nothing sits in front of your site, leave it off — it trades a little edge-caching on those endpoints.</small>
+            <strong>Keep AI files out of your cache</strong>
+            <small>If a cache or CDN sits in front of your site, it can serve stored copies of your AI files (<code>llms.txt</code>, the <code>.well-known</code> docs, the change feed) — so those fetches never reach WordPress, the log under-counts them, and the change feed can go stale. Turn this on and Agentimus asks caches not to store those files (a <code>no-store</code> header), so each fetch reaches WordPress and is counted and current. It works with any cache that respects that header; a cache told to “cache everything” or ignore origin headers still needs a rule set there. If nothing sits in front of your site, leave it off — it trades a little edge-caching on those files.</small>
           </span>
         </label>
 
@@ -2151,7 +1160,7 @@ export default {
           <span class="ar-toggle__track" aria-hidden="true"></span>
           <span class="ar-toggle__text">
             <strong>Refresh AI files when content changes</strong>
-            <small>When you publish or edit a post, your page cache refreshes that page — but not your AI files, so a cache can keep serving a stale <code>llms.txt</code>, change feed or <code>.md</code> twin until its own timer runs out. Turn this on and Agentimus asks every cache it can find (WP Rocket, Nginx Helper, W3 Total Cache, LiteSpeed, WP Super Cache, Cache Enabler…) to drop those files on each content change, so agents never get a stale copy after an edit. On by default; it does nothing if no page cache is installed. This keeps files <em>fresh</em> — it doesn’t change the log count (for that, use the switch above).</small>
+            <small>When you publish or edit a post, your page cache refreshes that page — but not your AI files, so a cache can keep serving a stale <code>llms.txt</code>, change feed or <code>.md</code> twin until its own timer runs out. Turn this on and Agentimus asks every cache it can find (WP Rocket, Nginx Helper, W3 Total Cache, LiteSpeed, WP Super Cache, Cache Enabler…) to drop those files on each content change, so AI assistants never get a stale copy after an edit. On by default; it does nothing if no page cache is installed. This keeps files <em>fresh</em> — it doesn’t change the log count (for that, use the switch above).</small>
           </span>
         </label>
       </section>
@@ -2286,501 +1295,13 @@ export default {
       </section>
 
       <!-- MCP server — master toggle + connection details --------------- -->
-      <section id="ar-sec-mcp" class="ar-card">
-        <h2 class="ar-card__title">MCP Server <span class="ar-card__tag">experimental</span></h2>
-        <p class="ar-card__lead">
-          Lets AI assistants you already use — Claude, Cursor, ChatGPT and others — use this
-          site’s tools over the <strong>Model Context Protocol</strong>. Most of them ask you
-          for approval and you say yes; the ones that can’t ask use a token instead. Either
-          way a connected assistant acts as your WordPress user: it can only do what that user
-          could on these screens — reading only, unless you allow writing below. Nothing
-          becomes public.
-        </p>
-
-        <p v-if="mcpServer.abilitiesAvailable === false" class="ar-field__hint">
-          Needs WordPress 6.9 or newer (the Abilities API). The switch below won’t do anything on
-          this site yet.
-        </p>
-        <p v-else-if="mcpServer.adapterAvailable === false" class="ar-field__hint">
-          Development checkout — the bundled MCP library is missing. Run <code>composer install</code>
-          in the plugin folder.
-        </p>
-
-        <label id="ar-feat-enable_mcp_server" class="ar-toggle">
-          <input v-model="settings.enable_mcp_server" type="checkbox" />
-          <span class="ar-toggle__track" aria-hidden="true"></span>
-          <span class="ar-toggle__text">
-            <strong>Run the Agentimus MCP server</strong>
-            <small>Every call signs in first — by your approval, a token, or an application password — and gets the same permissions as these admin screens. Read-only tools, unless you allow writing below.</small>
-          </span>
-        </label>
-
-        <!-- The write tier: a second deliberate switch, plus a third for going live.
-             Off = the write tools don't exist on any surface, so "read-only" above
-             stays literally true until the owner says otherwise. -->
-        <div :inert="!settings.enable_mcp_server" class="ar-webmcp-tools">
-          <label id="ar-feat-enable_agent_writes" class="ar-toggle ar-toggle--nested">
-            <input v-model="settings.enable_agent_writes" type="checkbox" />
-            <span class="ar-toggle__track" aria-hidden="true"></span>
-            <span class="ar-toggle__text">
-              <strong>Let connected agents write</strong>
-              <small>Adds write tools: draft and edit posts and pages — including categories, tags and the featured image — set their AI topics and descriptions, and apply Readiness fixes (a fixed list of safe switches — it can only turn documented features on, never loosen a protection). An agent still acts as the signed-in user and can never do more than that user could in the editor. Every write lands under <a href="#agent-access">Agent Access</a>.</small>
-            </span>
-          </label>
-          <div :inert="!settings.enable_agent_writes" class="ar-webmcp-tools">
-            <label id="ar-feat-agent_writes_publish" class="ar-toggle ar-toggle--nested">
-              <input v-model="settings.agent_writes_publish" type="checkbox" />
-              <span class="ar-toggle__track" aria-hidden="true"></span>
-              <span class="ar-toggle__text">
-                <strong>Let agents publish without your review</strong>
-                <small>Lets an agent put content live (and it still needs a user allowed to publish). Off — the safe default — means agents only create drafts and pending posts for you to review; editing something already published follows that user’s normal edit permission either way.</small>
-              </span>
-            </label>
-          </div>
-        </div>
-
-        <!-- The off-state must narrate the order, or an arriving link ("allow
-             writing", "approve ChatGPT") strands the reader in front of greyed
-             switches and an invisible connect block. -->
-        <p v-if="!settings.enable_mcp_server" class="ar-card__note ar-card__note--wide">
-          Everything here is off right now. The order: turn on the server above and save —
-          your connect address and setup steps appear on this card, assistants like ChatGPT
-          and Claude can then ask for your approval, and each one you approve is listed here.
-          After that, allow writing above if you want them drafting.
-        </p>
-
-        <div v-show="settings.enable_mcp_server" class="ar-mcp-connect">
-          <!-- Status: is the server actually answering, and has anything used it?
-               The probe runs in the browser because the adapter's state genuinely
-               cannot be known during an admin page load (it boots on rest_api_init). -->
-          <div class="ar-mcp-rail" :data-state="mcpStatus">
-            <span class="ar-mcp-rail__dot" aria-hidden="true"></span>
-            <strong v-if="mcpStatus === 'running'">Running</strong>
-            <strong v-else-if="mcpStatus === 'unsaved'">Turns on when you save</strong>
-            <strong v-else-if="mcpStatus === 'unreachable'">Not answering</strong>
-            <strong v-else>Checking…</strong>
-            <template v-if="mcpStatus === 'running' && mcpToolCount">
-              <span class="ar-mcp-rail__sep" aria-hidden="true">·</span><span>{{ mcpToolCount }} tools</span>
-            </template>
-            <template v-if="mcpRailCallText">
-              <span class="ar-mcp-rail__sep" aria-hidden="true">·</span><span>{{ mcpRailCallText }}</span>
-            </template>
-            <a href="#agent-access">See every call in Agent Access →</a>
-          </div>
-          <p v-if="mcpStatus === 'unreachable'" class="ar-field__hint">
-            The address returned “not found”. Re-save the settings; if it persists, something in
-            front of the site may be caching REST responses.
-          </p>
-
-          <!-- The address is the setup now: an assistant that can ask for approval
-               needs nothing else from this screen. -->
-          <div class="ar-mcp-addr">
-            <p class="ar-mcp-eyebrow">Your server address</p>
-            <div class="ar-mcp-addr__row">
-              <code class="ar-mcp-addr__url">{{ mcpServer.endpoint }}</code>
-              <button type="button" class="ar-btn ar-btn--ghost ar-btn--small" @click="copyMcpEndpoint">
-                {{ mcpCopied ? 'Copied' : 'Copy' }}
-              </button>
-            </div>
-            <p class="ar-field__hint ar-mcp-addr__hint">
-              Give this to an assistant and it asks you for approval — nothing to paste back.
-              Assistants that can’t do that need a token instead; see <em>Setting up an assistant</em> below.
-            </p>
-            <p v-if="mcpEndpointInsecure" class="ar-field__hint">
-              The address is plain <code>http://</code> — many AI clients refuse insecure
-              connections to anything but a local machine. Fine for local development; a live
-              site needs HTTPS.
-            </p>
-          </div>
-
-          <!-- The connection token: one revocable secret for every client.
-               Created here, shown once, and capped by the write tier above. -->
-          <!-- The roster: every key that can reach this site, in one place, each
-               with the same exit beside it. The loudest block on the card. -->
-          <div class="ar-mcp-roster">
-            <p class="ar-mcp-roster__head">
-              Connected assistants
-              <span class="ar-mcp-roster__count" :class="{ 'is-zero': !mcpConnections.length }">{{ mcpConnections.length }}</span>
-            </p>
-            <p v-if="mcpConnections.length" class="ar-field__hint ar-mcp-roster__note">
-              The assistants you approved, plus the shared token. Disconnecting one
-              leaves the others working. Application passwords have their own section below.
-            </p>
-
-            <ul v-if="mcpConnections.length" class="ar-grants">
-              <li v-for="c in mcpConnections" :key="c.id" class="ar-grant">
-                <span class="ar-grant__dot" :class="{ 'is-idle': !c.live }" aria-hidden="true"></span>
-                <span class="ar-grant__who">
-                  <strong>{{ c.name }}</strong>
-                  <span v-if="c.host" class="ar-grant__host">{{ c.host }}</span>
-                  <span class="ar-grant__how">{{ c.kind === 'token' ? 'token' : 'approval' }}</span>
-                  <small>{{ c.when }}</small>
-                </span>
-                <span
-                  class="ar-grant__scope"
-                  :class="{ 'is-write': c.scope === 'write', 'is-token': c.kind === 'token' }"
-                >{{ c.scope === 'write' ? 'Read · Write' : 'Read only' }}</span>
-                <button
-                  v-if="c.kind === 'grant'"
-                  type="button"
-                  class="ar-btn ar-btn--danger ar-btn--small"
-                  :disabled="oauthBusy === c.id"
-                  @click="confirmRevokeGrant(c.grant)"
-                >{{ oauthBusy === c.id ? 'Disconnecting…' : 'Disconnect' }}</button>
-                <button
-                  v-else
-                  type="button"
-                  class="ar-btn ar-btn--danger ar-btn--small"
-                  :disabled="mcpTokenBusy"
-                  @click="confirmRevokeMcpToken"
-                >Revoke</button>
-              </li>
-            </ul>
-
-            <p v-else class="ar-mcp-roster__empty">
-              <strong>No assistant is connected yet.</strong>
-              Give an assistant the address above — it will ask for your approval, and appear here.
-            </p>
-
-            <p v-if="oauthError" class="ar-field__hint ar-mcp-key__err" role="alert">{{ oauthError }}</p>
-            <p v-if="mcpToken" class="ar-field__hint ar-mcp-roster__note">
-              <em>Revoke</em> ends every connection using the shared token at once. To swap
-              it for a fresh secret instead, rotate it in the <em>Shared token</em> section below.
-            </p>
-          </div>
-
-          <!-- Setup help: folded, and only ever shows the steps for the ONE
-               assistant you picked. The owner never learns our taxonomy. -->
-          <details class="ar-mcp-adv">
-            <summary>Setting up an assistant <span class="ar-mcp-adv__aside">— pick yours for exact steps</span></summary>
-            <div class="ar-mcp-picker" role="group" aria-label="Your assistant">
-              <button
-                v-for="p in [
-                  { key: 'claude', label: 'Claude', kind: 'web · desktop · mobile' },
-                  { key: 'claude-code', label: 'Claude Code', kind: 'terminal' },
-                  { key: 'cursor', label: 'Cursor', kind: 'editor' },
-                  { key: 'vscode', label: 'VS Code', kind: 'editor' },
-                  { key: 'chatgpt', label: 'ChatGPT', kind: 'web · desktop · Codex' },
-                  { key: 'other', label: 'Something else', kind: 'any MCP client' },
-                ]"
-                :key="p.key"
-                type="button"
-                class="ar-mcp-pick"
-                :class="{ 'is-on': mcpSetupPick === p.key }"
-                :aria-pressed="mcpSetupPick === p.key"
-                @click="mcpSetupPick = p.key"
-              >{{ p.label }}<small>{{ p.kind }}</small></button>
-            </div>
-            <div class="ar-mcp-recipe">
-              <p class="ar-mcp-eyebrow">{{ mcpRecipe.title }}</p>
-              <ol class="ar-mcp-recipe__steps">
-                <li v-for="(s, i) in mcpRecipe.steps" :key="i">{{ s }}</li>
-              </ol>
-              <div v-if="mcpRecipe.copy" class="ar-mcp-addr__row">
-                <code class="ar-mcp-addr__url">{{ mcpRecipe.copy }}</code>
-                <button type="button" class="ar-btn ar-btn--ghost ar-btn--small" @click="copyMcpRecipe">
-                  {{ mcpRecipeCopied ? 'Copied' : 'Copy' }}
-                </button>
-              </div>
-              <p v-if="mcpRecipe.note" class="ar-field__hint">{{ mcpRecipe.note }}</p>
-            </div>
-          </details>
-
-          <!-- Fallbacks for assistants that can't ask for approval themselves. -->
-          <details class="ar-mcp-adv">
-            <summary>Shared token <span class="ar-mcp-adv__aside">— for assistants that can’t ask for approval</span></summary>
-            <div class="ar-mcp-step ar-mcp-token">
-            <p class="ar-field__hint ar-mcp-token__lead">
-              A <strong>shared token</strong> is one secret any assistant can hold. Use it when an
-              assistant can’t ask for your approval itself.
-            </p>
-
-            <!-- No token yet: choose what it may do, then create it. -->
-            <template v-if="!mcpToken">
-              <div class="ar-mcp-scopes" role="radiogroup" aria-label="What the assistant may do">
-                <label class="ar-mcp-scope-opt" :class="{ 'is-sel': mcpTokenScope === 'read' }">
-                  <input v-model="mcpTokenScope" type="radio" value="read" name="ar-mcp-scope" />
-                  <span class="ar-mcp-scope-opt__body">
-                    <strong>Read only</strong>
-                    <small>The assistant can look things up. It can never change anything.</small>
-                  </span>
-                </label>
-                <label
-                  class="ar-mcp-scope-opt"
-                  :class="{ 'is-sel': mcpTokenScope === 'write', 'is-off': !mcpWritesAvailable }"
-                >
-                  <input v-model="mcpTokenScope" type="radio" value="write" name="ar-mcp-scope" :disabled="!mcpWritesAvailable" />
-                  <span class="ar-mcp-scope-opt__body">
-                    <strong>Read and write</strong>
-                    <small v-if="mcpWritesAvailable">Can also draft and edit — always within the write settings above.</small>
-                    <small v-else>Turn on “Let connected agents write” above to offer this.</small>
-                  </span>
-                </label>
-              </div>
-              <div class="ar-mcp-token__actions">
-                <button type="button" class="ar-btn" :disabled="mcpTokenBusy" @click="createMcpToken">
-                  {{ mcpTokenBusy ? 'Creating…' : 'Create connection token' }}
-                </button>
-              </div>
-            </template>
-
-            <!-- Just created: the one and only sighting of the secret. -->
-            <div v-if="mcpTokenPlain" class="ar-mcp-token__once">
-              <div class="ar-mcp-token__row">
-                <code class="ar-mcp-token__value">{{ mcpTokenPlain }}</code>
-                <button type="button" class="button button-small" @click="copyMcpTokenPlain">
-                  {{ mcpTokenCopied ? 'Copied' : 'Copy' }}
-                </button>
-              </div>
-              <p class="ar-field__hint">
-                <strong>Shown once.</strong> Copy it now — Agentimus keeps only a fingerprint, so it
-                cannot show it again. Lost it? Rotate and get a new one.
-              </p>
-            </div>
-
-            <!-- A token exists: it has its row in the roster above, so this is
-                 only the two dangerous buttons. -->
-            <template v-if="mcpToken">
-              <p class="ar-field__hint">
-                A shared token is active — see it in <strong>Connected assistants</strong> above.
-                Rotating gives you a fresh secret and ends every connection using the old one.
-              </p>
-              <div class="ar-mcp-token__actions">
-                <button type="button" class="ar-btn ar-btn--ghost" :disabled="mcpTokenBusy" @click="confirmRotateMcpToken">Rotate Token</button>
-                <button type="button" class="ar-btn ar-btn--danger" :disabled="mcpTokenBusy" @click="confirmRevokeMcpToken">Revoke Token</button>
-              </div>
-            </template>
-            <p v-if="mcpTokenError" class="ar-field__hint ar-mcp-key__err" role="alert">{{ mcpTokenError }}</p>
-            <p v-if="mcpToken && !mcpTokenPlain" class="ar-field__hint">
-              Setup lines that need the secret itself can only show it at creation.
-              Rotate for a fresh one — every connection using the old token ends when you do.
-            </p>
-            <div v-if="mcpTokenPlain" class="ar-mcp-cards">
-              <div v-for="card in mcpConnectCards.filter((c) => c.deeplink)" :key="card.key" class="ar-mcp-card">
-                <h4 class="ar-mcp-card__title">{{ card.label }} <span class="ar-mcp-card__kind">one-click, with this token</span></h4>
-                <div class="ar-mcp-card__copyrow">
-                  <a class="ar-btn ar-btn--ghost ar-mcp-card__deeplink" :href="card.deeplink">{{ card.deeplinkLabel }}</a>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          </details>
-
-          <!-- The per-client path: one application password per tool, for owners
-               who want to revoke tools individually. Its own fold — it carries a
-               four-step setup, and burying that under a shared summary made one
-               fold look like two features wearing the same coat. -->
-          <details class="ar-mcp-adv">
-            <summary>Application passwords <span class="ar-mcp-adv__aside">— one key per assistant</span></summary>
-          <div class="ar-mcp-step ar-mcp-apppw">
-            <p class="ar-field__hint">
-              A separate WordPress application password per assistant. More to manage, but you can
-              revoke one assistant without disturbing the others.
-            </p>
-
-            <div class="ar-mcp-step">
-              <p class="ar-mcp-step__head"><span class="ar-mcp-step__n" aria-hidden="true">1</span>Pick your AI tool</p>
-              <div class="ar-rev-tabs ar-mcp-tabs" role="tablist" aria-label="AI tool">
-                <button
-                  v-for="c in mcpClients"
-                  :key="c.key"
-                  type="button"
-                  class="ar-rev-tab"
-                  :class="{ 'is-active': mcpClient === c.key }"
-                  role="tab"
-                  :aria-selected="mcpClient === c.key"
-                  @click="pickMcpClient(c.key)"
-                >{{ c.label }}</button>
-              </div>
-            </div>
-
-          <div class="ar-mcp-step">
-            <p class="ar-mcp-step__head">
-              <span class="ar-mcp-step__n" aria-hidden="true">2</span>Give it a key
-              <span v-if="mcpAppPw.available" class="ar-mcp-scope">
-                — signs in as <strong>{{ mcpUsername }}</strong>, whole REST API
-                <button
-                  type="button"
-                  class="ar-mcp-key__whybtn ar-mcp-key__whybtn--info"
-                  aria-label="What that means, and how to stay safe"
-                  title="What that means, and how to stay safe"
-                  @click="mcpScopeOpen = true"
-                >?</button>
-              </span>
-            </p>
-            <div v-if="mcpAppPw.available" class="ar-mcp-key">
-              <div class="ar-mcp-key__paths">
-                <!-- The normal path: mint a fresh key. The name is REQUIRED and
-                     belongs to WordPress's password record — it's how Agent
-                     access attributes calls and how you revoke just this tool. -->
-                <div class="ar-mcp-key__path">
-                  <p class="ar-mcp-key__pathlabel">
-                    Create a fresh key
-                    <span v-if="mcpKeyWarn" class="ar-mcp-key__taken" role="alert">
-                      That name is taken.
-                      <button
-                        type="button"
-                        class="ar-mcp-key__whybtn"
-                        aria-label="Why, and what to do"
-                        title="Why, and what to do"
-                        @click="mcpKeyWarnOpen = true"
-                      >?</button>
-                    </span>
-                  </p>
-                  <div class="ar-mcp-key__row">
-                    <input
-                      v-model="mcpKeyName"
-                      type="text"
-                      class="ar-input ar-mcp-key__name"
-                      aria-label="Name for the new key (required)"
-                      placeholder="Name, e.g. Claude Code"
-                      @input="onMcpKeyNameInput"
-                    />
-                    <button
-                      type="button"
-                      class="ar-btn ar-mcp-key__create"
-                      :disabled="mcpKeyCreating || !mcpKeyName.trim()"
-                      :title="mcpKeyName.trim() ? '' : 'Give the key a name first'"
-                      @click="createMcpKey"
-                    >{{ mcpKeyCreating ? 'Creating…' : 'Create key' }}</button>
-                  </div>
-                  <p class="ar-field__hint">
-                    Makes a new application password with this name — the name is how you’ll
-                    spot the tool in <strong>Agent Access</strong>, and revoke it alone later.
-                  </p>
-                </div>
-                <!-- The rare path: a password saved at creation time (WordPress
-                     never shows one again). The name field doesn't apply here. -->
-                <div class="ar-mcp-key__path">
-                  <p class="ar-mcp-key__pathlabel">Or paste one you saved</p>
-                  <div class="ar-mcp-key__row">
-                    <span class="ar-mcp-key__pastewrap">
-                      <input
-                        v-model="mcpPassword"
-                        type="text"
-                        class="ar-input ar-mcp-key__paste"
-                        placeholder="xxxx xxxx xxxx xxxx xxxx xxxx"
-                        autocomplete="off"
-                        spellcheck="false"
-                        aria-label="Existing application password"
-                      />
-                      <button
-                        v-if="mcpPassword"
-                        type="button"
-                        class="ar-mcp-key__copy"
-                        :class="{ 'is-copied': mcpKeyCopied }"
-                        :aria-label="mcpKeyCopied ? 'Copied' : 'Copy the key'"
-                        :title="mcpKeyCopied ? 'Copied' : 'Copy the key'"
-                        @click="copyMcpKey"
-                      >
-                        <svg v-if="!mcpKeyCopied" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M6 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1" /></svg>
-                        <svg v-else viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12.5 9.5 18 20 6.5" /></svg>
-                      </button>
-                    </span>
-                  </div>
-                  <p class="ar-field__hint">
-                    WordPress shows a password only at the moment it’s created — if you kept one
-                    (a password manager, usually), paste it and the setup below completes
-                    instantly. It keeps the name it was created under; the name field on the
-                    left doesn’t apply to it.
-                  </p>
-                </div>
-              </div>
-              <p v-if="mcpKeyError" class="ar-field__hint ar-mcp-key__err" role="alert">{{ mcpKeyError }}</p>
-              <p v-else-if="mcpKeyCreated" class="ar-field__hint" role="status">
-                Key “{{ mcpKeyCreated }}” created for <strong>{{ mcpUsername }}</strong> and filled
-                into the setup below — copy it now, this is the only time your site shows it.
-                Nothing is stored in this page or the plugin.
-              </p>
-            </div>
-            <p v-else class="ar-field__hint">
-              This site can’t issue <strong>application passwords</strong> (WordPress turns them off
-              without HTTPS, and some security plugins disable them) — and without them AI tools
-              have no way to sign in here, so connecting won’t work until that changes.
-            </p>
-          </div>
-
-          <!-- ③ the setup, one button. The raw config stays a click away rather
-               than dominating the card — most people just paste it on. -->
-          <div class="ar-mcp-step">
-            <p class="ar-mcp-step__head"><span class="ar-mcp-step__n" aria-hidden="true">3</span>Copy the setup</p>
-            <div class="ar-mcp-copyrow">
-              <button
-                type="button"
-                class="ar-btn ar-mcp-copybtn"
-                :disabled="!mcpAuthB64"
-                :title="mcpAuthB64 ? '' : 'Create or paste a key in step 2 first'"
-                @click="copyMcpSnippet"
-              >
-                {{ mcpSnippetCopied ? 'Copied ✓' : mcpCopyLabel }}
-              </button>
-              <button type="button" class="ar-linkbtn" @click="mcpSnippetOpen = !mcpSnippetOpen">
-                {{ mcpSnippetOpen ? 'Hide the configuration ▴' : 'Show what this copies ▾' }}
-              </button>
-            </div>
-            <p v-if="!mcpAuthB64 && mcpAppPw.available" class="ar-field__hint">
-              Unlocks when step 2 has a key — everything else is already written with your
-              site’s real values. (The preview shows a <code>&lt;KEY&gt;</code> placeholder
-              where the key will go.)
-            </p>
-            <p v-else class="ar-field__hint">{{ mcpSnippetHint }}</p>
-            <div v-show="mcpSnippetOpen" class="ar-mcp-snippet">
-              <pre class="ar-about-snippet ar-mcp-snippet__code"><code>{{ mcpSnippet }}</code></pre>
-              <button type="button" class="button button-small ar-mcp-snippet__copy" @click="copyMcpSnippet">
-                {{ mcpSnippetCopied ? 'Copied' : 'Copy' }}
-              </button>
-            </div>
-          </div>
-
-          <!-- ④ proof. The same call the AI tool will make, from this browser,
-               cookie-free — so a pass means the server and the key both work. -->
-          <div class="ar-mcp-step">
-            <p class="ar-mcp-step__head"><span class="ar-mcp-step__n" aria-hidden="true">4</span>Check it works</p>
-            <div class="ar-mcp-test">
-              <button
-                type="button"
-                class="ar-btn ar-btn--ghost"
-                :disabled="mcpTestRunning || !mcpAuthB64"
-                :title="mcpAuthB64 ? '' : 'Create or paste a key in step 2 first'"
-                @click="runMcpTest"
-              >{{ mcpTestRunning ? 'Testing…' : 'Test the connection' }}</button>
-            </div>
-            <ul v-if="mcpTestChecks.length" class="ar-mcp-test__list" role="status">
-              <li v-for="(c, i) in mcpTestChecks" :key="i" :data-state="c.state">
-                <span class="ar-mcp-test__mark" aria-hidden="true">{{ c.state === 'ok' ? '✓' : '✕' }}</span>
-                {{ c.label }}<template v-if="c.note"> — {{ c.note }}</template>
-              </li>
-            </ul>
-            <p v-if="mcpTestChecks.length && !mcpTestRunning" class="ar-field__hint">
-              This tests the server and the key from your browser — the same call your AI tool
-              makes. What it can’t see is the tool’s own side: the config file and a restart.
-              Every real call lands under <a href="#agent-access">Agent Access</a>, attributed to
-              the user and key it signed in with.
-            </p>
-          </div>
-          </div>
-          </details>
-
-          <!-- The raw facts, for the 1% who need them. -->
-          <details class="ar-mcp-adv">
-            <summary>Advanced <span class="ar-mcp-adv__aside">— transport &amp; sign-in</span></summary>
-            <p class="ar-field__hint">
-              Transport: <strong>Streamable HTTP</strong> (MCP). Sign-in, in the order the server
-              tries them: an <strong>approved connection</strong> (OAuth 2.1 with PKCE), the
-              <strong>shared token</strong> as a Bearer header, or an
-              <strong>application password</strong> over HTTP Basic. A stdio-only tool needs a
-              bridge — see the setup steps for “Something else”.
-            </p>
-          </details>
-        </div>
-      </section>
+      <McpServerCard :settings="settings" :mcpServer="mcpServer" :api="api" :active="active" :busy="busy" />
 
       <!-- Browser tools (WebMCP) — master toggle + per-tool expose/hide - -->
       <section id="ar-sec-webmcp" class="ar-card">
         <h2 class="ar-card__title">Browser Tools <span class="ar-card__tag">experimental</span></h2>
         <p class="ar-card__lead">
-          Lets an AI agent working inside a browser call your site’s read-only tools (like site
+          Lets an AI assistant working inside a browser call your site’s read-only tools (like site
           search) directly, via the emerging <strong>WebMCP</strong> browser standard. It adds a
           tiny script that does nothing in browsers without support. Off by default — turn it on
           only to be an early adopter.
@@ -2790,16 +1311,16 @@ export default {
           <input v-model="settings.enable_webmcp" type="checkbox" />
           <span class="ar-toggle__track" aria-hidden="true"></span>
           <span class="ar-toggle__text">
-            <strong>Offer browser tools to AI agents</strong>
-            <small>Registers the read-only tools below with the browser, for agents that support WebMCP.</small>
+            <strong>Offer browser tools to AI assistants</strong>
+            <small>Registers the read-only tools below with the browser, for assistants that support WebMCP.</small>
           </span>
         </label>
 
         <div :inert="!settings.enable_webmcp" class="ar-webmcp-tools">
-          <p v-if="!webmcpTools.length" class="ar-field__hint">No browser tools are registered yet.</p>
+          <p v-if="!webmcpTools.length" class="ar-field__hint">No browser tools registered yet — the moment Agentimus or another plugin registers one, it appears here with its own switch.</p>
           <template v-else>
             <p class="ar-webmcp-tools__head">
-              Tools offered to agents — turn one off to hide it (it won’t be registered with the browser at all).
+              Tools offered to assistants — turn one off to hide it (it won’t be registered with the browser at all).
             </p>
             <label v-for="t in webmcpTools" :key="t.name" class="ar-toggle ar-toggle--nested">
               <input type="checkbox" :checked="isToolExposed(t.name)" @change="toggleToolHidden(t.name)" />
@@ -2835,31 +1356,53 @@ export default {
         </div>
 
         <div class="ar-types-scroll">
-          <div class="ar-types-grid">
-            <label
-              v-for="pt in filteredPostTypes"
-              :key="pt.slug"
-              class="ar-type"
-              :class="{ 'is-on': isTypeOn(pt.slug) }"
-            >
-              <input type="checkbox" :checked="isTypeOn(pt.slug)" @change="toggleType(pt.slug)" />
-              <span class="ar-type__check" aria-hidden="true"></span>
-              <span class="ar-type__body">
-                <span class="ar-type__label">{{ pt.label }}</span>
-                <span class="ar-type__meta">
-                  <span v-if="pt.source" class="ar-type__src">{{ pt.source }}</span>
-                  <code>{{ pt.slug }}</code>
+          <!-- One loop, two groups. The plugin-offered cards behave exactly like
+               the owner's own — same markup, same control — and only the meaning
+               of a tick differs: there it CLEARS a veto rather than adding a
+               pick, so switching one back on returns the decision to the plugin
+               instead of pinning the type on. Two copies of this card is how one
+               group quietly stops matching the other. -->
+          <template v-for="group in typeGroups" :key="group.key">
+            <p v-if="group.label" class="ar-types-group">{{ group.label }}</p>
+            <div class="ar-types-grid">
+              <label
+                v-for="pt in group.types"
+                :key="pt.slug"
+                class="ar-type"
+                :class="{ 'is-on': typeShowsOn(pt) }"
+                :title="pt.forced ? (typeShowsOn(pt) ? 'Offered by a plugin. Untick to stop advertising it — the plugin keeps working.' : 'You switched this off. Tick it to hand the decision back to the plugin.') : null"
+              >
+                <input type="checkbox" :checked="typeShowsOn(pt)" @change="toggleTypeCard(pt)" />
+                <span class="ar-type__check" aria-hidden="true"></span>
+                <span class="ar-type__body">
+                  <span class="ar-type__label">{{ pt.label }}</span>
+                  <span class="ar-type__meta">
+                    <span v-if="pt.source" class="ar-type__src">{{ pt.source }}</span>
+                    <code>{{ pt.slug }}</code>
+                  </span>
                 </span>
-              </span>
-            </label>
-            <p v-if="!filteredPostTypes.length" class="ar-types-empty">No types match “{{ typeQuery }}”.</p>
-          </div>
+              </label>
+            </div>
+          </template>
+          <p v-if="!filteredPostTypes.length" class="ar-types-empty">No types match “{{ typeQuery }}”.</p>
         </div>
         <!-- Teach the taxonomy expansion (why N types → more than N tokens) WITHOUT
              claiming to equal the dashboard's capabilities total: on a site where a
              commerce plugin owns wp/v2, Agentimus's core-content provider stands down
              and these tokens are superseded, so "= the 4 on the dashboard" would be a
              lie there. The mapping itself is always true. -->
+        <!-- Taught once, under the grid, rather than on every locked card: a line
+             inside the card made its row taller than the one above and the whole
+             grid looked broken. Shown only when there IS one, so a site with no
+             integrations never reads an explanation for something it cannot see. -->
+        <p v-if="forcedTypes.length" class="ar-card__note ar-card__note--wide">
+          <strong>Offered by plugins</strong> — an integration asked for
+          {{ forcedTypes.length === 1 ? 'this type' : 'these types' }}, so
+          {{ forcedTypes.length === 1 ? 'it is' : 'they are' }} on unless you say otherwise. Unticking
+          stops {{ forcedTypes.length === 1 ? 'it' : 'them' }} being advertised and your choice outlasts the
+          plugin being deactivated; ticking again hands the decision back rather than pinning
+          {{ forcedTypes.length === 1 ? 'it' : 'them' }} on. The plugin itself keeps working either way.
+        </p>
         <p v-if="advertisedCapabilities.length" class="ar-card__note ar-card__note--wide">
           <strong>Each ticked type is advertised with its public taxonomies</strong> — a post carries
           categories and tags, so {{ selectedTypeCount }}
@@ -2925,7 +1468,7 @@ export default {
       <section v-if="restNamespacesDetected.length" class="ar-card">
         <h2 class="ar-card__title">Discovery — REST APIs</h2>
         <p class="ar-card__lead">
-          REST APIs detected on your site. Publish the ones agents should use; internal or admin
+          REST APIs detected on your site. Publish the ones AI assistants should use; internal or admin
           APIs (analytics, telemetry, admin) are best left off. Nothing is published unless you tick it.
         </p>
         <div class="ar-types-bar">
@@ -2960,7 +1503,7 @@ export default {
         </div>
         <p class="ar-card__note">
           <strong>Publishing advertises an API — it doesn't open or close it.</strong>
-          Ticking one lists it in discovery so agents prefer it; leaving it off just hides it from
+          Ticking one lists it in discovery so AI assistants prefer it; leaving it off just hides it from
           the map. Either way the route is exactly as reachable as WordPress already makes it.
         </p>
       </section>
@@ -2969,7 +1512,7 @@ export default {
       <section v-if="providerResources.length" class="ar-card">
         <h2 class="ar-card__title">Provider Integrations</h2>
         <p class="ar-card__lead">
-          Resources that installed plugins declared for agents. Each is <strong>published by default</strong> —
+          Resources that installed plugins declared for AI assistants. Each is <strong>published by default</strong> —
           switch off any you'd rather not advertise. You decide whether it's listed; the plugin decides what it says.
         </p>
 
@@ -2993,7 +1536,7 @@ export default {
         <p class="ar-card__note">
           <strong>This controls listing, not access.</strong>
           Suppressing removes a resource from discovery, the agent card and the REST mirror — but the
-          plugin and its endpoints keep working exactly as before. It changes what agents are told, not what the site does.
+          plugin and its endpoints keep working exactly as before. It changes what AI assistants are told, not what the site does.
         </p>
       </section>
     </div>
@@ -3005,7 +1548,7 @@ export default {
       <!-- Identity ----------------------------------------------------- -->
       <section id="ar-sec-identity" class="ar-card">
         <h2 class="ar-card__title">Identity</h2>
-        <p class="ar-card__lead">The highest-signal data an agent reads — who owns this site and what it's about.</p>
+        <p class="ar-card__lead">The highest-signal data an AI assistant reads — who owns this site and what it's about.</p>
 
         <!-- Compose-and-save block: free text you compose, then commit with Save. -->
         <div class="ar-id-block">
@@ -3047,7 +1590,7 @@ export default {
             rows="2"
             placeholder="e.g. This is not a personal blog or a news site."
           ></textarea>
-          <small class="ar-field__hint">An explicit exclusion so agents don’t miscategorize you. Becomes JSON-LD <code>disambiguatingDescription</code> and a line in llms.txt.</small>
+          <small class="ar-field__hint">An explicit exclusion so AI assistants don’t miscategorize you. Becomes JSON-LD <code>disambiguatingDescription</code> and a line in llms.txt.</small>
         </div>
 
         <div class="ar-field">
@@ -3060,7 +1603,7 @@ export default {
           <label for="ar-contact">Public contact email <span class="ar-field__tag">optional</span></label>
           <input id="ar-contact" v-model="identity.contact_email" type="email" class="ar-input" placeholder="hello@example.com" />
           <small class="ar-field__hint">
-            Published in <code>discovery.json</code> so agents can reach you. Leave empty to expose none —
+            Published in <code>discovery.json</code> so AI assistants can reach you. Leave empty to expose none —
             your WordPress admin email is never used.
           </small>
         </div>
@@ -3086,7 +1629,7 @@ export default {
           <label>Profile URLs</label>
           <TagInput v-model="identity.same_as" :placeholder="profileUrlPlaceholder" />
           <small class="ar-field__hint">
-            Public profile URLs (LinkedIn, X, GitHub, Facebook, Wikipedia…) that help agents resolve your entity. Saved as you add.
+            Public profile URLs (LinkedIn, X, GitHub, Facebook, Wikipedia…) that help AI assistants confirm you are who you say. Saved as you add.
             <span v-if="identity.same_as.some((u) => !isUrl(u))" class="ar-warn">Some entries are not full https:// URLs.</span>
           </small>
         </div>
@@ -3098,12 +1641,12 @@ export default {
         <h2 class="ar-card__title">Services</h2>
         <p class="ar-card__lead">
           What you can be hired for — each becomes a Schema.org <code>Service</code> linked to you as
-          the provider, so agents can answer “what does this site offer?”. Optional; leave empty if
+          the provider, so AI assistants can answer “what does this site offer?”. Optional; leave empty if
           you don't sell services.
         </p>
 
         <div v-for="(svc, i) in identity.services" :key="i" class="ar-svc">
-          <button type="button" class="ar-svc__x" aria-label="Remove service" title="Remove service" @click="removeService(i)">×</button>
+          <button type="button" class="ar-svc__x" aria-label="Remove service" v-tip="`Remove service`" @click="removeService(i)">×</button>
           <div class="ar-svc__row">
             <input
               v-model="svc.name"
@@ -3210,7 +1753,7 @@ export default {
             </div>
             <p class="ar-channels-panel__lead">{{ channelsSummary }}</p>
             <p class="ar-channels-panel__note">
-              The opt-out file is site-wide — it can’t block individual bots. Per-bot blocks live in the
+              The opt-out file is site-wide — it can’t block individual crawlers. Per-crawler blocks live in the
               crawler list above (robots.txt), and in scanner blocking below for a hard 403.
             </p>
 
@@ -3275,16 +1818,16 @@ export default {
       <section id="ar-sec-blocking" class="ar-card">
         <h2 class="ar-card__title">Block Scanners &amp; Scrapers <span class="ar-field__tag">optional</span></h2>
         <p class="ar-card__lead">
-          The crawler rules above are a polite request — well-behaved bots honour them. This is the
-          hard stop: the bots below are turned away from your AI files instead of being served. Off by default.
+          The crawler rules above are a polite request — well-behaved crawlers honour them. This is the
+          hard stop: the crawlers below are turned away from your AI files instead of being served. Off by default.
         </p>
 
         <label class="ar-toggle">
           <input v-model="settings.block_agents" type="checkbox" />
           <span class="ar-toggle__track" aria-hidden="true"></span>
           <span class="ar-toggle__text">
-            <strong>Deny blocked agents</strong>
-            <small>Turn the bots in the list below away — they get nothing instead of your <code>llms.txt</code>, <code>discovery.json</code> and other AI files.</small>
+            <strong>Deny blocked crawlers</strong>
+            <small>Turn the crawlers in the list below away — they get nothing instead of your <code>llms.txt</code>, <code>discovery.json</code> and other AI files.</small>
           </span>
         </label>
 
@@ -3293,8 +1836,8 @@ export default {
             <input v-model="settings.block_spoofed" type="checkbox" />
             <span class="ar-toggle__track" aria-hidden="true"></span>
             <span class="ar-toggle__text">
-              <strong>Auto-deny spoofed / legacy-device agents</strong>
-              <small>Turn away bots caught lying about who they are. Two kinds: bots disguised as ancient phones
+              <strong>Auto-deny spoofed / legacy-device crawlers</strong>
+              <small>Turn away crawlers caught lying about who they are. Two kinds: crawlers disguised as ancient phones
               (old Nokia/BlackBerry handsets — a classic scanner trick, shown as “Likely spoof/scanner” in your
               activity log), and — with <strong>Verify bot identities</strong> on — <strong>proven impostors</strong>:
               clients claiming a verified bot (Googlebot, GPTBot…) whose address conclusively fails that operator's
@@ -3331,7 +1874,7 @@ export default {
               Fix the pattern, or drop the slashes to match it as a plain fragment.
             </p>
             <small class="ar-field__hint">
-              Type part of a bot's name — capitalisation doesn't matter, and a fragment is enough
+              Type part of a crawler's name — capitalisation doesn't matter, and a fragment is enough
               (<code>SemrushBot</code> also catches <code>SemrushBot/7~bl</code>). Use <code>*</code> to stand in for
               anything (<code>Semrush*</code>, <code>*bot/2*</code>), or wrap a pattern in <code>/…/</code> for
               <strong>advanced matching</strong> (<code>/semrushbot\/\d+/</code>).
@@ -3346,7 +1889,7 @@ export default {
 
           <p v-if="!settings.verify_bots" class="ar-card__note ar-warn">
             ⚠ <strong>One costume beats this list.</strong> Blocking matches names, and real search engines are
-            always let through — so a blocked bot can dodge every rule here just by calling itself
+            always let through — so a blocked crawler can dodge every rule here just by calling itself
             <code>Googlebot</code>. Turn on <strong>Verify bot identities</strong> (in the next card) and a
             proven fake loses that free pass.
           </p>
@@ -3371,7 +1914,7 @@ export default {
           </small>
 
           <div v-if="allowSuggestions.length" class="ar-suggest">
-            <span class="ar-suggest__label">Add a trusted AI agent</span>
+            <span class="ar-suggest__label">Add a trusted AI crawler</span>
             <button
               v-for="a in allowSuggestions"
               :key="a"
@@ -3397,8 +1940,8 @@ export default {
         <h2 class="ar-card__title">Bot Identity <span class="ar-field__tag">optional</span></h2>
         <p class="ar-card__lead">
           A User-Agent name is just a claim — anyone can call themselves Googlebot. The checks here look
-          past the name: verify the bots whose operators publish a way to check, see the network every
-          other bot really belongs to, and look up any single address. Fail-open by design — an unclear
+          past the name: verify the crawlers whose operators publish a way to check, see the network every
+          other crawler really belongs to, and look up any single address. Fail-open by design — an unclear
           answer never punishes anyone.
         </p>
 
@@ -3410,23 +1953,33 @@ export default {
           <span class="ar-toggle__text">
             <strong>Verify bot identities</strong>
             <small>
-              When a visitor <em>says</em> it's a bot in the <strong>Verified bots</strong> list below, confirm its
-              network address really belongs to that operator — the one check that catches a scanner copying a
-              crawler's name. Three methods, depending on what the operator publishes: <strong>reverse DNS</strong>
-              (Googlebot, Bingbot…) checked live per visitor, <strong>published IP ranges</strong> (GPTBot,
-              PerplexityBot…) checked against a list refreshed daily in the background — never while serving a page,
-              so an unreachable publisher costs nothing — and <strong>cryptographic signatures</strong> (Web Bot
-              Auth): agents that sign their requests, as Google's agent and OpenAI already do, are checked
-              mathematically right on your server, the strongest proof of the three. A confirmed impersonator is flagged for review as an
-              <strong>Impersonator</strong>, and opening its <strong>Details</strong> shows the verdict. Works whether
-              or not blocking is on; if blocking <em>is</em> on (with the spoofed-agents block), a proven fake is
-              refused at the AI endpoints outright.
-              <strong>Behind a proxy or CDN?</strong> On Cloudflare it works automatically — Agentimus reads the real
-              visitor IP. Another proxy may need the true client IP passed through; either way, a slow or failed
-              lookup never drops a real crawler.
+              When a visitor claims to be a known crawler, check the claim is real — the one check that catches a
+              scanner copying a crawler's name. A confirmed fake is flagged for review as an
+              <strong>Impersonator</strong>; a slow or failed lookup never drops a real crawler.
+              <!-- The depth lives behind a fold (his call, 2026-08-12: the full
+                   paragraph inline read as a wall). Same details/summary grammar
+                   as Crawler Policy's "Publishing channels". -->
             </small>
           </span>
         </label>
+        <!-- OUTSIDE the label on purpose: a <summary> inside a <label> loses its
+             click to the checkbox, so the fold could never open (his catch,
+             2026-08-12). Sibling, indented to the toggle's text column. -->
+        <details class="ar-toggle__more">
+          <summary class="ar-linkbtn">How the checks work</summary>
+          <small>
+                It covers the crawlers in the <strong>Verified bots</strong> list below, three ways, depending on what
+                each operator publishes: <strong>reverse DNS</strong> (Googlebot, Bingbot…) checked live per visitor;
+                <strong>published IP ranges</strong> (GPTBot, PerplexityBot…) checked against a list refreshed daily in
+                the background — never while serving a page, so an unreachable publisher costs nothing; and
+                <strong>cryptographic signatures</strong> (Web Bot Auth), crawlers that sign their requests, as
+                Google's crawler and OpenAI already do — checked mathematically on your server, the strongest proof of
+                the three. Works whether or not blocking is on; if blocking <em>is</em> on (with the spoofed-crawlers
+                block), a proven fake is refused at your AI files outright. <strong>Behind a proxy or CDN?</strong> On
+                Cloudflare it works automatically — Agentimus reads the real visitor IP. Another proxy may need the
+                true client IP passed through.
+          </small>
+        </details>
 
         <!-- The Verified-bots registry: which bots this site can verify, and how. Owner-
              editable because verifiability is a property of the OPERATOR (they publish
@@ -3448,8 +2001,8 @@ export default {
                  then the action row: the live "what's still missing" line on the left
                  and the button on the right. -->
             <small class="ar-field__hint ar-verreg__intro">
-              Use the bot's exact name from its User-Agent (3+ characters — a short generic word would
-              mis-claim other bots), plus at least one source from the operator's own docs: the domain its
+              Use the crawler's exact name from its User-Agent (3+ characters — a short generic word would
+              mis-claim other crawlers), plus at least one source from the operator's own docs: the domain its
               reverse DNS must land in, and/or its published IP-ranges file (fetched once to confirm it's
               real when you add). Saved with the settings.
             </small>
@@ -3501,7 +2054,7 @@ export default {
           </ul>
 
           <small class="ar-field__hint">
-            Verification is only ever a check against what an operator <em>publishes</em>. Turning a bot off
+            Verification is only ever a check against what an operator <em>publishes</em>. Turning a crawler off
             here just makes it unverifiable again — nothing gets flagged by its absence.
           </small>
         </div>
@@ -3528,11 +2081,11 @@ export default {
           <span class="ar-toggle__text">
             <strong>Identify every bot by reverse DNS</strong>
             <small>
-              Verification only covers the bots in the Verified-bots list. Turn this on to
-              reverse-resolve <strong>every</strong> recorded bot and show the <strong>network it belongs to</strong>
+              Verification only covers the crawlers in the Verified-bots list. Turn this on to
+              reverse-resolve <strong>every</strong> recorded client and show the <strong>network it belongs to</strong>
               — <code>amazonaws.com</code>, <code>openai.com</code>, <code>googlebot.com</code> — so you can see
               <em>what</em> is really accessing your site, not just its self-declared name. Agentimus stores the
-              <strong>network, not the IP</strong> (it's org-level, not personal), and verifiable engines get their
+              <strong>network, not the IP</strong> (it's org-level, not personal), and verifiable crawlers get their
               verified/impostor verdict from the same lookup. Makes a small outbound DNS lookup per new address
               (cached, and bounded by the same limits as verification). To confirm a single address and see its full
               host, use <strong>Check an IP</strong> below.
@@ -3578,7 +2131,7 @@ export default {
       <section id="ar-sec-exposure" class="ar-card">
         <h2 class="ar-card__title">Exposure</h2>
         <p class="ar-card__lead">
-          The opposite of Discovery: stop your site quietly over-sharing with crawlers, bots and
+          The opposite of Discovery: stop your site quietly over-sharing with crawlers and
           scanners. Every control here is off by default and affects only anonymous visitors — you
           and your editors are never restricted.
         </p>
@@ -3660,404 +2213,16 @@ export default {
       <!-- Cloudflare — the first data source. Setup lives here; the numbers it
            produces render on the Request Log screen, next to the log they explain.
            Future sources (Search Console, Analytics) join this group as sections. -->
-      <section id="ar-sec-cloudflare" class="ar-card">
-        <h2 class="ar-card__title">Cloudflare</h2>
-        <p class="ar-card__lead">
-          Cloudflare stands in front of your site. It answers many AI requests from its cache
-          and blocks some — your server never sees those. Connect it and the
-          <a href="#log">Request Log</a> screen shows what Cloudflare saw, and warns you
-          when Cloudflare and your site policy disagree.
-        </p>
 
-        <!-- Three states, not two: "still asking" must not flash as "Not
-             connected" — an untrue word, even for 200ms, reads as a glitch. -->
-        <div class="ar-mcp-rail" :data-state="cf && cf.connected ? 'running' : (cfChecked ? 'unsaved' : 'idle')">
-          <span class="ar-mcp-rail__dot" aria-hidden="true"></span>
-          <template v-if="cf && cf.connected">
-            <strong>Connected</strong>
-            <span class="ar-mcp-rail__sep" aria-hidden="true">·</span><span>zone {{ cf.zoneName }}</span>
-            <template v-if="cfPolledText()">
-              <span class="ar-mcp-rail__sep" aria-hidden="true">·</span><span>numbers as of {{ cfPolledText() }}</span>
-            </template>
-            <template v-if="cf.lastError">
-              <span class="ar-mcp-rail__sep" aria-hidden="true">·</span><span class="ar-warn">Last poll failed: {{ cf.lastError }}.</span>
-            </template>
-          </template>
-          <template v-else-if="cfChecked">
-            <strong>Not connected.</strong>
-            <span class="ar-mcp-rail__sep" aria-hidden="true">·</span>
-            <span>Read-only — Agentimus never changes your Cloudflare settings.</span>
-          </template>
-          <template v-else>
-            <span>Checking the connection…</span>
-          </template>
-        </div>
+      <CloudflareCard :settings="settings" :api="api" :active="group === 'sources'" />
 
-        <p v-if="cfError" class="ar-field__hint ar-warn">{{ cfError }}</p>
-
-        <template v-if="cfChecked && (!cf || !cf.connected)">
-          <p class="ar-mcp-eyebrow">Connect Cloudflare</p>
-          <div class="ar-cf-row">
-            <input
-              v-model="cfToken"
-              class="ar-input"
-              type="password"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="Paste your Cloudflare API token"
-              aria-label="Cloudflare API token"
-              @keyup.enter="connectCloudflare"
-            />
-            <button type="button" class="ar-btn" :disabled="cfConnecting || !cfToken.trim()" @click="connectCloudflare">
-              {{ cfConnecting ? 'Connecting…' : 'Connect' }}
-            </button>
-          </div>
-          <p class="ar-field__hint">
-            Stored like your other secrets — encrypted, never shown again, and sent nowhere
-            except Cloudflare’s own API.
-          </p>
-          <div class="ar-mcp-recipe">
-            <ol class="ar-mcp-recipe__steps">
-              <li>In Cloudflare, open <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener"><code>My Profile → API Tokens</code></a> → Create Token.</li>
-              <li>Give it one permission: <code>Zone → Analytics → Read</code>, for this site’s zone only.</li>
-              <li>Optional: also add <code>Zone → Cache Purge → Purge</code>. Then publishing a post clears its stale copies from Cloudflare’s cache, and the edge panel gets a Purge button.</li>
-              <li>Paste it here. Agentimus finds the zone by itself.</li>
-            </ol>
-          </div>
-        </template>
-
-        <template v-else-if="cf && cf.connected">
-          <p v-if="cfJustConnected" class="ar-field__hint">
-            <strong>First numbers are in.</strong> See them on the <a href="#log">Request Log</a> screen.
-          </p>
-          <p class="ar-field__hint">
-            One scoped token, one hourly poll. Numbers are stored in your own database, so
-            your history outlives Cloudflare’s short Free-plan window. If the token also
-            carries the <code>Cache Purge</code> permission, publishing clears the changed
-            pages from Cloudflare’s cache — that is the only thing Agentimus ever asks
-            Cloudflare to change.
-          </p>
-          <label id="ar-feat-cf_purge_on_change" class="ar-toggle ar-toggle--nested">
-            <input v-model="settings.cf_purge_on_change" type="checkbox" />
-            <span class="ar-toggle__track" aria-hidden="true"></span>
-            <span class="ar-toggle__text">
-              <strong>Clear Cloudflare’s cache when content changes</strong>
-              <small>When you publish or edit, the changed pages — the post itself, the front page, the AI files — are cleared from Cloudflare’s edge, the one cache no caching plugin can reach. Needs the <code>Cache Purge</code> permission on the token; without it the attempt is refused and Agentimus stops asking until you fix the token and press Purge once. Turn this off to keep the token analytics-only — the Purge button on the Request Log’s edge panel still works either way.</small>
-            </span>
-          </label>
-          <button type="button" class="ar-btn ar-btn--danger ar-btn--small" :disabled="cfDisconnecting" @click="disconnectCloudflare">
-            {{ cfDisconnecting ? 'Disconnecting…' : 'Disconnect' }}
-          </button>
-          <!-- The warnings ledger: EVERY active conflict, always — hiding a pin
-               on the Request Log hides it THERE only. A card leaves this list
-               when its situation really ends, never by hand.
-               Empty = no block, no separator. -->
-          <div v-if="cfConflicts.length" class="ar-cf-hiddenblk">
-            <p class="ar-mcp-eyebrow">Warnings</p>
-            <p class="ar-field__hint">
-              Everything Cloudflare and your site policy disagree about right now — including
-              warnings you hid on the Request Log screen. A card leaves this list only when
-              its situation is really fixed.
-            </p>
-            <div class="ar-edge-pins">
-              <div v-for="c in cfConflicts" :key="c.id" class="ar-edge-pin" :class="`ar-edge-pin--${c.level}`">
-                <span class="ar-edge-pin__badge">{{ c.level === 'warn' ? 'Conflict' : 'Not enforced' }}</span>
-                <p class="ar-edge-pin__title">{{ c.title }}</p>
-                <p class="ar-edge-pin__body">{{ c.body }}</p>
-                <div class="ar-edge-pin__actions">
-                  <a class="ar-linkbtn" :href="c.url" target="_blank" rel="noopener">Review in Cloudflare →</a>
-                  <span v-if="c.hiddenOnLog" class="ar-cf-hiddenmark">hidden on the Request Log</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </template>
-
-      </section>
+      <GoogleCard :api="api" :active="group === 'sources'" @navigate="$emit('navigate', $event)" />
 
       <!-- Bing — the second data source: the index ChatGPT search reads today.
            Setup is two pastes; the verification tag is printed by Agentimus
            itself, so there is no file upload and no DNS. -->
-      <section id="ar-sec-google" class="ar-card">
-        <h2 class="ar-card__title">Google</h2>
-        <p class="ar-card__lead">
-          Google Search Console knows which queries bring your pages to searchers — and
-          which pages under-earn their rankings. Connect it and
-          <a href="#readiness">Search Opportunities</a> turns those numbers into a worklist,
-          each entry wired to the exact field that fixes it — and the AI Visibility screen
-          checks daily that your key pages are actually in Google's index, the index
-          AI Overviews and Gemini read.
-        </p>
 
-        <div class="ar-mcp-rail" :data-state="google && google.connected ? 'running' : (googleChecked ? 'unsaved' : 'idle')">
-          <span class="ar-mcp-rail__dot" aria-hidden="true"></span>
-          <template v-if="google && google.connected">
-            <strong>Connected</strong>
-            <span class="ar-mcp-rail__sep" aria-hidden="true">·</span><span>{{ google.property }}</span>
-            <template v-if="googlePolledText()">
-              <span class="ar-mcp-rail__sep" aria-hidden="true">·</span><span>numbers as of {{ googlePolledText() }}</span>
-            </template>
-            <template v-if="google.lastError">
-              <span class="ar-mcp-rail__sep" aria-hidden="true">·</span><span class="ar-warn">Last poll failed: {{ google.lastError }}.</span>
-            </template>
-          </template>
-          <template v-else-if="googleChecked">
-            <strong>Not connected.</strong>
-            <span class="ar-mcp-rail__sep" aria-hidden="true">·</span>
-            <span>Read-only — a key you mint, talking straight to Google. No middleman, ever.</span>
-          </template>
-          <template v-else>
-            <span>Checking the connection…</span>
-          </template>
-        </div>
-
-        <p v-if="googleError" class="ar-field__hint ar-warn">{{ googleError }}</p>
-
-        <template v-if="googleChecked && (!google || !google.connected)">
-          <p class="ar-mcp-eyebrow">Your service-account key file</p>
-          <!-- A downloaded file should be CHOSEN, not copy-pasted: the key is a
-               2 KB JSON file, and a textarea full of it reads as a wall of noise.
-               Read in the browser (FileReader) — the contents never leave this
-               page until Connect. Pasting stays available for anyone who can't
-               reach the file (a remote admin, a locked-down machine). -->
-          <div class="ar-google__pick">
-            <label class="ar-btn ar-google__choose">
-              <input
-                type="file"
-                accept="application/json,.json"
-                class="ar-google__file"
-                aria-label="Google service-account key file"
-                @change="readGoogleKeyFile"
-              />
-              Choose key file…
-            </label>
-            <span v-if="googleKeyName" class="ar-google__filename">{{ googleKeyName }}</span>
-            <button v-if="!googlePasteOpen && !googleKey" type="button" class="ar-linkbtn ar-google__pastelink" @click="googlePasteOpen = true">
-              or paste it instead
-            </button>
-          </div>
-          <p v-if="googleFileError" class="ar-field__hint ar-warn">{{ googleFileError }}</p>
-          <textarea
-            v-if="googlePasteOpen && !googleKeyName"
-            v-model="googleKey"
-            class="ar-input ar-google__key"
-            rows="3"
-            autocomplete="off"
-            spellcheck="false"
-            placeholder='Paste the whole key file — it starts {"type": "service_account", …}'
-            aria-label="Google service-account key JSON"
-          ></textarea>
-          <!-- The moment the key is pasted, read its address out of the file and
-               put it on screen. Step 4 asks the owner to grant THIS address access
-               in Search Console, and hunting for it inside a JSON file is the step
-               people get stuck on. Parsed in the browser; nothing is sent. -->
-          <div v-if="googleKeyEmail" class="ar-google__found">
-            <p class="ar-google__found-lead">
-              <strong>Key read.</strong> It belongs to this address — the one Search Console needs to know:
-            </p>
-            <div class="ar-google__found-row">
-              <code class="ar-google__email">{{ googleKeyEmail }}</code>
-              <button type="button" class="ar-btn ar-btn--small" @click="copyPlainText(googleKeyEmail)">Copy</button>
-            </div>
-            <p class="ar-google__found-lead">
-              Add it in
-              <a href="https://search.google.com/search-console/users" target="_blank" rel="noopener">Search Console → Settings → Users and permissions</a>
-              (choose <strong>Restricted</strong>), then connect below. If you connect first,
-              nothing breaks — Agentimus will just tell you this same thing.
-            </p>
-            <button type="button" class="ar-btn ar-google__connect" :disabled="googleConnecting" @click="connectGoogle">
-              {{ googleConnecting ? 'Connecting…' : 'Connect' }}
-            </button>
-          </div>
-          <!-- A pasted-but-unreadable key still needs a way forward: the server's
-               error message is more specific than anything guessed here. -->
-          <div v-else-if="googleKey.trim()" class="ar-google__pick">
-            <button type="button" class="ar-btn" :disabled="googleConnecting" @click="connectGoogle">
-              {{ googleConnecting ? 'Connecting…' : 'Connect' }}
-            </button>
-          </div>
-          <p class="ar-field__hint">
-            Stored like your other secrets — encrypted, never shown again, and sent nowhere
-            except Google’s own API. Unlike other plugins, there is no “connect with Google”
-            button here on purpose: those route your data through the plugin maker’s server.
-            This key is yours, minted in your own Google Cloud, revocable there any time.
-          </p>
-          <p class="ar-field__hint ar-google__reassure">
-            <strong>Five minutes, once.</strong> It looks like a lot because it happens in Google’s
-            console, but nothing here costs money, nothing touches your website, and every step is
-            undoable — you’re creating a robot account and letting it <em>read</em> your search
-            statistics. Delete the key any time and this stops working; nothing else changes.
-          </p>
-          <p class="ar-field__hint">
-            <strong>Before you start:</strong> your site needs to be a verified property in
-            <a href="https://search.google.com/search-console" target="_blank" rel="noopener">Search Console</a>
-            already — that’s where the numbers come from. If you’ve never set it up there, do that first.
-          </p>
-          <div class="ar-mcp-recipe">
-            <ol class="ar-mcp-recipe__steps">
-              <li>Open <a href="https://console.cloud.google.com/iam-admin/serviceaccounts" target="_blank" rel="noopener"><code>console.cloud.google.com</code></a> and create a <strong>service account</strong>. Any project works — a fresh one keeps this tidy and separate from anything else you run. Name it anything (“agentimus” is fine); steps 2 and 3 are marked optional, so <strong>Create and close</strong> finishes it in one click. <em>No billing details are asked for.</em></li>
-              <li>Turn on the <a href="https://console.cloud.google.com/apis/library/searchconsole.googleapis.com" target="_blank" rel="noopener"><strong>Search Console API</strong></a> for that same project — the blue Enable button, one click.</li>
-              <li>Back on your service account, open the <code>Keys</code> tab → <code>Add key</code> → <code>Create new key</code> → <strong>JSON</strong>. A small file downloads: that’s the key. Google shows a yellow warning about key files here — it’s advice for code running <em>inside</em> Google Cloud, which can borrow an identity instead. Your WordPress server isn’t, so a key file is the correct path.</li>
-              <li>Click <strong>Choose key file…</strong> above and pick that downloaded file. Agentimus reads it here in your browser and shows you the robot’s email address, with a Copy button.</li>
-              <li>In <a href="https://search.google.com/search-console/users" target="_blank" rel="noopener">Search Console → Settings → Users and permissions</a>, click <strong>Add user</strong>, paste that address, choose <strong>Restricted</strong>, and confirm. Then press Connect — Agentimus finds your site’s property on its own.</li>
-            </ol>
-          </div>
-        </template>
-
-        <template v-else-if="google && google.connected">
-          <p v-if="googleJustConnected" class="ar-field__hint">
-            <strong>First numbers are in.</strong> <a href="#readiness">Search Opportunities →</a>
-          </p>
-          <p class="ar-field__hint">
-            One key, read-only, one daily poll of query-level search performance. Numbers are
-            stored in your own database, so your history keeps growing where Google’s own
-            window ends. The key stays revocable in your Google Cloud console; the granted
-            access stays visible in Search Console’s user list<template v-if="google.saEmail"> under
-            <code>{{ google.saEmail }}</code></template>.
-          </p>
-          <button type="button" class="ar-btn ar-btn--danger ar-btn--small" :disabled="googleDisconnecting" @click="disconnectGoogle">
-            {{ googleDisconnecting ? 'Disconnecting…' : 'Disconnect' }}
-          </button>
-        </template>
-      </section>
-
-      <section id="ar-sec-bing" class="ar-card">
-        <h2 class="ar-card__title">Bing</h2>
-        <p class="ar-card__lead">
-          Bing is the index ChatGPT search reads today — Microsoft Copilot too. If Bing can
-          see your pages, AI search can find them. Connect it and the
-          <a href="#visibility">AI Visibility</a> screen shows how much of your site is in
-          that index, and warns you when something keeps Bing’s crawler out.
-        </p>
-
-        <div class="ar-mcp-rail" :data-state="bing && bing.connected ? 'running' : (bingChecked ? 'unsaved' : 'idle')">
-          <span class="ar-mcp-rail__dot" aria-hidden="true"></span>
-          <template v-if="bing && bing.connected">
-            <strong>Connected</strong>
-            <span class="ar-mcp-rail__sep" aria-hidden="true">·</span><span>{{ bingHost() }}</span>
-            <template v-if="bingPolledText()">
-              <span class="ar-mcp-rail__sep" aria-hidden="true">·</span><span>numbers as of {{ bingPolledText() }}</span>
-            </template>
-            <template v-if="bing.lastError">
-              <span class="ar-mcp-rail__sep" aria-hidden="true">·</span><span class="ar-warn">Last poll failed: {{ bing.lastError }}.</span>
-            </template>
-          </template>
-          <template v-else-if="bingChecked">
-            <strong>Not connected.</strong>
-            <span class="ar-mcp-rail__sep" aria-hidden="true">·</span>
-            <span>Read-only — Agentimus never changes your Bing settings.</span>
-          </template>
-          <template v-else>
-            <span>Checking the connection…</span>
-          </template>
-        </div>
-
-        <p v-if="bingError" class="ar-field__hint ar-warn">{{ bingError }}</p>
-
-        <template v-if="bingChecked && (!bing || !bing.connected)">
-          <p class="ar-mcp-eyebrow">Step 1 · Show Bing this site is yours</p>
-          <div class="ar-cf-row">
-            <input
-              v-model="bingCode"
-              class="ar-input"
-              type="text"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="Paste your verification code (msvalidate.01)"
-              aria-label="Bing verification code"
-              @keyup.enter="saveBingCode"
-            />
-            <button type="button" class="ar-btn" :disabled="bingSavingCode || !bingCode.trim()" @click="saveBingCode">
-              {{ bingSavingCode ? 'Saving…' : 'Save' }}
-            </button>
-          </div>
-          <p class="ar-field__hint">
-            Agentimus prints the verification tag on your pages for you — nothing to upload.
-            In Bing, pick the <strong>HTML Meta Tag</strong> verification option and paste
-            its code (or the whole tag) here. Already verified in Bing — for example through
-            a Google Search Console import? Skip this step.
-          </p>
-          <div v-if="bing && bing.hasMsvalidate" class="ar-bing__code">&lt;meta name="msvalidate.01" content="…" /&gt; — printed on your pages now</div>
-
-          <p class="ar-mcp-eyebrow">Step 2 · Paste your API key</p>
-          <div class="ar-cf-row">
-            <input
-              v-model="bingKey"
-              class="ar-input"
-              type="password"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="Paste your Bing Webmaster API key"
-              aria-label="Bing Webmaster API key"
-              @keyup.enter="connectBing"
-            />
-            <button type="button" class="ar-btn" :disabled="bingConnecting || !bingKey.trim()" @click="connectBing">
-              {{ bingConnecting ? 'Connecting…' : 'Connect' }}
-            </button>
-          </div>
-          <p class="ar-field__hint">
-            Stored like your other secrets — encrypted, never shown again, and sent nowhere
-            except Bing’s own API.
-          </p>
-          <div class="ar-mcp-recipe">
-            <ol class="ar-mcp-recipe__steps">
-              <li>Open <a href="https://www.bing.com/webmasters" target="_blank" rel="noopener"><code>bing.com/webmasters</code></a> — a Microsoft, Google or Facebook account works.</li>
-              <li>Add this site, or import your sites from Google Search Console in one click.</li>
-              <li>Open <code>Settings → API Access → Generate API Key</code> and paste the key here. Agentimus finds the site and asks Bing to verify it by itself.</li>
-            </ol>
-          </div>
-        </template>
-
-        <template v-else-if="bing && bing.connected">
-          <!-- Names the CARD, not the screen — the lead one paragraph up already
-               links "AI Visibility", and two identical links read as a glitch. -->
-          <p v-if="bingJustConnected" class="ar-field__hint">
-            <strong>First numbers are in.</strong> <a href="#visibility">Found by AI Search →</a>
-          </p>
-          <p class="ar-field__hint">
-            One key, read-only, one daily poll. Numbers are stored in your own database, so
-            your history keeps growing where Bing’s own window ends.
-          </p>
-          <!-- The setup steps fold away on connect; say so, or the missing code
-               field reads as LOST rather than folded (his catch). -->
-          <p class="ar-field__hint">
-            The setup steps are folded away while connected.
-            <template v-if="bing.hasMsvalidate">Your verification tag stays printed on your pages.</template>
-            <template v-else>Your site was already verified in Bing, so no verification tag was needed.</template>
-            Disconnecting brings the steps back.
-          </p>
-        </template>
-
-        <!-- IndexNow lives on the Bing card because Bing's index is where the
-             ping matters most (ChatGPT search reads it) — but it needs NO Bing
-             connection, and the copy says so. Off by default: it is an
-             outbound request, and the standing promise is "no outbound by
-             default". -->
-        <label id="ar-feat-indexnow_enabled" class="ar-toggle">
-          <input v-model="settings.indexnow_enabled" type="checkbox" />
-          <span class="ar-toggle__track" aria-hidden="true"></span>
-          <span class="ar-toggle__text">
-            <strong>Announce changes with IndexNow</strong>
-            <small>When you publish, edit or remove a post, Agentimus tells search engines right away — one standard ping to <code>api.indexnow.org</code>, which Bing, Yandex and other participating engines all read. Bing hearing about a new post in minutes matters, because ChatGPT search and Copilot read Bing's index. Only the changed addresses are sent, nothing else, and it works with or without a Bing connection. A small key file at <code>/&lt;key&gt;.txt</code> proves the pings come from your site.</small>
-          </span>
-        </label>
-        <p v-if="settings.indexnow_enabled && indexnowKeyUrl" class="ar-field__hint">
-          Key file: <a :href="indexnowKeyUrl" target="_blank" rel="noopener">{{ indexnowKeyUrl }}</a>
-          — live once this setting is saved. Engines fetch it to confirm the pings are yours;
-          the Found by AI Search card reports each announcement's outcome.
-        </p>
-
-        <!-- Disconnect closes the card — an exit lives at the end, never
-             between the settings it would orphan. -->
-        <button v-if="bing && bing.connected" type="button" class="ar-btn ar-btn--danger ar-btn--small" :disabled="bingDisconnecting" @click="disconnectBing">
-          {{ bingDisconnecting ? 'Disconnecting…' : 'Disconnect' }}
-        </button>
-
-        <p class="ar-card__note ar-cf-note">
-          More sources will join here later — always under the same rules: optional,
-          read-only, your database.
-        </p>
-      </section>
+      <BingCard :settings="settings" :api="api" :active="group === 'sources'" :indexnowKeyUrl="indexnowKeyUrl" />
     </div>
 
     <div v-show="group === 'advanced'" class="ar-group" data-group="advanced">
@@ -4067,7 +2232,7 @@ export default {
         <p class="ar-card__lead">
           If someone spots a security problem on your site, this tells them where to report it —
           published at the standard place (<code>/.well-known/security.txt</code>) that researchers and
-          agents look. <strong>What to do:</strong> turn it on and add one contact (usually your email).
+          AI assistants look. <strong>What to do:</strong> turn it on and add one contact (usually your email).
           It steps aside automatically if your site already provides one.
         </p>
 
@@ -4175,7 +2340,7 @@ export default {
         <div v-if="showAdvanced" id="ar-adv-body" class="ar-adv__body">
           <h3 class="ar-adv__title">Authenticated API <span class="ar-field__tag">optional</span></h3>
           <p class="ar-card__lead">
-            Only for a site whose API apps or AI agents <strong>log into</strong> — a headless build or app backend that uses OAuth.
+            Only for a site whose API apps or AI assistants <strong>log into</strong> — a headless build or app backend that uses OAuth.
             <strong>Most sites should leave this blank.</strong> And if your API already publishes its own login metadata,
             Agentimus finds it automatically, so there’s nothing to enter here.
           </p>
@@ -4189,7 +2354,7 @@ export default {
             </div>
             <p class="ar-field__hint">
               This is where apps sign in — your API platform shows it; you don’t make it up. Agentimus then publishes it at
-              <code>/.well-known/oauth-protected-resource</code> so agents can find the login. <strong>Check</strong> confirms it’s live on your site.
+              <code>/.well-known/oauth-protected-resource</code> so AI assistants can find the login. <strong>Check</strong> confirms it’s live on your site.
             </p>
             <p v-if="oauthCheck" class="ar-oauth__msg" :class="oauthCheckClass" role="status" aria-live="polite">{{ oauthCheck.msg }}</p>
           </div>
@@ -4223,64 +2388,6 @@ export default {
     </div>
       </div>
     </div>
-
-    <!-- The key-scope explainer — the step-2 head states the fact, this carries
-         what it means and how to stay safe. -->
-    <Teleport to="body">
-      <transition name="ar-modal">
-        <div v-if="mcpScopeOpen" class="ar-modal" @click.self="mcpScopeOpen = false">
-          <div
-            class="ar-modal__panel ar-modal__panel--confirm"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="ar-mcp-scope-title"
-            tabindex="-1"
-          >
-            <div class="ar-modal__head">
-              <h2 id="ar-mcp-scope-title" class="ar-modal__title">One key, the whole REST API</h2>
-              <p class="ar-modal__lead">
-                An application password signs in as <strong>{{ mcpUsername }}</strong> everywhere
-                WordPress’s REST API goes — it isn’t scoped to this server. That’s how WordPress
-                works, not something Agentimus can change.
-              </p>
-              <p class="ar-modal__lead">
-                So: give each AI tool its own key, named after it — then you can revoke one tool
-                without touching the others, under <strong>Users → Profile → Application
-                Passwords</strong>. For extra margin, create a dedicated user with only the
-                permissions the tool needs, and mint the tool’s key signed in as that user.
-              </p>
-            </div>
-            <div class="ar-modal__actions">
-              <button type="button" class="ar-btn ar-btn--ghost" @click="mcpScopeOpen = false">Close</button>
-            </div>
-          </div>
-        </div>
-      </transition>
-    </Teleport>
-
-    <!-- The duplicate-key-name explainer — the inline flag says what, this says why
-         and what to do. Small confirm-size shell, doc-level Esc like every dialog. -->
-    <Teleport to="body">
-      <transition name="ar-modal">
-        <div v-if="mcpKeyWarnOpen" class="ar-modal" @click.self="mcpKeyWarnOpen = false">
-          <div
-            class="ar-modal__panel ar-modal__panel--confirm"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="ar-mcp-taken-title"
-            tabindex="-1"
-          >
-            <div class="ar-modal__head">
-              <h2 id="ar-mcp-taken-title" class="ar-modal__title">That name is taken</h2>
-              <p class="ar-modal__lead">{{ mcpKeyWarn }}</p>
-            </div>
-            <div class="ar-modal__actions">
-              <button type="button" class="ar-btn ar-btn--ghost" @click="mcpKeyWarnOpen = false">Close</button>
-            </div>
-          </div>
-        </div>
-      </transition>
-    </Teleport>
 
     <Teleport to="body">
       <transition name="ar-modal">

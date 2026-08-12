@@ -79,7 +79,13 @@ final class Plugin {
 		// the request URI because REST_REQUEST isn't defined this early (plugins_loaded).
 		$on_settings = is_admin() && 'agentimus' === ( isset( $_GET['page'] ) ? sanitize_key( wp_unslash( $_GET['page'] ) ) : '' ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only screen check, no state change.
 		$request_uri = isset( $_SERVER['REQUEST_URI'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ) ) : '';
-		$on_preview  = false !== strpos( $request_uri, 'agentimus/v1/preview' );
+		// The assistant's state route joins the list: it re-serves the type
+		// chooser after a settings change, and without origin recording the
+		// refreshed list came back as a bare "Products" where the page load had
+		// said "Products · WooCommerce" — the same list, named two ways,
+		// depending on how it was fetched.
+		$on_preview  = false !== strpos( $request_uri, 'agentimus/v1/preview' )
+			|| false !== strpos( $request_uri, 'agentimus/v1/assistant/state' );
 		if ( $on_settings || $on_preview ) {
 			Content::watch_origins();
 		}
@@ -92,18 +98,23 @@ final class Plugin {
 		MarkdownCache::register();
 		BotRanges::boot(); // Daily refresh of published bot-IP-range files (self-heals its schedule).
 		RouteProbe::watch(); // Async self-check of /llms.txt and the home <head>; re-queued when the plugin/theme mix changes.
+		Activity\IdentityProbe::watch(); // Async look at the home page a self-declared crawler names in its own UA; queued only when one is on the review queue.
 		McpToken::watch(); // Bearer connection-token auth, honored only on the MCP route.
 		Oauth\Server::watch(); // OAuth access-token auth — same route, next seat in the inspector line.
 		( new McpPublicSurface( $this->settings ) )->register(); // Anonymous MCP read-surface: initialize/ping/tools-list answer without auth (they publish nothing mcp.json doesn't); everything else keeps its 401.
 
 		( new Endpoints( $this->settings ) )->register();
 		( new Oauth\Consent( $this->settings ) )->register(); // The /agentimus/connect consent page.
+		( new Oauth\Rest( $this->settings ) )->register(); // /oauth/register · /oauth/token · /oauth/grants.
 		( new Tombstones() )->register(); // Records removals for the change feed (self-gates on enable_changes).
+		( new PageBuilders() )->register(); // Builder-owned pages: supplies the REAL body (Elementor/Beaver render) to every read surface via agentimus_markdown_source; ContentWriter asks it before replacing a body.
 		( new Schema( $this->settings ) )->register();
 		( new Seo( $this->settings ) )->register(); // Solo-mode head output (per-page SEO title; cards + canonical land here). Stands down at request time when an SEO suite is active.
 		( new EditorPanel( $this->settings ) )->register(); // One "Agentimus" editor box: JSON-LD + AI Readability as tabs.
 		( new Topics( $this->settings ) )->register();
+		( new Focus( $this->settings ) )->register(); // "This page is for" — the first section of the shared Search & AI box.
 		( new Description( $this->settings ) )->register();
+		( new MediaContext( $this->settings ) )->register(); // A line of context per video/audio item, so an agent knows what a player holds. Field composed into the Topics box; writes nothing to the front end.
 		( new AskAi( $this->settings ) )->register(); // "Ask AI about this post" bar after singular post content (enable_ask_ai, on by default).
 		( new ShareCopy( $this->settings ) )->register(); // REST for the editor panel's Share tab — per-network share drafts; the tab itself is composed by EditorPanel.
 		( new Assist( $this->settings ) )->register(); // "Draft with AI" for the description + topics fields (no-ops without a configured AI provider).
@@ -125,7 +136,7 @@ final class Plugin {
 		( new Abilities\AdapterBootstrap( $this->settings ) )->register(); // Boots the bundled MCP Adapter when the owner opts in (inert otherwise).
 		( new Abilities\Registrar( $this->settings ) )->register(); // Exposes our own read capabilities to the WP admin AI + MCP (no-ops pre-6.9).
 
-		// AI Visibility monitoring (opt-in, BYOK). Its config, keys and results live
+		// Citation checks (opt-in, BYOK) — the Visibility screen's Citations tenant. Its config, keys and results live
 		// in their own option/table, independent of the core settings above.
 		$visibility = new Visibility\Settings();
 		( new Visibility\Module( $visibility ) )->register();
@@ -397,6 +408,7 @@ final class Plugin {
 		Digest\Module::unschedule();
 		BotRanges::clear_schedule();
 		RouteProbe::clear_schedule();
+		Activity\IdentityProbe::clear_schedule();
 		wp_clear_scheduled_hook( 'agentimus_warm_llms_full' );
 		wp_clear_scheduled_hook( Visibility\Module::HOOK_ONCE ); // the one-off "run now" event, if queued.
 		self::flush_rewrites_in_context();

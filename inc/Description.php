@@ -220,13 +220,20 @@ final class Description {
 			return $manual;
 		}
 
-		$content = (string) ( $post->post_content ?? '' );
-		if ( function_exists( 'excerpt_remove_blocks' ) ) {
-			$content = excerpt_remove_blocks( $content ); // Drop block delimiters, keep inner HTML.
+		// On a page a builder owns, post_content is the one place the body ISN'T
+		// (stale on Beaver Builder, a between-saves copy on Elementor) — a summary
+		// derived from it puts words in the meta description no visitor ever sees.
+		// PageBuilders keeps a cached plain-text render of the real body.
+		$content = PageBuilders::summary_text( $post );
+		if ( null === $content ) {
+			$content = (string) ( $post->post_content ?? '' );
+			if ( function_exists( 'excerpt_remove_blocks' ) ) {
+				$content = excerpt_remove_blocks( $content ); // Drop block delimiters, keep inner HTML.
+			}
+			$content = strip_shortcodes( $content );
+			$content = wp_strip_all_tags( $content );
+			$content = trim( (string) preg_replace( '/\s+/', ' ', $content ) );
 		}
-		$content = strip_shortcodes( $content );
-		$content = wp_strip_all_tags( $content );
-		$content = trim( (string) preg_replace( '/\s+/', ' ', $content ) );
 		if ( '' === $content ) {
 			return '';
 		}
@@ -472,7 +479,7 @@ final class Description {
 		// Fallback hint: when the field is blank, show the excerpt-derived summary the
 		// surfaces will use instead, so "empty" never reads as "no description".
 		echo '<p class="agentimus-desc__fallback"' . ( '' === $fallback ? ' style="display:none"' : '' ) . '>'
-			. '<span class="agentimus-desc__fallback-label">' . esc_html__( 'If left blank, agents will use:', 'agentimus' ) . '</span> '
+			. '<span class="agentimus-desc__fallback-label">' . esc_html__( 'If left blank, AI assistants will use:', 'agentimus' ) . '</span> '
 			. '<span class="agentimus-desc__fallback-text">' . esc_html( $fallback ) . '</span></p>';
 
 		echo '</div>';
@@ -563,19 +570,7 @@ JS;
 	 * @param \WP_Post $post    Post — unused (kept for the save_post signature).
 	 */
 	public function save( $post_id, $post ) {
-		if ( ! isset( $_POST[ self::NONCE ] ) ) {
-			return; // Not our form (quick-edit, REST, autosave-only, …).
-		}
-		if ( ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST[ self::NONCE ] ) ), self::NONCE ) ) {
-			return;
-		}
-		if ( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE ) {
-			return;
-		}
-		if ( wp_is_post_revision( $post_id ) ) {
-			return;
-		}
-		if ( ! current_user_can( 'edit_post', $post_id ) ) {
+		if ( ! MetaSave::verified( $post_id, self::NONCE ) ) {
 			return;
 		}
 
@@ -588,38 +583,4 @@ JS;
 		}
 	}
 
-	/**
-	 * Description coverage across published, agent-visible content, for the Readiness
-	 * report: how many such posts have their own description (explicit meta or a manual
-	 * excerpt that the resolver will use). Cheap — counts, no per-post render.
-	 *
-	 * @return array{total:int,with_description:int}
-	 */
-	public static function coverage() {
-		$types = Content::post_types();
-
-		$total = 0;
-		foreach ( $types as $type ) {
-			$counts = wp_count_posts( $type );
-			if ( is_object( $counts ) && isset( $counts->publish ) ) {
-				$total += (int) $counts->publish;
-			}
-		}
-
-		$with = 0;
-		global $wpdb;
-		if ( ! empty( $types ) && isset( $wpdb ) && is_object( $wpdb ) ) {
-			$placeholders = implode( ', ', array_fill( 0, count( $types ), '%s' ) );
-			// A page "has" a description if it carries our meta OR a manual excerpt — both
-			// resolve to a non-empty description without an author writing one here.
-			$args = array_merge( array( self::META ), $types );
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-			$with = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(DISTINCT p.ID) FROM {$wpdb->posts} p LEFT JOIN {$wpdb->postmeta} m ON ( m.post_id = p.ID AND m.meta_key = %s ) WHERE p.post_status = 'publish' AND p.post_type IN ($placeholders) AND ( ( m.meta_value IS NOT NULL AND m.meta_value <> '' ) OR ( p.post_excerpt <> '' ) )", $args ) );
-		}
-
-		return array(
-			'total'            => $total,
-			'with_description' => $with,
-		);
-	}
 }

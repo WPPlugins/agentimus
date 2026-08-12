@@ -124,44 +124,6 @@ final class Rest {
 			)
 		);
 
-		// The OAuth front doors. Both PUBLIC by spec: registration is how an
-		// unknown client introduces itself (RFC 7591), and the token endpoint
-		// authenticates with the code + PKCE verifier, not with a session.
-		register_rest_route(
-			self::NAMESPACE,
-			'/oauth/register',
-			array(
-				'methods'             => \WP_REST_Server::CREATABLE,
-				'callback'            => array( $this, 'oauth_register' ),
-				'permission_callback' => '__return_true',
-			)
-		);
-		register_rest_route(
-			self::NAMESPACE,
-			'/oauth/token',
-			array(
-				'methods'             => \WP_REST_Server::CREATABLE,
-				'callback'            => array( $this, 'oauth_token' ),
-				'permission_callback' => '__return_true',
-			)
-		);
-		register_rest_route(
-			self::NAMESPACE,
-			'/oauth/grants',
-			array(
-				array(
-					'methods'             => \WP_REST_Server::READABLE,
-					'callback'            => array( $this, 'oauth_grants' ),
-					'permission_callback' => array( $this, 'can_manage' ),
-				),
-				array(
-					'methods'             => \WP_REST_Server::DELETABLE,
-					'callback'            => array( $this, 'oauth_revoke_grant' ),
-					'permission_callback' => array( $this, 'can_manage' ),
-				),
-			)
-		);
-
 		register_rest_route(
 			self::NAMESPACE,
 			'/changelog',
@@ -214,20 +176,72 @@ final class Rest {
 
 		register_rest_route(
 			self::NAMESPACE,
-			'/digest/test',
+			'/verifier/probe-ranges',
 			array(
 				'methods'             => \WP_REST_Server::EDITABLE,
-				'callback'            => array( $this, 'digest_test' ),
+				'callback'            => array( $this, 'probe_ranges' ),
 				'permission_callback' => array( $this, 'can_manage' ),
 			)
 		);
 
 		register_rest_route(
 			self::NAMESPACE,
-			'/verifier/probe-ranges',
+			'/findings',
 			array(
-				'methods'             => \WP_REST_Server::EDITABLE,
-				'callback'            => array( $this, 'probe_ranges' ),
+				'methods'             => \WP_REST_Server::READABLE,
+				'callback'            => array( $this, 'get_findings' ),
+				'permission_callback' => array( $this, 'can_manage' ),
+			)
+		);
+
+		register_rest_route(
+			self::NAMESPACE,
+			'/findings/seen',
+			array(
+				'methods'             => \WP_REST_Server::CREATABLE,
+				'callback'            => array( $this, 'mark_findings_seen' ),
+				'permission_callback' => array( $this, 'can_manage' ),
+			)
+		);
+
+		register_rest_route(
+			self::NAMESPACE,
+			'/worklist',
+			array(
+				'methods'             => \WP_REST_Server::READABLE,
+				'callback'            => array( $this, 'get_worklist' ),
+				'permission_callback' => array( $this, 'can_manage' ),
+			)
+		);
+
+		// Rows for named posts, whatever the shortlist holds. A finding hands
+		// over the exact pages it counted, but the worklist ships only its 30
+		// most-worth-looking-at rows — a handed-over page below that line
+		// filtered down to "Nothing in this view", which read as the button
+		// lying. This door fetches precisely the named rows instead.
+		register_rest_route(
+			self::NAMESPACE,
+			'/worklist/rows',
+			array(
+				'methods'             => \WP_REST_Server::READABLE,
+				'callback'            => array( $this, 'worklist_rows' ),
+				'permission_callback' => array( $this, 'can_manage' ),
+				'args'                => array(
+					'ids' => array( 'type' => 'string', 'required' => true ),
+				),
+			)
+		);
+
+		// Which of these rows are older than the posts they describe, and the
+		// rebuild for just those. Editing happens in another tab; without this
+		// the screen either shows a stale verdict or re-reads every page to
+		// discover that one of them changed.
+		register_rest_route(
+			self::NAMESPACE,
+			'/worklist/changed',
+			array(
+				'methods'             => \WP_REST_Server::CREATABLE,
+				'callback'            => array( $this, 'worklist_changed' ),
 				'permission_callback' => array( $this, 'can_manage' ),
 			)
 		);
@@ -465,26 +479,6 @@ final class Rest {
 	}
 
 	/**
-	 * POST /digest/test — send one weekly-digest email right now, to whoever the
-	 * digest is configured to reach. Synchronous: a single wp_mail is fast, and
-	 * the button's whole point is an immediate yes-or-no. Uses the SAVED
-	 * settings — an unsaved recipient in the form does not exist yet.
-	 *
-	 * @return \WP_REST_Response|\WP_Error
-	 */
-	public function digest_test() {
-		$result = ( new Digest\Module( $this->settings ) )->send_test();
-		if ( empty( $result['sent'] ) ) {
-			return new \WP_Error(
-				'agentimus_mail_failed',
-				__( 'The email could not be sent. Your site’s mail setup may need attention — a plugin like WP Mail SMTP can help.', 'agentimus' ),
-				array( 'status' => 500 )
-			);
-		}
-		return rest_ensure_response( $result );
-	}
-
-	/**
 	 * POST /optimize/ignore — set aside (ignored=true) or restore (false) a page from
 	 * content-citability grading. Returns the recomputed score so the worklist, the
 	 * set-aside list, and the counts update without a reload.
@@ -634,82 +628,6 @@ final class Rest {
 	}
 
 	/**
-	 * POST /oauth/register — RFC 7591 dynamic client registration. Gated only
-	 * on the MCP server being on; a 404 otherwise, same as every other MCP
-	 * surface.
-	 *
-	 * @param \WP_REST_Request $request The registration request.
-	 * @return \WP_REST_Response|\WP_Error
-	 */
-	public function oauth_register( \WP_REST_Request $request ) {
-		if ( ! $this->settings->enabled( 'enable_mcp_server' ) ) {
-			return new \WP_Error( 'rest_no_route', __( 'No route was found matching the URL and request method.', 'agentimus' ), array( 'status' => 404 ) );
-		}
-		$body = $request->get_json_params();
-		$made = Oauth\Server::register_client( is_array( $body ) ? $body : array() );
-		if ( is_wp_error( $made ) ) {
-			return $made;
-		}
-		$response = rest_ensure_response( $made );
-		$response->set_status( 201 );
-		return $response;
-	}
-
-	/**
-	 * POST /oauth/token — code (+ PKCE) or refresh exchange. Errors go out in
-	 * the RFC 6749 shape ({"error": …}), not WordPress's, because that is the
-	 * dialect OAuth clients parse; the response is never cacheable.
-	 *
-	 * @param \WP_REST_Request $request The token request (form-encoded by spec).
-	 * @return \WP_REST_Response|\WP_Error
-	 */
-	public function oauth_token( \WP_REST_Request $request ) {
-		if ( ! $this->settings->enabled( 'enable_mcp_server' ) ) {
-			return new \WP_Error( 'rest_no_route', __( 'No route was found matching the URL and request method.', 'agentimus' ), array( 'status' => 404 ) );
-		}
-		$result = Oauth\Server::exchange_token( $request->get_params() );
-		if ( is_wp_error( $result ) ) {
-			$data     = (array) $result->get_error_data();
-			$response = new \WP_REST_Response(
-				array(
-					'error'             => isset( $data['error'] ) ? $data['error'] : 'invalid_request',
-					'error_description' => $result->get_error_message(),
-				),
-				isset( $data['status'] ) ? (int) $data['status'] : 400
-			);
-		} else {
-			$response = rest_ensure_response( $result );
-		}
-		$response->header( 'Cache-Control', 'no-store' );
-		$response->header( 'Pragma', 'no-cache' );
-		return $response;
-	}
-
-	/**
-	 * GET /oauth/grants — the Connected-agents rows. Names and dates only.
-	 *
-	 * @return \WP_REST_Response
-	 */
-	public function oauth_grants() {
-		return rest_ensure_response( array( 'grants' => Oauth\Server::grants() ) );
-	}
-
-	/**
-	 * DELETE /oauth/grants — revoke ONE client's connection; everyone else
-	 * stays connected.
-	 *
-	 * @param \WP_REST_Request $request { clientId }.
-	 * @return \WP_REST_Response|\WP_Error
-	 */
-	public function oauth_revoke_grant( \WP_REST_Request $request ) {
-		$client_id = (string) $request->get_param( 'clientId' );
-		if ( ! Oauth\Server::revoke_client( $client_id ) ) {
-			return new \WP_Error( 'agentimus_unknown_grant', __( 'That connection no longer exists.', 'agentimus' ), array( 'status' => 404 ) );
-		}
-		return rest_ensure_response( array( 'grants' => Oauth\Server::grants() ) );
-	}
-
-	/**
 	 * POST /onboarding — mark the first-run setup wizard complete (or skipped) so
 	 * it never shows again. Stored as its own option, not inside settings, so a
 	 * factory reset doesn't re-trigger the wizard.
@@ -732,7 +650,7 @@ final class Rest {
 		}
 		update_option( 'agentimus_onboarded', AGENTIMUS_VERSION );
 		// Queue the dashboard's "Worth a look next" card — the map to the rooms
-		// (AI Visibility, Cloudflare, MCP) a new owner would otherwise never
+		// (Visibility, Cloudflare, MCP) a new owner would otherwise never
 		// find. It stays until the owner dismisses it; navigation is theirs.
 		if ( 'done' !== get_option( 'agentimus_next_steps', '' ) ) {
 			update_option( 'agentimus_next_steps', 'show' );
@@ -886,12 +804,116 @@ final class Rest {
 	}
 
 	/**
+	 * GET /worklist/rows — rows for exactly these posts.
+	 *
+	 * The findings hand-off's other half: the worklist's own payload is its
+	 * shortlist, and a finding may name pages outside it. Missing posts
+	 * (deleted, unpublished) drop out of the answer — the screen says what
+	 * that means rather than inventing rows for them.
+	 *
+	 * @param \WP_REST_Request $request The request.
+	 * @return \WP_REST_Response
+	 */
+	public function worklist_rows( \WP_REST_Request $request ) {
+		$ids = array_values( array_filter( array_map( 'absint', explode( ',', (string) $request->get_param( 'ids' ) ) ) ) );
+		if ( ! $ids ) {
+			return rest_ensure_response( array( 'rows' => array() ) );
+		}
+		$worklist = new Worklist( $this->settings );
+		return rest_ensure_response( array( 'rows' => $worklist->rows_for( $ids ) ) );
+	}
+
+	/**
+	 * POST /worklist/changed — reconcile a held list against the database.
+	 *
+	 * Takes { id: modified } as the caller last saw it. Answers with rebuilt
+	 * rows for the ones that have moved on, and nothing at all when none have —
+	 * which is the common case and costs one indexed query.
+	 *
+	 * @param \WP_REST_Request $request The request.
+	 * @return \WP_REST_Response
+	 */
+	public function worklist_changed( \WP_REST_Request $request ) {
+		$seen = (array) $request->get_param( 'seen' );
+		if ( ! $seen ) {
+			return rest_ensure_response( array( 'rows' => array() ) );
+		}
+
+		$worklist = new Worklist( $this->settings );
+		$stamps   = $worklist->stamps( array_keys( $seen ) );
+
+		$changed = array();
+		foreach ( $stamps as $id => $modified ) {
+			$had = isset( $seen[ $id ] ) ? (string) $seen[ $id ] : '';
+			if ( $had !== $modified ) {
+				$changed[] = (int) $id;
+			}
+		}
+		// A post that has been deleted or unpublished since is reported too, so
+		// the row can leave rather than linger as a verdict about nothing.
+		$gone = array_values( array_diff( array_map( 'intval', array_keys( $seen ) ), array_map( 'intval', array_keys( $stamps ) ) ) );
+
+		return rest_ensure_response(
+			array(
+				'rows' => $changed ? $worklist->rows_for( $changed ) : array(),
+				'gone' => $gone,
+			)
+		);
+	}
+
+	/**
 	 * GET /readiness.
 	 *
 	 * @return \WP_REST_Response
 	 */
 	public function get_readiness() {
 		return rest_ensure_response( ( new Readiness( $this->settings ) )->report() );
+	}
+
+	/**
+	 * GET /findings — every open finding across every subsystem, ranked.
+	 *
+	 * The Findings screen's refresh. It arrives with the boot payload too; this
+	 * route is how the screen catches up after the owner acts on something (a
+	 * Block, an Ignore, a settings save) without a full page reload.
+	 *
+	 * @return \WP_REST_Response
+	 */
+	public function get_findings() {
+		return rest_ensure_response( ( new Findings( $this->settings ) )->all() );
+	}
+
+	/**
+	 * POST /findings/seen — the owner has read the good news.
+	 *
+	 * A resolution expires on its own after a week, which is right for a win
+	 * nobody looked at and wrong for one they read on day one: a whole week of a
+	 * fixture they have finished with is a notice that trains them to skim past
+	 * that part of the screen. This is the way out — and it takes the whole
+	 * batch, because "seen it" is about the news, not about each line of it.
+	 *
+	 * Returns the refreshed payload, so the screen redraws from the server's
+	 * answer rather than guessing what dismissing did.
+	 *
+	 * @return \WP_REST_Response
+	 */
+	public function mark_findings_seen() {
+		Search\Progress::mark_seen();
+		return rest_ensure_response( ( new Findings( $this->settings ) )->all() );
+	}
+
+	/**
+	 * GET /worklist — one row per piece of content, with the search it is found
+	 * for, whether it answers it, and what the content checks flagged.
+	 *
+	 * Deliberately NOT in the boot payload: every row parses a page, so shipping
+	 * it with the admin bootstrap would slow every page load for a section the
+	 * owner may not scroll to. The screen asks for it when it needs it.
+	 *
+	 * @return \WP_REST_Response
+	 */
+	public function get_worklist() {
+		return rest_ensure_response( ( new Worklist( $this->settings ) )->all() );
 	}
 
 	/**

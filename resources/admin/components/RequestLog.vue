@@ -15,12 +15,13 @@
  * quietly stops short reads as "that's everything".
  */
 import SelectMenu from './SelectMenu.vue';
-import { uaTip } from '../uaTip.js';
-import { formatStamp } from '../wpDate.js';
+import CardSkeleton from './CardSkeleton.vue';
+import { uaTip } from '../js/uaTip.js';
+import { formatStamp, relTimeShort } from '../js/wpDate.js';
 
 export default {
   name: 'RequestLog',
-  components: { SelectMenu },
+  components: { SelectMenu, CardSkeleton },
   mixins: [uaTip],
   props: {
     api: { type: Object, default: null },
@@ -109,8 +110,21 @@ export default {
     },
   },
   watch: {
+    // The freshness contract: every reveal re-reads the CURRENT page — same
+    // filters, same cursor, exactly what the refresh button beside the title
+    // does — so a return between polls never shows a log frozen at the last
+    // visit. Deferred a tick so a dashboard drill-down's preset fetch (its
+    // watcher fires first and starts a page-one load) is never raced by a
+    // stale-cursor read: if a load is already in flight, this one stands down.
     active(on) {
-      if (on && !this.loaded) this.load();
+      if (!on) return;
+      if (!this.loaded) {
+        this.load();
+        return;
+      }
+      this.$nextTick(() => {
+        if (!this.loading) this.load(this.before);
+      });
     },
     // A dashboard row's drill-down: start from clean filters, apply the preset
     // keys, and refetch if the log has already loaded once (first reveal picks
@@ -248,14 +262,7 @@ export default {
       return Number.isNaN(d.getTime()) ? '' : formatStamp(d);
     },
     ago(iso) {
-      const t = Date.parse(iso);
-      if (!t) return '';
-      const m = Math.round((Date.now() - t) / 60000);
-      if (m < 1) return 'just now';
-      if (m < 60) return `${m}m ago`;
-      const h = Math.round(m / 60);
-      if (h < 24) return `${h}h ago`;
-      return `${Math.round(h / 24)}d ago`;
+      return relTimeShort(Date.parse(iso));
     },
   },
 };
@@ -332,20 +339,15 @@ export default {
       </div>
     </div>
 
-    <p v-if="error" class="ar-log__error" role="alert">{{ error }}</p>
+    <p v-if="error" class="ar-log__error" role="alert">{{ error }} — try Refresh, and if it persists, reload the page.</p>
 
     <!-- First load in flight: the shared skeleton, not a bare "Loading…" — same
          treatment as Endpoint Activity and Agent Access. -->
-    <div v-else-if="loading && !rows.length" class="ar-skel" aria-busy="true">
-      <p class="ar-card__lead">Loading the request log&hellip;</p>
-      <span class="ar-skel__line" style="width: 88%"></span>
-      <span class="ar-skel__line" style="width: 72%"></span>
-      <span class="ar-skel__line" style="width: 80%"></span>
-    </div>
+    <CardSkeleton v-else-if="loading && !rows.length" lead="Loading the request log…" />
 
     <div v-else-if="!rows.length" class="ar-log__empty">
       <template v-if="hasFilters">Nothing matched those filters.</template>
-      <template v-else>No requests recorded yet.</template>
+      <template v-else>No requests recorded yet — the first time a crawler or an AI assistant fetches one of your AI files, its visit appears here.</template>
     </div>
 
     <div v-else class="ar-act-feedwrap">

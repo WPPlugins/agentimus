@@ -15,38 +15,10 @@ final class Admin {
 	const SLUG   = 'agentimus';
 	const HANDLE = 'agentimus-admin';
 
-	/**
-	 * Perceived-luminance ceiling for the rail score card's surface. The card is
-	 * light text on a dark ground, so any admin-scheme colour it adopts is scaled
-	 * down to at most this luma — deep enough that the 50%-alpha cream text and
-	 * the green/amber status tones keep their contrast on every core scheme.
-	 */
-	const CARD_LUMA = 0.14;
-
-	/**
-	 * Hand-picked dark-surface ink per core admin colour scheme. The core
-	 * schemes are a fixed set (unchanged since WP 3.8), so an explicit map
-	 * beats deriving them: each value is exact, reviewable, and individually
-	 * tunable. Values sit as CLOSE to the scheme's real menu colour as
-	 * legibility allows — an earlier, darker pass (luma-clamped to 0.14) made
-	 * every scheme converge on "basically black" (Heera, 2026-07-13). The
-	 * binding constraint is the card's green rung text (#5cc08a), kept at
-	 * ~4:1 contrast or better; where the raw menu colour passes that bar it is
-	 * used EXACTLY (coffee, ectoplasm, midnight), otherwise it's deepened only
-	 * as far as the bar demands. "fresh" (the default) is deliberately absent:
-	 * it keeps the designed warm ink. Third-party schemes aren't listed and
-	 * fall back to the {@see scheme_ink()} derivation.
-	 */
-	const SCHEME_INKS = array(
-		'light'     => '#333333', // neutral grey scheme → neutral dark (5:1)
-		'modern'    => '#1e1e1e', // its own menu colour, already card-depth
-		'blue'      => '#07485f', // #096484 deepened just past the bar (4.3:1)
-		'coffee'    => '#46403c', // EXACT menu colour (4.5:1)
-		'ectoplasm' => '#413256', // EXACT menu colour (5.2:1)
-		'midnight'  => '#25282b', // EXACT menu colour (6.7:1)
-		'ocean'     => '#3a4a4f', // #627c83 deepened to the bar (4.1:1)
-		'sunrise'   => '#7e2a27', // #b43c38 deepened to the bar (4.2:1)
-	);
+	/** The colour maths moved to {@see SchemeInk}; these aliases keep the historical
+	 *  Admin:: surface for the callers and tests that referenced the constants. */
+	const CARD_LUMA   = SchemeInk::CARD_LUMA;
+	const SCHEME_INKS = SchemeInk::SCHEME_INKS;
 
 	/**
 	 * The elements that adopt the scheme ink — Heera's call (2026-07-13): the
@@ -145,28 +117,24 @@ final class Admin {
 	}
 
 	/**
-	 * A meta-box title wearing the brand tile — the plugin header's own mark
-	 * (dark rounded square, paper "A", amber crossbar, teal ring) — so every
-	 * Agentimus box is recognisable at a glance. The ONE copy of this SVG:
-	 * every meta box title routes through here. WordPress echoes meta-box
-	 * titles as raw HTML; the icon is decorative (aria-hidden), the text still
-	 * labels the box.
+	 * A meta-box title wearing the brand tile. Delegate — {@see Brand::title()}.
 	 *
 	 * @param string $text The plain-text title (already translated).
 	 * @return string
 	 */
 	public static function brand_title( $text ) {
-		$icon = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false" style="flex:none;margin-top:2px">'
-			. '<rect x="1.2" y="1.2" width="21.6" height="21.6" rx="6" fill="#1b1913" stroke="#146b64" stroke-width="1.5"/>'
-			. '<path d="M7.35 17.3 12 6.7 16.65 17.3" stroke="#f3f0e7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>'
-			. '<path d="M9.5 13H14.5" stroke="#ad7b18" stroke-width="1.9" stroke-linecap="round"/></svg>';
-		// No white-space:nowrap here: the h2 shares its flex row with WP's own
-		// header controls (move/collapse, wider since 7.1 wrapped them in
-		// tooltips), and an unshrinkable title pushes those controls out past
-		// the box edge in the 280px sidebar. Long titles wrap to a second line
-		// instead; flex-start + the icon's top margin keep the mark aligned
-		// with the first line when they do.
-		return '<span style="display:inline-flex;align-items:flex-start;gap:5px">' . $icon . '<span>' . esc_html( $text ) . '</span></span>';
+		return Brand::title( $text );
+	}
+
+	/**
+	 * The Agentimus mark as a standalone SVG. Delegate — {@see Brand::icon()}.
+	 *
+	 * @param int    $size  Pixel size (square).
+	 * @param string $style Optional inline style for the root element.
+	 * @return string
+	 */
+	public static function brand_icon( $size = 16, $style = '' ) {
+		return Brand::icon( $size, $style );
 	}
 
 	/**
@@ -500,117 +468,40 @@ final class Admin {
 		global $_wp_admin_css_colors;
 		$base = isset( $_wp_admin_css_colors[ $scheme ]->colors[0] ) ? $_wp_admin_css_colors[ $scheme ]->colors[0] : '';
 		$ink  = self::card_ink_for( $scheme, $base );
+		if ( '' === $ink ) {
+			return '';
+		}
 
-		return '' === $ink ? '' : self::SCHEME_SCOPE . '{--ar-ink:' . $ink . '}';
+		// LIGHT MODE ONLY. This re-declared --ar-ink is a scheme-tinted DARK for
+		// the light theme's ink surfaces; the dark theme keeps the whole token
+		// set to itself — without this guard, a non-default scheme painted dark
+		// ink onto dark buttons (found on every scheme except fresh, which
+		// emits nothing and so never showed it).
+		$light = ':root:not([data-ar-theme="dark"]) ';
+		$scope = $light . implode( ',' . $light, explode( ',', self::SCHEME_SCOPE ) );
+
+		return $scope . '{--ar-ink:' . $ink . '}';
 	}
 
 	/**
-	 * The card surface for a scheme: the curated map for the core schemes
-	 * (exact, hand-picked), the {@see scheme_ink()} derivation for anything
-	 * else (a third-party scheme the map can't know about), and '' for the
-	 * default "fresh" — which keeps the designed warm ink.
+	 * The card surface for a scheme. Delegate — {@see SchemeInk::card_ink_for()}.
 	 *
 	 * @param string $scheme Scheme slug from the user's profile, e.g. "coffee".
-	 * @param string $base   The scheme's registered base colour (colors[0]),
-	 *                       used only for the unlisted-scheme fallback.
+	 * @param string $base   The scheme's registered base colour (colors[0]).
 	 * @return string Card-depth hex, or '' (default scheme / nothing usable).
 	 */
 	public static function card_ink_for( $scheme, $base ) {
-		$scheme = (string) $scheme;
-		if ( '' === $scheme || 'fresh' === $scheme ) {
-			return '';
-		}
-		if ( isset( self::SCHEME_INKS[ $scheme ] ) ) {
-			return self::SCHEME_INKS[ $scheme ];
-		}
-
-		return self::scheme_ink( (string) $base );
+		return SchemeInk::card_ink_for( $scheme, $base );
 	}
 
 	/**
-	 * Turn a scheme colour into a card-surface tint: the scheme's HUE at card
-	 * depth, saturated enough to actually read as that colour. Three moves:
-	 *
-	 *  1. Lightness clamps to 0.13 — a bright base ("Blue" #096484) becomes a
-	 *     deep tint of itself; an already-darker base passes through.
-	 *  2. Saturation gets a 0.30 floor — the near-neutral bases (Coffee's warm
-	 *     grey, Midnight's slate) otherwise collapse into a dark that is
-	 *     indistinguishable from the default ink, i.e. "matching" nobody can
-	 *     see. True greys (Light's #e5e5e5, saturation ~0) stay neutral: a grey
-	 *     has no hue, and boosting one would invent a colour the scheme never had.
-	 *  3. The CARD_LUMA ceiling still applies as a guard — perceived luma and
-	 *     HSL lightness disagree most for yellow-green hues, which would
-	 *     otherwise come out too bright for the muted text.
+	 * Turn a scheme colour into a card-surface tint. Delegate — {@see SchemeInk::scheme_ink()}.
 	 *
 	 * @param string $hex Scheme colour, e.g. "#096484" (also accepts #abc).
 	 * @return string Card-depth 6-digit hex, or '' when $hex isn't parseable.
 	 */
 	public static function scheme_ink( $hex ) {
-		$hex = ltrim( trim( (string) $hex ), '#' );
-		if ( 3 === strlen( $hex ) ) {
-			$hex = $hex[0] . $hex[0] . $hex[1] . $hex[1] . $hex[2] . $hex[2];
-		}
-		if ( ! preg_match( '/\A[0-9a-fA-F]{6}\z/', $hex ) ) {
-			return '';
-		}
-
-		$rgb = array_map( 'hexdec', str_split( $hex, 2 ) );
-
-		// RGB → HSL.
-		$r   = $rgb[0] / 255;
-		$g   = $rgb[1] / 255;
-		$b   = $rgb[2] / 255;
-		$max = max( $r, $g, $b );
-		$min = min( $r, $g, $b );
-		$l   = ( $max + $min ) / 2;
-		$d   = $max - $min;
-		$s   = 0.0;
-		$h   = 0.0;
-		if ( $d > 0 ) {
-			$s = $l > 0.5 ? $d / ( 2 - $max - $min ) : $d / ( $max + $min );
-			if ( $max === $r ) {
-				$h = fmod( ( $g - $b ) / $d, 6 );
-			} elseif ( $max === $g ) {
-				$h = ( $b - $r ) / $d + 2;
-			} else {
-				$h = ( $r - $g ) / $d + 4;
-			}
-			$h = fmod( $h * 60 + 360, 360 );
-		}
-
-		$l = min( $l, 0.13 );
-		if ( $s > 0.02 ) {
-			$s = max( $s, 0.30 );
-		}
-
-		// HSL → RGB.
-		$c   = ( 1 - abs( 2 * $l - 1 ) ) * $s;
-		$x   = $c * ( 1 - abs( fmod( $h / 60, 2 ) - 1 ) );
-		$m   = $l - $c / 2;
-		$map = array(
-			array( $c, $x, 0 ),
-			array( $x, $c, 0 ),
-			array( 0, $c, $x ),
-			array( 0, $x, $c ),
-			array( $x, 0, $c ),
-			array( $c, 0, $x ),
-		);
-		list( $r, $g, $b ) = $map[ min( 5, (int) floor( $h / 60 ) ) ];
-		$rgb               = array(
-			(int) round( ( $r + $m ) * 255 ),
-			(int) round( ( $g + $m ) * 255 ),
-			(int) round( ( $b + $m ) * 255 ),
-		);
-
-		$luma = ( 0.2126 * $rgb[0] + 0.7152 * $rgb[1] + 0.0722 * $rgb[2] ) / 255;
-		if ( $luma > self::CARD_LUMA ) {
-			$scale = self::CARD_LUMA / $luma;
-			foreach ( $rgb as $i => $channel ) {
-				$rgb[ $i ] = (int) round( $channel * $scale );
-			}
-		}
-
-		return sprintf( '#%02x%02x%02x', $rgb[0], $rgb[1], $rgb[2] );
+		return SchemeInk::scheme_ink( $hex );
 	}
 
 	/**
@@ -654,24 +545,36 @@ final class Admin {
 			'show'    => $show,
 			'items'   => array(
 				array(
-					'title' => 'Ask AI in the editor — a block, a selection, or the whole post',
-					'text'  => 'Revision now happens where the post lives. Rewrite or extend the block you are in; select several blocks and change them all with one instruction; or ask about the whole post and get back a list of proposed edits — rewrite this paragraph, delete that one, add a section here — each with the reason it was proposed, to accept or reject one at a time. Blocks the plan does not name are never touched, and every change steps back through the editor\'s own undo.',
+					'title' => 'Findings — one front door for what needs you',
+					'text'  => 'The score could read 99 and "Excellent" while five separate screens quietly held work you had never seen. Findings gathers all of it into one ranked list — pages losing a click they already earn, plus anything the setup checks caught — ordered by what each one actually costs you, and every row carries the button that lands on the fix. It sits in the bar with its own count, and that count only ever measures work you can do something about; anything merely waiting on a later report gets a quiet dot instead.',
 				),
 				array(
-					'title' => 'The assistant creates, the editor revises',
-					'text'  => 'Editing an existing post inside the assistant\'s drawer is gone. That drawer could only safely handle the blocks it had written itself, so any post with a real-world layout was declined rather than mangled — you would open a post and find the assistant refusing to touch it. Create draft now opens the post in the editor, where every block type is at home and Ask AI does the revising. Nothing you have written is affected.',
+					'title' => 'Page-builder pages tell the truth',
+					'text'  => 'On a page Elementor or Beaver Builder owns, the visible body never lived in the WordPress content — so the .md twin, the description fallback and the readability grade could all read a body no visitor sees. Every machine surface now asks the builder for the real rendered page, and an agent trying to replace the body of a builder-owned page is refused with the reason and the fields that do work there. Divi, Bricks, Oxygen, WPBakery and SiteOrigin pages get the same write protection.',
 				),
 				array(
-					'title' => 'A page is not an article',
-					'text'  => 'The writing assistant now writes posts, pages and your own content types, and knows the difference. A page gets no invented sections, no image slots, and no tags or categories — and where only you know a fact (an address, an opening time, a policy) it leaves a marked placeholder instead of writing something plausible. Choose the type on the brief screen and filter the list by it. Agents drafting over MCP follow the same rules.',
+					'title' => 'The Dashboard says what your site runs',
+					'text'  => 'Four panels state every system\'s standing in one look — the doors agents use, the signals you announce, what search shows, and what your writing holds — each led by one number, each ending in the link that opens the full screen. The numbers are the same ones the nav and the screens already show, so the card can never disagree with the report it points into; a switched-off system is stated rather than hidden, because off is information.',
 				),
 				array(
-					'title' => 'Ask Google about one page, right now',
-					'text'  => 'Every problem row, and the page lookup, gains a Re-check that inspects that single URL there and then — one of the day\'s 2,000 inspections, stored like any other — so a page you just fixed is never judged by yesterday\'s answer. A whole-site check you started can now be cancelled too: it stops after the answer already in flight, and the rest of the queue waits for your next press or the daily run rather than being thrown away.',
+					'title' => 'Pages splitting one search are now a finding',
+					'text'  => 'The engine can only send a search to one page at a time, so when several of your pages keep appearing for the same query they take turns — and every turn a weaker page takes is a click the strong one loses. Findings names the heaviest splits, and Visibility → Search lists each one with the page that earns the click stated outright and one decision on every other: point it at the winner, or set it aside. Asserted only from the engine\'s own numbers — thin data never accuses a page.',
 				),
 				array(
-					'title' => 'Your documents, offered to be read',
-					'text'  => 'llms.txt, llms-full.txt, discovery.json and your agent card are now listed as MCP resources, so a connected assistant attaches them the way it attaches a file instead of being told to fetch a URL — and a document you switched off is never offered. A new media search also lets an agent find a picture you already have, by title or by alt text, rather than inventing one for a featured image.',
+					'title' => 'Light and dark, and your device decides',
+					'text'  => 'The toggle shows the mode you are switching to. Dark is a hand-tuned palette rather than an inverted light one, and it speaks your WordPress admin colour scheme\'s own dialect, so it sits with the rest of your admin instead of fighting it. A choice you make by hand holds until your system next changes; after that your device\'s own rhythm wins again, silently.',
+				),
+				array(
+					'title' => 'The search worklist moved to its numbers',
+					'text'  => 'Search Opportunities — the list that turns Search Console figures into to-dos — now sits directly under the search report it reads from, on Visibility → Search, instead of at the bottom of Readiness. Readiness keeps a pointer to it. How search went, then what to do about it, in one view.',
+				),
+				array(
+					'title' => 'Bing counted daily, and Analytics on the key you already have',
+					'text'  => 'Bing\'s human traffic now carries a day-by-day series with a week-on-week trend and your site\'s true totals — its query endpoints only report weekly buckets, so the daily numbers come from the traffic-stats endpoint instead. You can also ask Bing about a single page on the spot. And if Google Search Console is connected, Analytics can read visitor numbers from that same key, fetching the first ones right away rather than tomorrow.',
+				),
+				array(
+					'title' => 'People and machines, never added together',
+					'text'  => 'Every data surface now says which one it is counting. The AI traffic screen is Visitors, its cards say "people", and a page view is no longer called a read. The request log is the machine side, Visitors is the human side, the dashboard states both — and the two are never summed, because they are not the same thing.',
 				),
 			),
 		);
@@ -717,6 +620,19 @@ final class Admin {
 			'socialDefaultImageUrl' => $this->social_default_image_url(),
 			'readiness'   => $readiness = ( new Readiness( $this->settings ) )->report(),
 			'score'       => $score = $this->aeo_score( $readiness ), // AEO/GEO score + action plan, from the same readiness run.
+			// Every open finding across every subsystem, ranked by what it costs —
+			// what the Findings screen renders. Shipped with the boot payload so the
+			// plugin's first screen answers "is anything wrong?" with no round trip.
+			'findings'    => ( new Findings( $this->settings ) )->all(),
+			// The bell's number at first paint — the same cached count the WP
+			// sidebar bubble shows. Without it the badge waited for the activity
+			// fetch and popped in a beat after its neighbour, whose findings ride
+			// this same payload.
+			'reviewCount' => ReviewBadge::count( $this->settings ),
+			// Counts only — no page is parsed — so the content section can open
+			// knowing something true about the site rather than an empty panel
+			// with a button on it.
+			'worklistPreview' => ( new Worklist( $this->settings ) )->preview(),
 			'discovery'   => Discovery\Hub::data( $this->settings, Discovery\Registry::instance() ),
 			'restNamespacesDetected' => Discovery\Adapters\RestApi::detected(),
 			'entityTypes'   => $this->settings->entity_types(),
@@ -935,6 +851,18 @@ final class Admin {
 	 * @return array
 	 */
 	private function available_post_types() {
+		// What the OWNER chose, before any plugin had a say. Anything active that
+		// is not in here was forced on through the `agentimus_post_types` filter,
+		// and its tickbox is not a control — ticking it changes nothing, and
+		// unticking it changes nothing either, because the filter runs last.
+		// Drawn unticked, it read as "off" for a type that was demonstrably on.
+		$chosen = (array) $this->settings->get( 'post_types', array() );
+		$vetoed = (array) $this->settings->get( 'post_types_vetoed', array() );
+		// What a plugin ASKED for, before the owner's veto removed anything —
+		// otherwise a vetoed type looks like one nobody ever offered, and the
+		// card loses the only clue that switching it back on is even possible.
+		$offered = array_values( array_unique( array_merge( Content::post_types(), $vetoed ) ) );
+
 		$out = array();
 		foreach ( Content::available() as $slug ) {
 			$obj = get_post_type_object( $slug );
@@ -955,6 +883,12 @@ final class Admin {
 				'slug'       => $slug,
 				'label'      => Content::label( $slug ),
 				'source'     => Content::source( $slug ),
+				// On, but not by the owner's hand. The screen shows these as
+				// enabled-and-locked rather than as an empty box nobody can fill.
+				// Offered by a plugin rather than picked by the owner.
+				'forced'     => in_array( $slug, $offered, true ) && ! in_array( $slug, $chosen, true ),
+				// …and the owner said no. Only meaningful alongside `forced`.
+				'vetoed'     => in_array( $slug, $vetoed, true ),
 				'restBase'   => $advertises ? sanitize_key( (string) ( ! empty( $obj->rest_base ) ? $obj->rest_base : $obj->name ) ) : '',
 				'taxonomies' => array_values( array_unique( $taxes ) ),
 			);
@@ -990,7 +924,7 @@ final class Admin {
 
 		if ( ! is_readable( AGENTIMUS_DIR . 'assets/admin/app.js' ) ) {
 			echo '<div class="notice notice-warning"><p>' .
-				esc_html__( 'The admin interface has not been built yet. Run "npm install && npm run build" in the plugin directory.', 'agentimus' ) .
+				esc_html__( 'The plugin’s admin screens are missing from this install — usually a broken or partial upload. Re-install the plugin from a fresh zip. (Developers running from source: npm install && npm run build.)', 'agentimus' ) .
 				'</p></div>';
 		}
 

@@ -1,11 +1,11 @@
 <script>
-import { confirm } from '../confirm.js';
-import { tileIcon } from '../groupIcons.js';
+import { confirm } from '../js/confirm.js';
+import { tileIcon } from '../js/groupIcons.js';
 import SelectMenu from './SelectMenu.vue';
 
-import { uaTip } from '../uaTip.js';
-import { tipGuard } from '../tipGuard.js';
-import { formatDate, formatTime, formatStamp } from '../wpDate.js';
+import { uaTip } from '../js/uaTip.js';
+import { tipGuard } from '../js/tipGuard.js';
+import { formatDate, formatTime, formatStamp, relTimeShort } from '../js/wpDate.js';
 
 export default {
   name: 'ActivityPanel',
@@ -569,7 +569,7 @@ export default {
       if (hits < MIN_HITS || t === null || t === undefined || Math.abs(t) <= BAND) {
         return { dir: 'flat', label: '–' };
       }
-      return t > 0 ? { dir: 'up', label: `▲ ${t}%` } : { dir: 'down', label: `▼ ${Math.abs(t)}%` };
+      return t > 0 ? { dir: 'up', label: `↑ ${t}%` } : { dir: 'down', label: `↓ ${Math.abs(t)}%` };
     },
     // ---- Formatting ------------------------------------------------------------
     listMax(list) {
@@ -597,21 +597,13 @@ export default {
       return `${formatStamp(dt, true)} UTC`;
     },
     ago(iso) {
-      const then = new Date(iso).getTime();
-      if (!then) return '';
-      const s = Math.max(0, Math.round((Date.now() - then) / 1000));
-      if (s < 60) return 'just now';
-      const m = Math.round(s / 60);
-      if (m < 60) return `${m}m ago`;
-      const h = Math.round(m / 60);
-      if (h < 24) return `${h}h ago`;
-      return `${Math.round(h / 24)}d ago`;
+      return relTimeShort(new Date(iso).getTime());
     },
     // ---- Recent feed scroll cue ------------------------------------------------
     async confirmClear() {
       const ok = await confirm({
         title: 'Clear activity log?',
-        message: 'This permanently deletes the entire agent activity log. This cannot be undone.',
+        message: 'This permanently deletes the entire AI activity log. This cannot be undone.',
         confirmLabel: 'Clear log',
         cancelLabel: 'Cancel',
         tone: 'danger',
@@ -641,57 +633,6 @@ export default {
     <!-- Readiness isn't a tile here — it's the rail's AEO/GEO card, which owns the score
          and rungs. Repeating "19/19 · 100%" beside a "91" gauge just shows two readiness
          numbers. These three describe the agent SURFACE instead. -->
-    <div v-if="summary" class="ar-dash-sum">
-      <button type="button" class="ar-dash-tile" @click="$emit('navigate', { tab: 'discovery', anchor: 'ar-wd-providers' })">
-        <span class="ar-dash-tile__ic" aria-hidden="true" v-html="tileIcon('providers')"></span>
-        <span class="ar-dash-tile__body">
-          <span class="ar-dash-tile__row">
-            <strong class="ar-dash-tile__v">{{ summary.providers }}</strong>
-            <span class="ar-dash-tile__k">Providers</span>
-          </span>
-          <span v-if="dashProvidersHeld > 0" class="ar-dash-tile__sub">{{ summary.providersPublic }} public · {{ dashProvidersHeld }} sign-in only</span>
-          <span v-else class="ar-dash-tile__sub">sources describing your site</span>
-        </span>
-      </button>
-      <button type="button" class="ar-dash-tile" @click="$emit('navigate', { tab: 'discovery', anchor: 'ar-wd-capabilities' })">
-        <span class="ar-dash-tile__ic" aria-hidden="true" v-html="tileIcon('capabilities')"></span>
-        <span class="ar-dash-tile__body">
-          <span class="ar-dash-tile__row">
-            <strong class="ar-dash-tile__v">{{ summary.capabilities }}</strong>
-            <span class="ar-dash-tile__k">Capabilities</span>
-          </span>
-          <span class="ar-dash-tile__sub">what agents can do or read</span>
-        </span>
-      </button>
-      <button type="button" class="ar-dash-tile" @click="$emit('navigate', { tab: 'discovery', anchor: 'ar-wd-apis' })">
-        <span class="ar-dash-tile__ic" aria-hidden="true" v-html="tileIcon('apis')"></span>
-        <span class="ar-dash-tile__body">
-          <span class="ar-dash-tile__row">
-            <strong class="ar-dash-tile__v">{{ summary.apis }}</strong>
-            <span class="ar-dash-tile__k">APIs</span>
-          </span>
-          <span class="ar-dash-tile__sub">interfaces agents can call</span>
-        </span>
-      </button>
-      <button type="button" class="ar-dash-tile" @click="$emit('navigate', { tab: 'discovery', anchor: 'ar-wd-tools' })">
-        <span class="ar-dash-tile__ic" aria-hidden="true" v-html="tileIcon('tools')"></span>
-        <span class="ar-dash-tile__body">
-          <span class="ar-dash-tile__row">
-            <strong class="ar-dash-tile__v">{{ summary.tools }}</strong>
-            <span class="ar-dash-tile__k">Tools</span>
-          </span>
-          <span v-if="dashToolsHeld > 0" class="ar-dash-tile__sub">{{ summary.toolsPublic }} public · {{ dashToolsHeld }} sign-in only</span>
-          <span v-else class="ar-dash-tile__sub">actions agents can run</span>
-        </span>
-      </button>
-    </div>
-
-    <!-- Quiet privacy framing so the dashboard reads as informational, not
-         surveillance. The shield-check is the privacy-fact mark (.ar-privnote). -->
-    <p class="ar-dash-note ar-privnote">
-      Informational only — which AI assistants read your site, in aggregate. No IP addresses by default,
-      nothing sent anywhere.
-    </p>
 
     <!-- First load in flight: show a skeleton, not the empty state. -->
     <template v-if="!loaded">
@@ -716,8 +657,9 @@ export default {
     <section v-else-if="data.enabled === false" class="ar-card">
       <h2 class="ar-card__title">Endpoint Activity</h2>
       <p class="ar-card__lead">
-        Activity logging is off. Enable <strong>Agent activity log</strong> in
-        Settings → Features to record who fetches your discovery and llms endpoints.
+        Activity logging is off. Enable <strong>Record AI activity &amp; referrals</strong> on the
+        Visit Log card under Settings → Discovery, and this screen starts recording which
+        AI tools and crawlers fetch your site&rsquo;s AI files.
       </p>
     </section>
 
@@ -732,12 +674,12 @@ export default {
           <div>
             <div class="ar-act-titlerow">
               <h2 class="ar-card__title">Endpoint Activity</h2>
-              <span v-if="live" class="ar-act-live" title="Auto-refresh is on — these stats update on their own. Refresh forces an update now.">
+              <span v-if="live" class="ar-act-live" v-tip="`Auto-refresh is on — these stats update on their own. Refresh forces an update now.`">
                 <span class="ar-act-live__dot" aria-hidden="true"></span>Auto-refresh
               </span>
             </div>
             <p class="ar-card__lead">
-              Who fetched your discovery &amp; llms endpoints — AI agents, crawlers and browsers.
+              Who fetched your discovery &amp; llms endpoints — AI assistants, crawlers and browsers.
               Local-only, no IP logged.
               <!-- `window` is what these cards cover; `retention` is what still exists. The two
                    differ once an owner keeps more than 30 days, so this sentence — which is about
@@ -820,7 +762,7 @@ export default {
         <!-- The arrow claim must match what trend_pct actually computes: the
              two HALVES of this window, not this window vs the one before. -->
         <p class="ar-card__lead">
-          What gets read — hits for each of your agent-facing endpoints, busiest first. The arrow
+          What gets read — hits for each of your AI files, busiest first. The arrow
           compares the recent {{ trendHalfDays }} days with the {{ trendHalfDays }} before; hover a
           row for the numbers behind it.
         </p>
@@ -852,7 +794,7 @@ export default {
       <section class="ar-card">
         <h2 class="ar-card__title">Top Clients <span class="ar-card__tag">Last {{ data.window || 30 }} days</span></h2>
         <p class="ar-card__lead">
-          Who does the reading — the clients behind those hits: AI agents, crawlers and browsers,
+          Who does the reading — the clients behind those hits: AI assistants, crawlers and browsers,
           busiest first. Names are what each client declares about itself.
         </p>
         <!-- Same drill-down: the Request Log filtered to this client — what one
@@ -883,121 +825,6 @@ export default {
       <!-- Traffic from AI — one report card: magnitude (KPIs), composition
            (top sources + pages), and the timeline drill-down (which source →
            which page, by day). All from the same aggregate-by-day store. -->
-      <section v-if="referrals" class="ar-card ar-ai">
-        <h2 class="ar-card__title">Traffic from AI <span class="ar-card__tag">Last {{ data.window || 30 }} days</span></h2>
-        <!-- The floor caveat earns its space on a summary card; the longer CDN-mode
-             explanation belongs with the full report, which is where it lives. -->
-        <p class="ar-card__lead">
-          Real visitors who arrived from an AI assistant (ChatGPT, Perplexity, Gemini…). Counted on your
-          own site — no IP, nothing sent anywhere. Some AI visits can’t be detected, so read this as a
-          floor: at least this many.
-        </p>
-
-        <div class="ar-wd-stats ar-act-stats ar-act-stats--3">
-          <div class="ar-wd-stat"><strong>{{ refTotals.today }}</strong><span>today</span></div>
-          <div class="ar-wd-stat"><strong>{{ refTotals.window }}</strong><span>{{ data.window || 30 }} days</span></div>
-          <div class="ar-wd-stat"><strong>{{ refSourceCount }}</strong><span>sources</span></div>
-        </div>
-
-        <template v-if="refTotals.window">
-          <!-- Shape of the month. A read-only sparkline, not the 30-row list that used to
-               live here: anything whose height grows with the window belongs on the AI
-               traffic screen, not on a summary card. -->
-          <div ref="refSparkWrap" class="ar-act-sparkwrap ar-act-sparkwrap--ref">
-            <!-- Same phone treatment as the endpoint chart: touch-wide bars in a
-                 sideways scroller anchored at the newest days. -->
-            <div class="ar-act-sparkscroll">
-            <div class="ar-refspark" role="group" :aria-label="refSparkAria" @mouseleave="hideRefTip">
-              <button
-                v-for="(d, i) in refSpark"
-                :key="i"
-                type="button"
-                class="ar-refspark__bar"
-                :class="{ 'is-zero': !d.hits, 'is-active': aiDay.open && aiDay.date === d.date }"
-                :aria-label="`${dateLabel(d.date)}, ${d.hits} ${d.hits === 1 ? 'visit' : 'visits'}${d.hits ? ' — open this day' : ''}`"
-                :style="{ height: pct(d.hits, refSparkMax) }"
-                @click="openAiDay(d)"
-                @mouseenter="showRefTip(d, $event)"
-                @focus="showRefTip(d, $event)"
-                @blur="hideRefTip"
-              ></button>
-            </div>
-            </div>
-            <transition name="ar-tip">
-              <div
-                v-if="refTip.show && refTip.day"
-                ref="refTipEl"
-                class="ar-act-tip"
-                :style="{ transform: 'translateX(calc(' + refTip.x + 'px - 50%))' }"
-                role="tooltip"
-                aria-hidden="true"
-              >
-                <span class="ar-act-tip__date">{{ dateLabel(refTip.day.date) }}</span>
-                <span class="ar-act-tip__hits">{{ refTip.day.hits }} {{ refTip.day.hits === 1 ? 'visit' : 'visits' }}</span>
-                <span class="ar-act-tip__caret" :style="{ left: refTip.caret + 'px' }"></span>
-              </div>
-            </transition>
-          </div>
-          <p class="ar-act-sparkcap">Visits per day · last {{ refSpark.length }} days · click a bar for that day’s report</p>
-
-          <!-- Composition: who sent traffic, and where it landed. Top 5 of each;
-               each row drills into the full report pre-filtered to itself. -->
-          <div class="ar-ai__cols">
-            <div class="ar-ai__col">
-              <h3 class="ar-ai__sub">Top sources</h3>
-              <ul class="ar-act-rank">
-                <li v-for="s in refTopSources" :key="s.label">
-                  <button
-                    type="button"
-                    class="ar-act-rank__btn"
-                    :aria-label="`Open the AI traffic report filtered to ${s.label}`"
-                    @click="$emit('navigate', { tab: 'ai-traffic', ai: { source: s.label } })"
-                    @mouseenter="showUaTip($event, refShareTip(s.hits), 'Click for the full report', 'cursor')"
-                    @mouseleave="hideUaTip"
-                  >
-                    <span class="ar-act-rank__label">{{ s.label }}</span>
-                    <span class="ar-act-rank__track"><span class="ar-act-rank__bar" :style="{ width: pct(s.hits, listMax(refTopSources)) }"></span></span>
-                    <span class="ar-act-rank__n">{{ s.hits }}</span>
-                  </button>
-                </li>
-              </ul>
-            </div>
-            <div class="ar-ai__col">
-              <h3 class="ar-ai__sub">Top landing pages</h3>
-              <ul v-if="refTopPages.length" class="ar-act-rank">
-                <li v-for="p in refTopPages" :key="p.path">
-                  <button
-                    type="button"
-                    class="ar-act-rank__btn"
-                    :aria-label="`Open the AI traffic report filtered to ${p.path}`"
-                    @click="$emit('navigate', { tab: 'ai-traffic', ai: { path: p.path } })"
-                    @mouseenter="showUaTip($event, refShareTip(p.hits), 'Click for the full report', 'cursor')"
-                    @mouseleave="hideUaTip"
-                  >
-                    <span class="ar-act-rank__label"><code>{{ p.path }}</code></span>
-                    <span class="ar-act-rank__track"><span class="ar-act-rank__bar" :style="{ width: pct(p.hits, listMax(refTopPages)) }"></span></span>
-                    <span class="ar-act-rank__n">{{ p.hits }}</span>
-                  </button>
-                </li>
-              </ul>
-              <p v-else class="ar-wd-empty">No pages yet.</p>
-            </div>
-          </div>
-        </template>
-
-        <p v-else class="ar-wd-empty">
-          No AI-referred visits recorded yet. When someone arrives from ChatGPT, Perplexity and the like,
-          it’ll show here.
-        </p>
-
-        <p class="ar-card__more">
-          <button type="button" class="ar-linkbtn" @click="$emit('navigate', { tab: 'ai-traffic' })">
-            See the full report
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4" /></svg>
-          </button>
-          <span class="ar-card__morenote">day-by-day visits, every source and landing page{{ unknownOn ? ', and what we couldn’t attribute' : '' }}</span>
-        </p>
-      </section>
 
       <!-- Recent requests (latest, live — static) -->
       <section class="ar-card">
@@ -1014,7 +841,7 @@ export default {
             <table class="ar-act-table ar-act-table--cards">
               <thead>
                 <tr>
-                  <th scope="col">Agent</th>
+                  <th scope="col">Client</th>
                   <th scope="col">Endpoint</th>
                   <th v-if="hasNetwork" scope="col">Network</th>
                   <th scope="col">User-Agent</th>
@@ -1024,7 +851,7 @@ export default {
               </thead>
               <tbody>
                 <tr v-for="(r, i) in recentGrouped" :key="i">
-                  <td class="ar-act-table__agent" data-label="Agent">{{ r.agent }}</td>
+                  <td class="ar-act-table__agent" data-label="Client">{{ r.agent }}</td>
                   <td data-label="Endpoint"><svg class="ar-cardico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="1.5" /><rect x="3" y="13" width="18" height="7" rx="1.5" /><line x1="7" y1="7.5" x2="7" y2="7.5" /><line x1="7" y1="16.5" x2="7" y2="16.5" /></svg><code class="ar-act-feed__ep">{{ r.endpoint }}</code></td>
                   <td v-if="hasNetwork" data-label="Network">
                     <svg class="ar-cardico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17" /><path d="M12 3.5c2.6 2.5 2.6 14.5 0 17-2.6-2.5-2.6-14.5 0-17z" /></svg>
@@ -1041,7 +868,7 @@ export default {
                     <code v-if="r.ua" class="ar-act-feed__ua is-copyable" :aria-label="r.ua" @mouseenter="showUaTip($event, r.ua)" @mouseleave="hideUaTip" @click.stop="copyUa(r.ua)">{{ r.ua }}</code>
                     <span v-else class="ar-act-feed__ua is-empty">no User-Agent</span>
                   </td>
-                  <td data-label="Hits" :class="{ 'is-empty-cell': r.count <= 1 }"><span class="ar-act-feed__count" :title="r.count > 1 ? `${r.count} hits` : null">{{ r.count > 1 ? '×' + r.count : '' }}</span></td>
+                  <td data-label="Hits" :class="{ 'is-empty-cell': r.count <= 1 }"><span class="ar-act-feed__count" v-tip="r.count > 1 ? `${r.count} hits` : null">{{ r.count > 1 ? '×' + r.count : '' }}</span></td>
                   <td class="ar-act-table__at" data-label="Seen"><svg class="ar-cardico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></svg>{{ ago(r.at) }}</td>
                 </tr>
               </tbody>
@@ -1060,7 +887,7 @@ export default {
           </div>
         </div>
         <p v-else class="ar-wd-empty">
-          No requests recorded yet. Agents that fetch your discovery/llms endpoints will appear here.
+          No requests recorded yet — the first crawler or AI assistant to fetch your discovery/llms endpoints appears here.
         </p>
 
         <!-- The same relationship the card above has to the AI traffic screen: this is a
@@ -1137,7 +964,7 @@ export default {
                     </ul>
                     <button v-if="modalDetail.clientCount > modalDetail.clients.length" type="button" class="ar-act-more" :aria-expanded="dayExpand.clients" @click="dayExpand.clients = !dayExpand.clients">
                       <span>{{ dayExpand.clients ? 'Show less' : '+' + (modalDetail.clientCount - modalDetail.clients.length) + ' more' }}</span>
-                      <span class="ar-act-more__caret" aria-hidden="true">{{ dayExpand.clients ? '▴' : '▾' }}</span>
+                      <span class="ar-act-more__caret" :class="{ 'is-open': dayExpand.clients }" aria-hidden="true"></span>
                     </button>
                     <p v-if="dayExpand.clients && dayModal.capped" class="ar-act-more-note">from the last {{ dayModal.rows.length }} requests this day</p>
                   </div>
@@ -1152,7 +979,7 @@ export default {
                     </ul>
                     <button v-if="modalDetail.endpointCount > modalDetail.endpoints.length" type="button" class="ar-act-more" :aria-expanded="dayExpand.endpoints" @click="dayExpand.endpoints = !dayExpand.endpoints">
                       <span>{{ dayExpand.endpoints ? 'Show less' : '+' + (modalDetail.endpointCount - modalDetail.endpoints.length) + ' more' }}</span>
-                      <span class="ar-act-more__caret" aria-hidden="true">{{ dayExpand.endpoints ? '▴' : '▾' }}</span>
+                      <span class="ar-act-more__caret" :class="{ 'is-open': dayExpand.endpoints }" aria-hidden="true"></span>
                     </button>
                     <p v-if="dayExpand.endpoints && dayModal.capped" class="ar-act-more-note">from the last {{ dayModal.rows.length }} requests this day</p>
                   </div>
@@ -1182,7 +1009,7 @@ export default {
                       </span>
                       <code v-if="r.ua" class="ar-act-feed__ua is-copyable" :aria-label="r.ua" @mouseenter="showUaTip($event, r.ua)" @mouseleave="hideUaTip" @click.stop="copyUa(r.ua)">{{ r.ua }}</code>
                       <span v-else class="ar-act-feed__ua is-empty">no User-Agent</span>
-                      <span class="ar-act-log__at" :title="exactStamp(r.at)">{{ exactTime(r.at) }}</span>
+                      <span class="ar-act-log__at" v-tip="exactStamp(r.at)">{{ exactTime(r.at) }}</span>
                     </li>
                   </ul>
                   <p v-else class="ar-act-log__state">No requests recorded on this day.</p>
@@ -1330,5 +1157,80 @@ export default {
         >{{ netTip }}<span class="ar-act-uatip__caret" :style="{ left: netHint.caret + 'px' }"></span></div>
       </transition>
     </Teleport>
+      <section v-if="referrals" class="ar-card ar-ai">
+        <h2 class="ar-card__title">Traffic from AI <span class="ar-card__tag">Last {{ data.window || 30 }} days</span></h2>
+        <!-- The floor caveat earns its space on a summary card; the longer CDN-mode
+             explanation belongs with the full report, which is where it lives. -->
+        <p class="ar-card__lead">
+          Real visitors who arrived from an AI assistant (ChatGPT, Perplexity, Gemini…). Counted on your
+          own site — no IP, nothing sent anywhere. Some AI visits can’t be detected, so read this as a
+          floor: at least this many.
+        </p>
+
+        <div class="ar-wd-stats ar-act-stats ar-act-stats--3">
+          <div class="ar-wd-stat"><strong>{{ refTotals.today }}</strong><span>today</span></div>
+          <div class="ar-wd-stat"><strong>{{ refTotals.window }}</strong><span>{{ data.window || 30 }} days</span></div>
+          <div class="ar-wd-stat"><strong>{{ refSourceCount }}</strong><span>sources</span></div>
+        </div>
+
+        <template v-if="refTotals.window">
+          <!-- Shape of the month. A read-only sparkline, not the 30-row list that used to
+               live here: anything whose height grows with the window belongs on the AI
+               traffic screen, not on a summary card. -->
+          <div ref="refSparkWrap" class="ar-act-sparkwrap ar-act-sparkwrap--ref">
+            <!-- Same phone treatment as the endpoint chart: touch-wide bars in a
+                 sideways scroller anchored at the newest days. -->
+            <div class="ar-act-sparkscroll">
+            <div class="ar-refspark" role="group" :aria-label="refSparkAria" @mouseleave="hideRefTip">
+              <button
+                v-for="(d, i) in refSpark"
+                :key="i"
+                type="button"
+                class="ar-refspark__bar"
+                :class="{ 'is-zero': !d.hits, 'is-active': aiDay.open && aiDay.date === d.date }"
+                :aria-label="`${dateLabel(d.date)}, ${d.hits} ${d.hits === 1 ? 'visit' : 'visits'}${d.hits ? ' — open this day' : ''}`"
+                :style="{ height: pct(d.hits, refSparkMax) }"
+                @click="openAiDay(d)"
+                @mouseenter="showRefTip(d, $event)"
+                @focus="showRefTip(d, $event)"
+                @blur="hideRefTip"
+              ></button>
+            </div>
+            </div>
+            <transition name="ar-tip">
+              <div
+                v-if="refTip.show && refTip.day"
+                ref="refTipEl"
+                class="ar-act-tip"
+                :style="{ transform: 'translateX(calc(' + refTip.x + 'px - 50%))' }"
+                role="tooltip"
+                aria-hidden="true"
+              >
+                <span class="ar-act-tip__date">{{ dateLabel(refTip.day.date) }}</span>
+                <span class="ar-act-tip__hits">{{ refTip.day.hits }} {{ refTip.day.hits === 1 ? 'visit' : 'visits' }}</span>
+                <span class="ar-act-tip__caret" :style="{ left: refTip.caret + 'px' }"></span>
+              </div>
+            </transition>
+          </div>
+          <p class="ar-act-sparkcap">Visits per day · last {{ refSpark.length }} days · click a bar for that day’s report</p>
+
+          <!-- A dashboard card should tempt you into the report, not BE the
+               report. The two rank lists that used to sit here are one click
+               away, where they have room and filters. -->
+          <p class="ar-card__more">
+          <button type="button" class="ar-linkbtn" @click="$emit('navigate', { tab: 'visitors' })">
+            See the full report
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4" /></svg>
+          </button>
+          <span class="ar-card__morenote">day-by-day visits, every source and landing page{{ unknownOn ? ', and what we couldn’t attribute' : '' }}</span>
+          </p>
+        </template>
+
+        <p v-else class="ar-wd-empty">
+          No AI-referred visits yet. When somebody arrives from ChatGPT, Perplexity or another
+          assistant, they’ll show up here.
+        </p>
+      </section>
+
   </div>
 </template>

@@ -424,13 +424,20 @@ final class Topics {
 			. '.agentimus-fieldhint{margin:0 0 8px;font-size:11.5px;line-height:1.5;color:#646970}'
 			. '</style>';
 
-		// The solo-mode SEO title sits on top — search snippet order: title, then
-		// description. Its own save hook is untouched; only the container is shared.
+		// SEARCH SNIPPET ORDER, top to bottom: title, then what the page is for,
+		// then the description. The focus led this box for a while on the
+		// argument that the title answers it — true, but it put a diagnosis
+		// above the field it diagnoses, and the field is what an author opens
+		// this box to edit. Each half keeps its own save hook; only the
+		// container is shared.
 		if ( Seo::title_ui_enabled() ) {
 			( new Seo( $this->settings ) )->render_title_field( $post );
-			if ( Description::enabled() || self::enabled() ) {
-				echo '<hr style="margin:14px 0 12px;border:0;border-top:1px solid #dcdcde" />';
-			}
+			echo '<hr style="margin:14px 0 12px;border:0;border-top:1px solid #dcdcde" />';
+		}
+
+		( new Focus( $this->settings ) )->render_field( $post );
+		if ( Description::enabled() || self::enabled() ) {
+			echo '<hr style="margin:14px 0 12px;border:0;border-top:1px solid #dcdcde" />';
 		}
 		// The AI description, when that feature is on.
 		// Its own save/assets hooks are untouched — only the container is shared.
@@ -514,6 +521,7 @@ final class Topics {
 		echo '</div>';
 	}
 
+
 	/**
 	 * Progressively enhance the editor meta box into a chip input with a live
 	 * preview. Vanilla JS + CSS, inlined on a registered handle (the same pattern
@@ -554,6 +562,32 @@ final class Topics {
 	 */
 	private static function inline_js() {
 		return <<<'JS'
+(function(){
+  // Arriving through an "Improve meta title & description" door: the link's
+  // hash names this box. Gutenberg mounts meta boxes late and moves them, so
+  // the browser's own anchor jump silently misses — retry briefly, land the
+  // box in view, and put the cursor ON the field the link promised. Focus is
+  // preventScroll so the box's own scroll position stays where we put it.
+  if (window.location.hash === '#agentimus-topics') {
+    var landTries = 40;
+    var land = function () {
+      var box = document.getElementById('agentimus-topics');
+      if (!box || box.offsetParent === null) {
+        if (landTries-- > 0) { setTimeout(land, 150); }
+        return;
+      }
+      // Center the FIELD, not the box: the box is tall, and centering it
+      // parks its top — where the title field lives — above the viewport,
+      // leaving the cursor in an input nobody can see.
+      var input = document.getElementById('agentimus-seo-title-input');
+      (input || box).scrollIntoView({ block: 'center' });
+      if (input) {
+        try { input.focus({ preventScroll: true }); } catch (e) { input.focus(); }
+      }
+    };
+    setTimeout(land, 300);
+  }
+})();
 (function(){
   var root = document.querySelector('.agentimus-topics');
   if (!root) { return; }
@@ -716,19 +750,7 @@ JS;
 	 * @param \WP_Post $post    Post — unused (kept for the save_post signature).
 	 */
 	public function save( $post_id, $post ) {
-		if ( ! isset( $_POST[ self::NONCE ] ) ) {
-			return; // Not our form (quick-edit, REST, autosave-only, …).
-		}
-		if ( ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST[ self::NONCE ] ) ), self::NONCE ) ) {
-			return;
-		}
-		if ( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE ) {
-			return;
-		}
-		if ( wp_is_post_revision( $post_id ) ) {
-			return;
-		}
-		if ( ! current_user_can( 'edit_post', $post_id ) ) {
+		if ( ! MetaSave::verified( $post_id, self::NONCE ) ) {
 			return;
 		}
 

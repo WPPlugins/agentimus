@@ -30,19 +30,6 @@ final class Purge {
 	const AUTO_TIMEOUT = 5;
 
 	/**
-	 * Whether the edge purge can run at all — a connected zone is the gate.
-	 * (Whether the token may PURGE is Cloudflare's call, made per request and
-	 * surfaced in words when refused.)
-	 *
-	 * @param Settings|null $settings Injectable for tests.
-	 * @return bool
-	 */
-	public static function available( Settings $settings = null ) {
-		$settings = $settings ? $settings : new Settings();
-		return $settings->connected();
-	}
-
-	/**
 	 * Whether the AUTOMATIC content-change purge should run: connected, the
 	 * owner's switch is on, and no permission refusal is standing it down.
 	 * The manual button deliberately ignores all but the connection — pressing
@@ -51,7 +38,7 @@ final class Purge {
 	 * @param Settings|null $settings Injectable for tests.
 	 * @return bool
 	 */
-	public static function armed( Settings $settings = null ) {
+	public static function armed( ?Settings $settings = null ) {
 		$settings = $settings ? $settings : new Settings();
 		return $settings->connected()
 			&& (bool) ( new \Agentimus\Settings() )->get( 'cf_purge_on_change', true )
@@ -70,7 +57,7 @@ final class Purge {
 	 * @param Client|null   $client   Injectable for tests.
 	 * @return void
 	 */
-	public static function purge_urls( array $urls, Settings $settings = null, Client $client = null ) {
+	public static function purge_urls( array $urls, ?Settings $settings = null, ?Client $client = null ) {
 		$settings = $settings ? $settings : new Settings();
 		if ( ! self::armed( $settings ) || empty( $urls ) ) {
 			return;
@@ -104,7 +91,7 @@ final class Purge {
 	 * @param Client|null   $client   Injectable for tests.
 	 * @return array { ok: bool, error?: string }
 	 */
-	public static function purge_all( Settings $settings = null, Client $client = null ) {
+	public static function purge_all( ?Settings $settings = null, ?Client $client = null ) {
 		$settings = $settings ? $settings : new Settings();
 		if ( ! $settings->connected() ) {
 			return array( 'ok' => false, 'error' => __( 'Connect Cloudflare first.', 'agentimus' ) );

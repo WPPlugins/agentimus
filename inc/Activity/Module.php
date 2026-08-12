@@ -114,6 +114,15 @@ final class Module {
 						// a second HTTP round-trip that would also drag back up to 100 event rows
 						// just to render a number.
 						$stats['agentAccessUnseen'] = \Agentimus\AgentAccess\Store::unseen_count();
+						// People and machines, side by side, from the payload above
+						// plus one indexed aggregate per connected search source.
+						// Assembled server-side so the two halves can never drift
+						// apart between the screens that show them.
+						$stats['audience'] = \Agentimus\Audience::from_stats( $stats );
+						// The systems roll-up card rides here too: option reads, two
+						// indexed COUNTs and two file_exists — see Systems for why the
+						// expensive truths it points at are NOT recomputed on this poll.
+						$stats['systems'] = \Agentimus\Systems::summary( $this->settings, $stats );
 						return rest_ensure_response( $stats );
 					},
 				),
@@ -724,11 +733,9 @@ final class Module {
 		$verdict = 0;
 		$per_ip  = array();
 		foreach ( $ips as $ip ) {
-			$r = BotVerifier::reverify_engine( $ua_lc, $ip ); // true | false | null
-			$v = ( true === $r ) ? 1 : ( ( false === $r ) ? 2 : 0 );
-			if ( 0 === $v ) {
-				$v = BotRanges::recheck( $token, $ip ); // 0 | 1 | 2 — 0 when no range file.
-			}
+			// The shared cascade, fresh variant — same definition the ingest and the
+			// Guard read, just past the lookup budget and allowed to refetch ranges.
+			$v = BotVerifier::claim_verdict( $ua_lc, $ip, true );
 			if ( $v > $verdict ) {
 				$verdict = $v;
 			}

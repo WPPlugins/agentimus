@@ -20,11 +20,15 @@
  *
  * And it never claims to protect anything. It is a camera, not a lock: nothing here blocks.
  */
-import { formatStamp } from '../wpDate.js';
-import { uaTip } from '../uaTip.js';
+import { formatStamp } from '../js/wpDate.js';
+import { uaTip } from '../js/uaTip.js';
+import { confirm } from '../js/confirm.js';
+import RefreshCrank from './RefreshCrank.vue';
+import CardSkeleton from './CardSkeleton.vue';
 
 export default {
   name: 'AgentAccess',
+  components: { RefreshCrank, CardSkeleton },
   mixins: [uaTip],
   props: {
     api: { type: Object, default: null },
@@ -80,7 +84,11 @@ export default {
           tone: 'ok',
           badge: 'Watching',
           title: 'Watching every ability on this site',
-          body: "Whenever an ability runs, we'll record it — Agentimus's own and any other plugin's.",
+          // The teaching line leads even in the healthy state: "ability" is a
+          // term, and the owner most likely to read this box is the one who has
+          // never seen one run. The not-available states repeat it because a
+          // reader may land on any rung first.
+          body: "Abilities are how an AI assistant runs something on your site. Whenever one runs, we'll record it — Agentimus's own and any other plugin's.",
           action: '',
         },
         own_only: {
@@ -224,6 +232,17 @@ export default {
     },
     async clear() {
       if (!this.api) return;
+      // Same words, same colour, same danger as the activity log's Clear log —
+      // so the same confirmation. Two identical buttons with two different
+      // levels of care would teach the owner the dialogs mean nothing.
+      const ok = await confirm({
+        title: 'Clear the agent access log?',
+        message: 'This permanently deletes every recorded agent access event. This cannot be undone.',
+        confirmLabel: 'Clear log',
+        cancelLabel: 'Cancel',
+        tone: 'danger',
+      });
+      if (!ok) return;
       try {
         await this.api.clearAgentAccess();
         this.events = [];
@@ -234,9 +253,9 @@ export default {
         this.trail = [];
         this.unseen = 0;
         this.$emit('seen');
-        this.$emit('flash', 'Agent Access log cleared.');
+        this.$emit('flash', 'success', 'Agent Access log cleared.');
       } catch (e) {
-        this.$emit('flash', e.message || 'Could not clear the log.');
+        this.$emit('flash', 'error', e.message || 'Could not clear the log.');
       }
     },
     // One sentence per kind. The wording says what HAPPENED, not what it might mean — we have
@@ -280,40 +299,6 @@ export default {
     eventSubject(e) {
       if (e.kind === 'ability_probed') return '';
       return e.subject || '(unnamed)';
-    },
-    label(e) {
-      const name = e.subject || '(unnamed)';
-      switch (e.kind) {
-        case 'apppw_created':
-          return `New application password: “${name}”`;
-        case 'apppw_used':
-          return `Application password used for the first time: “${name}”`;
-        case 'apppw_renamed':
-          return `Application password renamed: “${name}”`;
-        case 'apppw_deleted':
-          return `Application password revoked: “${name}”`;
-        case 'ability_used':
-          return `Ability used: ${name}`;
-        case 'ability_refused':
-          return `Ability refused: ${name}`;
-        case 'ability_probed':
-          return 'Someone probed for abilities that don\u2019t exist';
-        default:
-          return name;
-      }
-    },
-    // The WHO line under a row. Everything here is the owner's own data (their user, their
-    // password label) resolved live by the server — still no IP, no location, no guessing.
-    // Whatever no longer resolves is said plainly rather than hidden ("(revoked)",
-    // "(deleted)"): the row happened, the thing is gone, both facts stand.
-    //
-    // Password-LIFECYCLE rows deliberately say "on X's account", not "by X": the stored
-    // user is the key's OWNER, and an admin can create or revoke a key on someone else's
-    // profile — "by" would claim an actor we didn't record.
-    who(e) {
-      const person = this.whoPerson(e);
-      const cred = this.whoCred(e);
-      return cred ? `${person} · ${cred}` : person;
     },
     // WHO, split in two: the person on one line, what they came in WITH on the
     // next. One sentence joined by a middot made the eye parse a punctuation
@@ -423,29 +408,33 @@ export default {
     <div class="ar-card__head ar-card__head--inline">
       <div class="ar-card__titlewrap">
         <h2 class="ar-card__title">Events</h2>
+        <!-- The universal hand-crank, seated beside the title like every other
+             data card (was a ghost "Refresh" in the actions — whose bare
+             @click="load" quietly passed the CLICK EVENT as the paging cursor,
+             so "refresh" asked the server for ?before=[object PointerEvent]).
+             Reloads page one; ungated, so an empty list can still check for
+             arrivals. -->
+        <RefreshCrank
+          :busy="loading"
+          :aria-label="loading ? 'Reloading agent access events…' : 'Reload agent access events'"
+          :title="loading ? 'Reloading…' : 'Reload agent access events'"
+          @refresh="load()"
+        />
       </div>
       <div class="ar-card__actions" v-if="hasEvents">
-        <button type="button" class="ar-btn ar-btn--ghost" :disabled="loading" @click="load">
-          Refresh
-        </button>
         <button type="button" class="ar-btn ar-btn--danger" :disabled="loading" @click="clear">
           Clear log
         </button>
       </div>
     </div>
 
-    <p v-if="error" class="ar-aa__error">{{ error }}</p>
+    <p v-if="error" class="ar-aa__error">{{ error }} — try Refresh, and if it persists, reload the page.</p>
 
     <!-- First load in flight: show a skeleton, not a bare card. Same pattern as Endpoint
          Activity. Everything below waits on the fetch (the coverage box needs the server's
          verdict, the feed needs rows), so without this the screen renders only its title and
          its footer — and on a slow origin that blank sits long enough to read as broken. -->
-    <div v-if="!loaded && !error" class="ar-skel" aria-busy="true">
-      <p class="ar-card__lead">Loading agent access&hellip;</p>
-      <span class="ar-skel__line" style="width: 88%"></span>
-      <span class="ar-skel__line" style="width: 72%"></span>
-      <span class="ar-skel__line" style="width: 80%"></span>
-    </div>
+    <CardSkeleton v-if="!loaded && !error" lead="Loading agent access…" />
 
     <!-- What we can see HERE. Rendered before the table, because on most of these rungs the
          table's emptiness is explained entirely by this box. -->
@@ -471,7 +460,7 @@ export default {
             </span>
             <span class="ar-aa__fact">last activity <strong>{{ lastActivity() }}</strong></span>
           </template>
-          <template v-else>Nothing has run yet — this list fills as agents act on your site.</template>
+          <template v-else>Nothing has run yet — this list fills as AI assistants act on your site.</template>
         </p>
       </div>
     </div>

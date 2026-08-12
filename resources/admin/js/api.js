@@ -33,7 +33,6 @@ export function createApi(boot) {
 
   const request = (path, options = {}) => requestUrl(`${base}${path}`, options);
   return {
-    getSettings: () => request('/settings'),
     saveSettings: (settings) =>
       request('/settings', { method: 'POST', body: JSON.stringify({ settings }) }),
     resetSettings: () => request('/settings/reset', { method: 'POST' }),
@@ -52,6 +51,20 @@ export function createApi(boot) {
     completeOnboarding: (payload) =>
       request('/onboarding', { method: 'POST', body: JSON.stringify(payload || {}) }),
     getReadiness: () => request('/readiness'),
+    // Today's list, re-read after the owner acts on something (a Block, an
+    // Ignore, a settings save) so the front door catches up without a reload.
+    getFindings: () => request('/findings'),
+    // "Seen it." Retires the resolved notice early — it expires on its own
+    // after a week, which is right for a win nobody read and a week too long
+    // for one they have. Answers with the refreshed payload.
+    markFindingsSeen: () => request('/findings/seen', { method: 'POST' }),
+    // The per-item content worklist. Fetched on demand, never in the boot
+    // payload: each row parses a page.
+    getWorklist: () => request('/worklist'),
+    getWorklistRows: (ids) => request(`/worklist/rows?ids=${ids.map(Number).join(',')}`),
+    // { id: modified } as the screen last saw it → rebuilt rows for whatever
+    // has changed since, and nothing when nothing has.
+    worklistChanged: (seen) => request('/worklist/changed', { method: 'POST', body: JSON.stringify({ seen }) }),
     getScore: () => request('/score'),
     // JSON-LD preview: the site graph (post omitted / 0) or a chosen post's graph.
     getSchemaPreview: (post = 0) => request(`/preview/schema?post=${encodeURIComponent(post || 0)}`),
@@ -136,6 +149,10 @@ export function createApi(boot) {
     // when it's done. A call that forgets to send it silently gets an article,
     // which is the failure worth designing against, so it rides in every
     // signature rather than being looked up somewhere central.
+    // What the drawer can write RIGHT NOW. Re-read on open, because the boot
+    // payload froze this at page load and a content type ticked in Settings
+    // would not appear until a reload.
+    assistantState: () => request('/assistant/state'),
     assistantOutline: (prompt, type) =>
       request('/assistant/outline', { method: 'POST', body: JSON.stringify({ prompt, type }) }),
     // …then one structured generation, optionally gated by that approved
@@ -237,6 +254,11 @@ export function createApi(boot) {
     getGoogleStatus: () => request('/google'),
     connectGoogle: (keyJson) => request('/google', { method: 'POST', body: JSON.stringify({ key_json: keyJson }) }),
     disconnectGoogle: () => request('/google', { method: 'DELETE' }),
+    // GA4 is its own grant on the same key: connecting it says nothing about
+    // Search Console, and turning it off leaves Search Console untouched.
+    connectGoogleAnalytics: (property) => request('/google/analytics', { method: 'POST', body: JSON.stringify({ property }) }),
+    disconnectGoogleAnalytics: () => request('/google/analytics', { method: 'DELETE' }),
+    refreshGoogleAnalytics: () => request('/google/analytics/refresh', { method: 'POST' }),
     getSearchOpportunities: (source) => request('/search/opportunities' + (source ? `?source=${encodeURIComponent(source)}` : '')),
     getSearchPerformance: (source) => request('/search/performance' + (source ? `?source=${encodeURIComponent(source)}` : '')),
     // Set aside (ignored=true) or restore (false) a page from the SEARCH worklist —
@@ -246,6 +268,8 @@ export function createApi(boot) {
     ignoreSearch: (ident, ignored) =>
       request('/search/ignore', { method: 'POST', body: JSON.stringify({ ...ident, ignored }) }),
     getBingSummary: (days = 30) => request(`/bing/summary?days=${Math.max(1, days | 0)}`),
+    // Ask Bing about ONE page, live — the Bing twin of Google's per-URL Re-check.
+    checkBingUrl: (url) => request('/bing/url-check', { method: 'POST', body: JSON.stringify({ url }) }),
     // Refresh: one inline poll, then the fresh summary in the same response.
     refreshBingSummary: (days = 30) =>
       request(`/bing/refresh?days=${Math.max(1, days | 0)}`, { method: 'POST' }),
@@ -265,7 +289,7 @@ export function createApi(boot) {
     markGoogleIndexOpened: (url) =>
       request('/google/index/opened', { method: 'POST', body: JSON.stringify({ url }) }),
 
-    // AI Visibility monitoring.
+    // Citation checks (the Visibility screen's Citations tenant).
     getVisibilityConfig: () => request('/visibility/config'),
     saveVisibilityConfig: (config) =>
       request('/visibility/config', { method: 'POST', body: JSON.stringify(config) }),

@@ -1,14 +1,14 @@
 <script>
-import { formatDate } from '../wpDate.js';
-import { groupChecks } from '../tiers.js';
-import { bindDocEsc } from '../docEsc.js';
-import { runAll, runExposureScan } from '../livecheck.js';
-import { confirm } from '../confirm.js';
+import { groupChecks } from '../js/tiers.js';
+import { bindDocEsc } from '../js/docEsc.js';
+import { runAll, runExposureScan } from '../js/livecheck.js';
+import { confirm } from '../js/confirm.js';
 import SchemaPreview from './SchemaPreview.vue';
+import RefreshCrank from './RefreshCrank.vue';
 
 export default {
   name: 'ReadinessPanel',
-  components: { SchemaPreview },
+  components: { SchemaPreview, RefreshCrank },
   props: {
     checks: { type: Array, default: () => [] },
     optimize: { type: Array, default: () => [] }, // Content worklist behind the Optimized rung.
@@ -17,10 +17,10 @@ export default {
     refreshing: { type: Boolean, default: false },
     liveConfig: { type: Object, default: () => ({}) },
     isLocal: { type: Boolean, default: false },
-    // Whether Readiness is the tab on screen. The panel stays MOUNTED across tab
-    // switches (App uses v-show), so anything fetched once at mount goes stale —
-    // connect a search source in Settings and this must notice on return.
-    active: { type: Boolean, default: true },
+    // What the Search Opportunities card (now on Visibility → Search)
+    // announced about itself: { show, count, aside }. Null until it has spoken.
+    // This panel renders a pointer from it — never the worklist.
+    searchPointer: { type: Object, default: null },
     api: { type: Object, required: true },
   },
   emits: ['refresh', 'navigate', 'flash', 'score-updated'],
@@ -30,10 +30,6 @@ export default {
       schemaOpen: false, busyIgnore: 0, busyIssue: '', busyRestoreAll: false,
       // The scroll-affordance state for each dialog: true while more is below.
       liveMore: false, exposureMore: false,
-      // Search Opportunities: null until the (lazy) fetch answers.
-      search: null,
-      searchPick: '', // The engine the owner chose; '' = let the server pick the richer one.
-      busySearchIgnore: 0, // Post id mid-flight in the search worklist's own set-aside.
     };
   },
   computed: {
@@ -49,149 +45,29 @@ export default {
       const status = ['fail', 'warn'].find((s) => this.groups.some((g) => g.status === s)) || 'pass';
       return { pass, total, status };
     },
-    // Which story the Search Opportunities section tells, or '' to stay absent:
-    // no source connected at all → absent (the Settings card is where connecting
-    // lives); connected but no numbers yet → collecting; numbers but nothing to
-    // fix → clear; otherwise the worklist.
-    searchState() {
-      if (!this.search) return '';
-      const s = this.search.sources || {};
-      const connected = (s.bing && s.bing.connected) || (s.google && s.google.connected);
-      if (!connected) return '';
-      if (!this.search.source) return 'collecting';
-      if (this.searchOpps) return 'ready';
-      // Rows exist but every one is too thin to judge — a different fact from
-      // "nothing to fix", and saying the wrong one is a lie by compliment.
-      const r = this.search.report;
-      return (r && r.judged === false) ? 'thin' : 'clear';
-    },
-    // The section shows whenever there is anything to act on — a worklist, an
-    // honest state, or set-aside pages waiting to be restored (a held-back page
-    // must never become invisible just because today's report is empty).
-    hasSearchSection() {
-      return !!this.searchState || this.searchAside.length > 0;
-    },
-    searchCounts() {
-      return (this.search && this.search.report && this.search.report.counts) || {};
-    },
-    // The search worklist's own held-back pages (never Optimize's).
-    searchAside() {
-      return (this.search && this.search.set_aside) || [];
-    },
-    // Pages the CONTENT worklist also flags, by id → the issue labels. Free:
-    // the Optimize worklist is already a prop. When both lists point at one
-    // page, saying so turns two separate chores into one visit.
-    optimizeFlagsById() {
-      const map = {};
-      (this.optimize || []).forEach((issue) => {
-        (issue.pages || []).forEach((p) => {
-          if (!p || !p.id) return;
-          if (!map[p.id]) map[p.id] = [];
-          if (issue.label && map[p.id].indexOf(issue.label) === -1) map[p.id].push(issue.label);
-        });
-      });
-      return map;
-    },
-    searchOpps() {
-      return Number(this.searchCounts.opportunities || 0);
-    },
-    searchMedian() {
-      return (this.search && this.search.report && this.search.report.median_ctr) || 0;
-    },
-    // 'thin' (not enough page-one traffic reported) and 'unclicked' (plenty, none
-    // clicked) are different facts about a site — never print one for the other.
-    searchMedianReason() {
-      return (this.search && this.search.report && this.search.report.median_reason) || '';
-    },
-    // The bar actually applied, not the median it's derived from.
-    searchCtrBar() {
-      return (this.search && this.search.report && this.search.report.ctr_bar) || 0;
-    },
-    searchMedianRows() {
-      return (this.search && this.search.report && this.search.report.median_rows) || 0;
-    },
-    searchMedianNeeds() {
-      return (this.search && this.search.report && this.search.report.median_needs) || 5;
-    },
-    // Share of the reported views that were search-operator probes, not people.
-    // Above the threshold it is the most important fact on the screen: it is why
-    // this worklist looks empty while Search Performance shows big numbers.
-    searchNoiseShare() {
-      const n = this.search && this.search.report && this.search.report.noise;
-      return n ? Number(n.share) || 0 : 0;
-    },
-    showSearchNoise() {
-      return this.searchNoiseShare >= 25;
-    },
-    searchNoiseExamples() {
-      const n = this.search && this.search.report && this.search.report.noise;
-      return (n && Array.isArray(n.examples)) ? n.examples : [];
-    },
-    searchNoiseCount() {
-      const n = this.search && this.search.report && this.search.report.noise;
-      return n ? Number(n.searches) || 0 : 0;
-    },
-    // >0 when the source samples pages rather than reporting all of them — the
-    // worklist can only ever judge what was sampled, so it has to say so.
-    searchPageCap() {
-      const s = (this.search && this.search.sources) || {};
-      const cur = s[this.searchSource];
-      return cur ? Number(cur.pageCap) || 0 : 0;
-    },
-    searchSourceLabel() {
-      return this.search && this.search.source === 'google' ? 'Google Search Console' : 'Bing Webmaster Tools';
-    },
-    searchSource() {
-      return (this.search && this.search.source) || '';
-    },
-    // The window these numbers describe — "as of when" is part of trusting them.
-    searchRange() {
-      const r = this.search && this.search.range;
-      if (!r || !r.start) return '';
-      const d = (s) => formatDate(new Date(`${s}T00:00:00`));
-      return `${d(r.start)} – ${d(r.end)}`;
-    },
-    // Both engines can answer — only then is there a choice worth offering.
-    searchBothConnected() {
-      const s = (this.search && this.search.sources) || {};
-      return !!(s.bing && s.bing.hasData && s.google && s.google.hasData);
-    },
-    searchGroups() {
-      const r = (this.search && this.search.report) || {};
-      return [
-        {
-          key: 'almost',
-          label: 'Almost on page one',
-          // The header chip repeats the SAME pill the rows below carry, so the
-          // group explains its own rank chips before the reader meets them.
-          chip: 'Rank 8–20',
-          chipTone: 'is-two',
-          total: (r.page_counts && r.page_counts.almost) || 0,
-          why: 'These sit around rank 8–20. A small improvement can move them up.',
-          // What to actually do, in the editor, in plain words. Without this the
-          // card sends people to a screen full of passing checks and no next step.
-          // Static in-house copy — rendered via v-html, so no user data may ever
-          // land here. Bold marks ONLY the which-title/which-description
-          // clarifiers (his call: emphasis is for naming the fields, not for
-          // decorating the instructions).
-          todo: 'Open the post and make it answer this search more directly: use the words people typed in the title searchers see (<strong>the SEO title in the “Search & AI” box</strong>, or <strong>the post title</strong> when that field is empty) and in an early heading, and add a paragraph that answers it plainly. Then link to this post from your other posts — the “Link to your own posts” box in the editor sidebar suggests which ones. Fixing a page does not clear its card — the card leaves when a later report shows better numbers, usually after a few weeks.',
-          cards: r.almost_there || [],
-        },
-        {
-          key: 'seen',
-          label: 'Seen, but not clicked',
-          chip: 'Page one',
-          chipTone: 'is-one',
-          total: (r.page_counts && r.page_counts.seen) || 0,
-          why: 'Already on page one, yet people scroll past. Usually the title or description.',
-          todo: 'Nothing is wrong with the page itself — people just aren’t picking it out of the results. In the editor, find the “Search & AI” box in the right-hand sidebar and rewrite two fields there: <strong>the SEO title</strong> and <strong>the AI description</strong>. That pair is exactly what a searcher reads before deciding to click. Fixing a page does not clear its card — the card leaves when a later report shows better numbers, usually after a few weeks.',
-          cards: r.seen_not_chosen || [],
-        },
-      ];
-    },
     // Total page-fixes across the content worklist (a page with two issues is two fixes).
     optimizeTotal() {
       return this.optimize.reduce((n, i) => n + Number(i.count || 0), 0);
+    },
+    // The issue affecting the most pages — the one worth naming in a summary.
+    optimizeTopIssue() {
+      return this.optimize.reduce((top, i) => (!top || Number(i.count || 0) > Number(top.count || 0) ? i : top), null);
+    },
+    // "Up to N", not a sum: one page can carry several issues, so adding the
+    // counts would claim more pages than the site has. The largest single count
+    // is the only figure that is certainly true of real pages.
+    optimizeSummary() {
+      const top = this.optimizeTopIssue;
+      if (!top) return '';
+      const kinds = this.optimize.length;
+      const pages = Number(top.count || 0);
+      const graded = Number(this.optimizeGraded || 0);
+      // "Pieces", not "pages" — the graded sample is posts, pages and anything
+      // else published (same wording as the finding this mirrors).
+      const scope = graded ? `up to ${pages} of your ${graded} graded pieces` : `${pages} ${pages === 1 ? 'piece' : 'pieces'}`;
+      const verb = pages === 1 ? 'has' : 'have';
+      const kindsPart = kinds === 1 ? 'one kind of issue' : `${kinds} kinds of issue`;
+      return `There's ${kindsPart} across your recent posts and pages — ${scope} ${verb} something worth fixing. The most common is “${top.label}”.`;
     },
     // Show the section whenever there's anything to act on — issues, or set-aside pages.
     hasOptimizeSection() {
@@ -245,16 +121,7 @@ export default {
       return 'ok';
     },
   },
-  mounted() {
-    this.loadSearch();
-  },
   watch: {
-    // Re-read the worklist on every reveal: a source connected (or a page set
-    // aside) in another tab must show here without a page reload — the same
-    // contract the Bing and Search Performance cards keep.
-    active(on) {
-      if (on) this.loadSearch();
-    },
     // Land focus on the dialog when it opens so Esc closes it and it reads as modal.
     // Esc is ALSO bound at the document while open — the panel handler goes silent
     // the moment a backdrop click parks focus outside the dialog.
@@ -292,59 +159,15 @@ export default {
     if (this._unEscExposure) this._unEscExposure();
   },
   methods: {
+    // 'off' is the neutral fourth state: the feature this row measures is
+    // switched off, so there is nothing to grade — the chip states the fact
+    // in faint ink and the row stays out of every tally (see tiers.js).
     tagLabel(status) {
-      return { pass: 'PASS', warn: 'WARN', fail: 'FAIL' }[status] || String(status || 'CHECK').toUpperCase();
+      return { pass: 'PASS', warn: 'WARN', fail: 'FAIL', off: 'OFF' }[status] || String(status || 'CHECK').toUpperCase();
     },
     // Set a page aside as "not cited content" (or restore it). The server returns the
     // recomputed score, which the parent swaps in — so the worklist, the set-aside list,
     // the counts, and the rung all update without a reload.
-    // Load the opportunities report — lazily, on mount, and again after a page is
-    // set aside from here (the report itself changes).
-    async loadSearch(source) {
-      if (!this.api || !this.api.getSearchOpportunities) return;
-      try {
-        this.search = await this.api.getSearchOpportunities(source || this.searchPick);
-      } catch (e) {
-        this.search = null; // Absent beats a broken section.
-      }
-    },
-    // Flip which engine's numbers the worklist is built from. Never merged: the
-    // two count different searchers, so a blended list would be a number neither
-    // engine reported.
-    pickSearchSource(source) {
-      if (this.searchPick === source) return;
-      this.searchPick = source;
-      this.loadSearch(source);
-    },
-    // The citability flags for one search card. The server grades each mapped
-    // card's page directly now (optimize_flags — {@see Score::page_flags}), so
-    // the badge no longer depends on the page sitting in Optimize's recency
-    // sample; the worklist map stays as the fallback for report payloads
-    // fetched before that field existed.
-    cardFlags(card) {
-      if (Array.isArray(card.optimize_flags)) return card.optimize_flags.length ? card.optimize_flags : null;
-      const m = this.optimizeFlagsById[card.page_id];
-      return m && m.length ? m : null;
-    },
-    // Set aside (or restore) a page in the SEARCH worklist. Its own list: this
-    // says "don't suggest search fixes for this page", which is a different
-    // judgement from Optimize's "don't grade this for quoting". The route
-    // answers with the refreshed report, so no second round-trip.
-    // `ident` is { post } for mapped pages, { url } for pages with no post
-    // behind them (the homepage on some sites, an archive) — the ledger keys
-    // differ, and the URL is the only identity an unmapped page has.
-    async setAsideSearch(ident, ignored = true) {
-      const busy = (ident && (ident.post || ident.url)) || 0;
-      if (this.busySearchIgnore || !busy) return;
-      this.busySearchIgnore = busy;
-      try {
-        this.search = await this.api.ignoreSearch(ident, ignored);
-      } catch (e) {
-        this.$emit('flash', { type: 'error', text: (e && e.message) || 'Could not update. Try again.' });
-      } finally {
-        this.busySearchIgnore = 0;
-      }
-    },
     async setAside(page, ignored) {
       if (this.busyIgnore || !page || !page.id) return;
       // No prompt in either direction: one page is a small, visible, one-click-undoable
@@ -354,7 +177,7 @@ export default {
         const res = await this.api.ignoreOptimize(page.id, ignored);
         if (res && res.score) this.$emit('score-updated', res.score);
       } catch (e) {
-        this.$emit('flash', { type: 'error', text: (e && e.message) || 'Could not update. Try again.' });
+        this.$emit('flash', 'error', (e && e.message) || 'Could not update. Try again.');
       } finally {
         this.busyIgnore = 0;
       }
@@ -366,7 +189,7 @@ export default {
       const ok = await confirm({
         title: `Set all ${issue.count} aside?`,
         message: 'Nothing is deleted or changed — they stay published exactly as they are. Every page this check flags is left out of your content-optimization score (a page set aside is skipped by every check, not just this one). You can restore each one here anytime.',
-        confirmLabel: 'Ignore All',
+        confirmLabel: 'Set All Aside',
         cancelLabel: 'Cancel',
         tone: 'default',
       });
@@ -376,7 +199,7 @@ export default {
         const res = await this.api.ignoreOptimizeIssue(issue.id);
         if (res && res.score) this.$emit('score-updated', res.score);
       } catch (e) {
-        this.$emit('flash', { type: 'error', text: (e && e.message) || 'Could not update. Try again.' });
+        this.$emit('flash', 'error', (e && e.message) || 'Could not update. Try again.');
       } finally {
         this.busyIssue = '';
       }
@@ -399,7 +222,7 @@ export default {
         const res = await this.api.restoreAllOptimize();
         if (res && res.score) this.$emit('score-updated', res.score);
       } catch (e) {
-        this.$emit('flash', { type: 'error', text: (e && e.message) || 'Could not update. Try again.' });
+        this.$emit('flash', 'error', (e && e.message) || 'Could not update. Try again.');
       } finally {
         this.busyRestoreAll = false;
       }
@@ -499,17 +322,12 @@ export default {
         <!-- Refresh THIS report (recompute the checklist below). Kept beside the title
              and apart from the tool buttons so it reads as "update this card", not as
              another live check like "Verify live". -->
-        <button
-          type="button"
-          class="ar-readiness__refresh"
-          :class="{ 'is-busy': refreshing }"
-          :disabled="refreshing"
-          @click="$emit('refresh')"
+        <RefreshCrank
+          :busy="refreshing"
           :aria-label="refreshing ? 'Re-running the readiness checks…' : 'Re-run the readiness checks'"
           :title="refreshing ? 'Re-running…' : 'Re-run the readiness checks'"
-        >
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10" /><polyline points="1 20 1 14 7 14" /><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" /></svg>
-        </button>
+          @refresh="$emit('refresh')"
+        />
       </div>
       <div class="ar-card__actions">
         <button type="button" class="ar-btn" @click="schemaOpen = true">
@@ -546,12 +364,16 @@ export default {
           <div class="ar-check__text">
             <strong>
               {{ c.label }}
+              <!-- The spec citation stays a link, but whispers: v-tip (the app's
+                   themed tooltip — never a native title) says what the code means,
+                   so the chip doesn't have to try to say it with size. -->
               <a
                 v-if="c.ar"
                 class="ar-check__arid"
                 href="https://agentready.org/"
                 target="_blank"
                 rel="noopener"
+                v-tip="'The AgentReady spec requirement this check implements — the chip links to the spec.'"
                 :aria-label="`AgentReady requirement ${c.ar}`"
               >{{ c.ar }}</a>
             </strong>
@@ -608,7 +430,31 @@ export default {
         </span>
       </div>
 
-      <ul v-if="optimize.length" class="ar-checks">
+      <!-- The summary IS the card now. This list used to be nine rows deep, each
+           unfolding its own pages, with the set-aside ledger below it — so
+           learning what was wrong with ONE page meant reading all nine and
+           assembling the answer yourself. Today's content worklist is that same
+           information turned ninety degrees, one row per page, so this card
+           keeps the headline and hands over the working-through. The full
+           by-issue view stays one click away, because its bulk actions have no
+           equivalent per page. -->
+      <!-- Nothing flagged. Said here rather than inside the disclosure, which is
+           the one place an all-clear must never hide. -->
+      <p v-if="!optimize.length" class="ar-optcheck__clear">Every graded post and page reads as citable. Anything set aside is listed below.</p>
+
+      <div v-if="optimize.length" class="ar-optsum">
+        <p class="ar-optsum__lead">{{ optimizeSummary }}</p>
+        <button type="button" class="ar-btn ar-btn--small" @click="$emit('navigate', { tab: 'findings', anchor: 'ar-work' })">
+          Work through them page by page
+        </button>
+      </div>
+
+      <details v-if="optimize.length" class="ar-fold">
+        <summary>
+          Or work by issue<span class="ar-optcheck__n"> · {{ optimize.length }}</span>
+        </summary>
+
+      <ul class="ar-checks">
         <li v-for="issue in optimize" :id="`ar-opt-${issue.id}`" :key="issue.id" class="ar-check is-warn">
           <span class="ar-check__rule" aria-hidden="true"></span>
           <div class="ar-check__text">
@@ -625,7 +471,7 @@ export default {
                 class="ar-optcheck__aside ar-optcheck__aside--all"
                 :disabled="busyIssue === issue.id"
                 @click="setAllAside(issue)"
-              >{{ busyIssue === issue.id ? 'Ignoring…' : 'Ignore All' }}</button>
+              >{{ busyIssue === issue.id ? 'Setting aside…' : 'Set All Aside' }}</button>
             </div>
             <small>{{ issue.why }}</small>
             <ul class="ar-optcheck__pages">
@@ -636,7 +482,7 @@ export default {
                   class="ar-optcheck__aside"
                   :disabled="busyIgnore === p.id"
                   @click="setAside(p, true)"
-                >Ignore It</button>
+                >Set Aside</button>
               </li>
             </ul>
             <p v-if="issue.pages.length < issue.count" class="ar-optcheck__more">
@@ -645,13 +491,19 @@ export default {
           </div>
         </li>
       </ul>
-      <p v-else class="ar-optcheck__clear">Every graded post and page reads as citable. Anything set aside is listed below.</p>
 
-      <!-- Set aside — always visible, one-click restore, so nothing is silently hidden. -->
-      <div v-if="optimizeIgnored.length" class="ar-setaside">
-        <div class="ar-setaside__head">
+      </details>
+
+      <!-- Set aside — folded, not hidden. The COUNT stays on screen because a
+           silent ledger is how pages get quietly excluded from a score forever;
+           the list itself was the longest thing on the card and nobody reads a
+           parked list every visit. One click still restores anything. -->
+      <details v-if="optimizeIgnored.length" class="ar-fold ar-setaside">
+        <summary class="ar-setaside__head">
           <strong class="ar-setaside__title">Set Aside <span class="ar-optcheck__n">· {{ optimizeIgnored.length }}</span></strong>
           <span class="ar-setaside__note">not cited content — left out of the score</span>
+        </summary>
+        <div class="ar-setaside__actions">
           <button
             type="button"
             class="ar-optcheck__restore ar-setaside__restoreall"
@@ -675,277 +527,37 @@ export default {
             >Restore</button>
           </li>
         </ul>
-      </div>
+      </details>
     </div>
 
-    <!-- Search Opportunities: the same worklist idea aimed at classic search —
-         queries a page already ranks for but under-earns. Sibling of Optimize
-         because both are "pages worth improving", and both honor the SAME
-         per-page set-aside. Present only once a search source is connected;
-         its own honest states carry the rest. -->
-    <div v-if="hasSearchSection" id="ar-group-search" class="ar-card ar-checkgroup" :class="searchOpps ? 'is-warn' : ''">
+    <!-- Search Opportunities LIVES on Visibility → Search now, seated
+         directly under the search report it is carved from — the release's
+         third room-move, on the content worklist's precedent: Readiness states
+         headlines and hands over the working-through. This is the headline
+         card left behind: shown exactly when the worklist itself would show
+         (the moved card announces its state up through App), carrying the live
+         count, never the rows. The old { tab: 'readiness',
+         anchor: 'ar-group-search' } address is aliased in App.goTo, so no id
+         here — a second ar-group-search in the DOM would shadow the real one. -->
+    <div v-if="searchPointer && searchPointer.show" class="ar-card ar-checkgroup" :class="searchPointer.count ? 'is-warn' : ''">
       <div class="ar-checkgroup__head">
         <span class="ar-checkgroup__rung" aria-hidden="true"></span>
         <div class="ar-checkgroup__text">
           <h3 class="ar-checkgroup__name">Search Opportunities</h3>
-          <!-- Covers BOTH groups: one is ranked too low to be clicked, the other
-               is ranked well and passed over. Describing only the second would
-               misname half the list. -->
           <p class="ar-checkgroup__blurb">
-            Pages already showing up in search that could earn more — either sitting just
-            off page one, or on page one and being scrolled past. Each one lists what
-            people typed to find it.
+            Pages already showing up in search that could earn more — sitting just off
+            page one, or on page one and being scrolled past.
           </p>
         </div>
-        <span v-if="searchOpps" class="ar-checkgroup__count">
-          {{ searchOpps }} page{{ searchOpps === 1 ? '' : 's' }} to look at<template v-if="searchCounts.set_aside"> · {{ searchCounts.set_aside }} set aside</template>
+        <span v-if="searchPointer.count || searchPointer.aside" class="ar-checkgroup__count">
+          <template v-if="searchPointer.count">{{ searchPointer.count }} page{{ searchPointer.count === 1 ? '' : 's' }} to look at</template><template v-if="searchPointer.count && searchPointer.aside"> · </template><template v-if="searchPointer.aside">{{ searchPointer.aside }} set aside</template>
         </span>
       </div>
-
-      <!-- Whose numbers these are — said in plain words, always, with the switch
-           beside it when both engines can answer. -->
-      <p v-if="searchState !== 'collecting'" class="ar-srcline ar-opp__srcline">
-        <span>These numbers come from <strong>{{ searchSourceLabel }}</strong><template v-if="searchRange">, covering {{ searchRange }}</template>.</span>
-        <span v-if="searchBothConnected" class="ar-srcpick">
-          <span class="ar-srcpick__label">Show</span>
-          <span class="ar-srcpick__set">
-            <button type="button" class="ar-srcpick__btn" :class="{ 'is-on': searchSource === 'google' }" @click="pickSearchSource('google')">Google</button>
-            <button type="button" class="ar-srcpick__btn" :class="{ 'is-on': searchSource === 'bing' }" @click="pickSearchSource('bing')">Bing</button>
-          </span>
-        </span>
-      </p>
-      <!-- The scope this worklist can see at all. Its own line, NOT appended to the
-           provenance sentence above: that line is a flex row holding the engine
-           switch, and a longer sentence wraps the switch onto a row of its own,
-           stranding a control away from the numbers it changes. -->
-      <p v-if="searchPageCap" class="ar-srcline ar-opp__scope">
-        {{ searchSourceLabel }} has no single report pairing searches with pages, so
-        Agentimus fetches that page by page — for your {{ searchPageCap }} busiest pages,
-        to keep the daily check small. This worklist can only see those.
-      </p>
-
-      <!-- When most of the reported demand is machines, that IS the finding, and
-           it comes first: it explains both an empty worklist and why Search
-           Performance — which keeps the raw record — shows bigger numbers. -->
-      <p v-if="showSearchNoise" class="ar-checkgroup__blurb ar-opp__state ar-opp__noise">
-        <strong>{{ searchNoiseShare }}% of the views {{ searchSourceLabel }} recorded on your
-        pages weren’t people.</strong> They came from automated <code>site:</code> and
-        <code>intext:</code> probes — scrapers and SEO tools running bulk searches. Those
-        are left out of everything below, because no title rewrite makes a scraper click.
-        Search Performance shows the raw record including them, which is why its numbers
-        are larger than what’s judged here.
-      </p>
-      <!-- The filter, auditable. If it ever swallows a real search, this is where
-           the owner sees it — a percentage can only be believed, a list can be read.
-           Shown whenever ANYTHING was dropped, not only above the note's threshold:
-           the card totals below exclude these, so a single 5-view probe makes a page
-           read 2,139 here and 2,144 on Search Performance. Under 25% the paragraph
-           above stays hidden, and this pill would be the only way to reconcile that. -->
-      <details v-if="searchNoiseExamples.length" class="ar-opp__noiselist">
-        <summary>See what was left out ({{ searchNoiseCount }} search{{ searchNoiseCount === 1 ? '' : 'es' }})</summary>
-        <!-- Own scroll container: this table carries a 520px floor, and a long
-             operator string must never push the page sideways on a phone. -->
-        <div class="ar-opp__qwrap">
-          <table class="ar-opp__queries">
-            <thead>
-              <!-- The column has to name its basis. These are views summed across
-                   every page the search touched, so the figure is legitimately
-                   larger than the single site-wide number Search Performance shows
-                   for the same search — and without a header that reads as a
-                   contradiction. -->
-              <tr><th>Search left out</th><th>Views across your pages</th></tr>
-            </thead>
-            <tbody>
-              <tr v-for="(ex, i) in searchNoiseExamples" :key="i">
-                <td class="ar-opp__q">{{ ex.query }}</td>
-                <td class="ar-opp__num">{{ ex.impressions.toLocaleString() }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <p class="ar-opp__noisefoot">
-          <template v-if="searchNoiseExamples.length > 1">Showing the {{ searchNoiseExamples.length }} biggest.</template>
-          A search is only dropped when it uses an operator — <code>site:</code>
-          <code>intext:</code> <code>inurl:</code> <code>filetype:</code> and the
-          like — the way machines search, not people.
-        </p>
-      </details>
-
-      <!-- Honest states, in the order a site meets them. -->
-      <p v-if="searchState === 'collecting'" class="ar-checkgroup__blurb ar-opp__state">
-        Connected, no numbers yet. Search engines report on a delay — the first
-        window usually lands within a day or two, and this fills itself.
-      </p>
-      <p v-else-if="searchState === 'clear'" class="ar-checkgroup__blurb ar-opp__state">
-        <template v-if="searchMedian">
-          Nothing obvious this window. Your pages are earning the clicks their
-          rankings deserve. New queries land here as {{ searchSourceLabel }} reports them.
-        </template>
-        <template v-else-if="searchMedianReason === 'unclicked'">
-          Nothing sits on page two waiting for a push. Click rates can’t be judged yet —
-          your page-one results are being shown but hardly clicked, so there is no normal
-          click rate here to measure any single page against, and none is called
-          under-earning on a
-          guess.<template v-if="searchBothConnected"> Switch above for the other engine’s view.</template>
-        </template>
-        <template v-else>
-          Nothing on page two has enough searches behind it to be worth a push, and click
-          rates can’t be judged yet:
-          <template v-if="searchMedianRows">only {{ searchMedianRows }} of your pages
-          {{ searchMedianRows === 1 ? 'gets' : 'get' }} enough real views on page one to
-          measure</template><template v-else>none of your pages get enough real views on
-          page one to measure</template>, and it takes
-          {{ searchMedianNeeds }} before a normal click rate for this site can be worked out.
-          That’s a shortage of measurable traffic, not a verdict on your
-          pages.<template v-if="searchBothConnected"> Switch above for the other engine’s view.</template>
-        </template>
-      </p>
-      <p v-else-if="searchState === 'thin'" class="ar-checkgroup__blurb ar-opp__state">
-        Not enough search traffic here to judge yet. {{ searchSourceLabel }} is reporting
-        your pages, but neither the individual searches nor the pages they add up to
-        carry enough views to tell a real pattern from a coincidence — so Agentimus says
-        nothing rather than sending you to rewrite a title over a handful of
-        impressions.<template v-if="searchBothConnected"> Switch above for the other
-        engine’s view.</template>
-      </p>
-
-      <template v-else-if="searchState === 'ready'">
-        <template v-for="group in searchGroups" :key="group.key">
-          <template v-if="group.cards.length">
-            <div class="ar-opp__grouphead">
-              <h4 class="ar-opp__grouptitle">{{ group.label }}</h4>
-              <span class="ar-opp__pos" :class="group.chipTone">{{ group.chip }}</span>
-            </div>
-            <p class="ar-opp__groupwhy">{{ group.why }}</p>
-            <p class="ar-opp__todo">
-              <!-- eslint-disable-next-line vue/no-v-html — group.todo is our own static copy above, never user data -->
-              <strong>What to do:</strong> <span v-html="group.todo"></span>
-              <!-- Never let a cap pass for completeness. -->
-              <template v-if="group.total > group.cards.length">
-                Showing the {{ group.cards.length }} pages with the most impressions, of {{ group.total }} —
-                fix these and the next ones move up.
-              </template>
-            </p>
-            <ul class="ar-checks ar-opp__list">
-              <li v-for="card in group.cards" :key="group.key + card.page_url" class="ar-check is-warn ar-opp">
-                <span class="ar-check__rule" aria-hidden="true"></span>
-                <div class="ar-opp__body">
-                  <div class="ar-opp__top">
-                    <a v-if="card.edit_url" :href="card.edit_url" class="ar-opp__title">{{ card.title }}</a>
-                    <span v-else class="ar-opp__title">{{ card.title }}</span>
-                    <code class="ar-opp__path">{{ card.path }}</code>
-                    <!-- Both worklists pointing at one page is worth saying: it
-                         turns two separate chores into a single visit. -->
-                    <span v-if="cardFlags(card)" class="ar-opp__alsoflag">
-                      Also in Optimize: {{ cardFlags(card).join(' · ').toLowerCase() }}
-                    </span>
-                  </div>
-                  <div class="ar-opp__qwrap">
-                    <table class="ar-opp__queries">
-                      <thead>
-                        <tr>
-                          <th>What people searched</th><th>Rank</th><th>Times shown</th><th>Visits</th><th>Click rate</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <tr v-for="q in card.queries" :key="q.query">
-                          <td class="ar-opp__q">{{ q.query }}</td>
-                          <td><span class="ar-opp__pos" :class="q.position < 8 ? 'is-one' : 'is-two'">{{ q.position }}</span></td>
-                          <td class="ar-opp__num">{{ q.impressions.toLocaleString() }}</td>
-                          <td class="ar-opp__num">{{ q.clicks.toLocaleString() }}</td>
-                          <td class="ar-opp__num" :class="group.key === 'seen' ? 'is-low' : 'is-dim'">{{ q.ctr }}%</td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                  <!-- A page can qualify on its TOTAL when no single search does
-                       (an engine may split one page's demand across dozens of
-                       long-tail searches). Say so, or the small numbers in the
-                       table look like they can't add up to the verdict. -->
-                  <p v-if="card.whole_page" class="ar-opp__more">
-                    Judged on this page’s totals — <strong>{{ card.impressions.toLocaleString() }}</strong> times shown
-                    across {{ card.searches }} search{{ card.searches === 1 ? '' : 'es' }}, {{ card.clicks.toLocaleString() }} visit{{ card.clicks === 1 ? '' : 's' }},
-                    average rank {{ card.position }}. No single search is big on its own; together they are.
-                    The biggest are listed above.
-                  </p>
-                  <!-- Every other card states the page's WHOLE demand too. The rows
-                       above are only the searches that qualified for this group, so
-                       without this a card totalling 815 views sits beside a Search
-                       Performance row reading 9,143 for the same page and looks like a
-                       contradiction. Same figures as `whole_page` above — `bucket()`
-                       always carries the page's full totals — only the framing differs,
-                       because here a single search earned the place, not the total. -->
-                  <p v-else class="ar-opp__more">
-                    This page in total — <strong>{{ card.impressions.toLocaleString() }}</strong> times shown
-                    across {{ card.searches }} search{{ card.searches === 1 ? '' : 'es' }}, {{ card.clicks.toLocaleString() }} visit{{ card.clicks === 1 ? '' : 's' }},
-                    average rank {{ card.position }}.
-                    <template v-if="card.more">Above are the {{ card.queries.length }} biggest of
-                      {{ card.queries.length + card.more }} searches</template><template v-else>Above
-                      {{ card.queries.length === 1 ? 'is the search' : 'are the searches' }}</template>
-                    where this page {{ group.key === 'seen' ? 'is passed over' : 'sits on page two' }}.
-                  </p>
-                  <!-- Each action names the fix and lands on the box that holds
-                       it. New tab, like every page link in the worklists: this
-                       screen is a checklist you work down, not a place to leave. -->
-                  <div class="ar-opp__actions">
-                    <!-- A card with no post offers no editor doors — say why, or the
-                         missing buttons read as a bug. Two cases, each told only the
-                         truth that fits it: the HOMEPAGE's result title really is the
-                         site title + tagline (that's what core prints for the front
-                         page), so it gets that instruction and a real door to
-                         Settings → General; any other doorless address (an archive, a
-                         gone permalink) has no single lever, so no lever is named. -->
-                    <span v-if="card.doorless === 'home'" class="ar-opp__noeditor">This is your homepage — searchers see your site title and tagline as its title; its description comes from your theme.</span>
-                    <span v-else-if="card.doorless" class="ar-opp__noeditor">No post behind this address — WordPress builds this page from other content (an archive, or an address that no longer exists), so there is no editor to open.</span>
-                    <a v-if="card.doorless === 'home' && card.general_url" :href="card.general_url" target="_blank" rel="noopener" class="ar-opp__edit is-primary">Edit site title &amp; tagline ↗</a>
-                    <a v-if="card.edit_url" :href="card.edit_url" target="_blank" rel="noopener" class="ar-opp__edit is-primary">Improve title &amp; description ↗</a>
-                    <a v-if="group.key === 'almost' && card.links_url" :href="card.links_url" target="_blank" rel="noopener" class="ar-opp__edit">Add internal links ↗</a>
-                    <a v-if="cardFlags(card) && card.read_url" :href="card.read_url" target="_blank" rel="noopener" class="ar-opp__edit">Check readability ↗</a>
-                    <button
-                      v-if="card.page_id || card.page_url"
-                      type="button"
-                      class="ar-optcheck__restore"
-                      :disabled="busySearchIgnore === (card.page_id || card.page_url)"
-                      @click="setAsideSearch(card.page_id ? { post: card.page_id } : { url: card.page_url }, true)"
-                    >Set aside</button>
-                  </div>
-                </div>
-              </li>
-            </ul>
-          </template>
-        </template>
-        <p v-if="searchMedian" class="ar-card__note">
-          “Not clicked enough” means a click rate below <strong>{{ searchCtrBar }}%</strong> —
-          well under the <strong>{{ searchMedian }}%</strong> your own page-one results
-          typically get. Both numbers are your site’s own, not an industry figure, and a page
-          has to fall clearly short before it’s listed rather than merely below average.
-        </p>
-      </template>
-
-      <!-- The search worklist's OWN set-aside list — always visible, one-click
-           restore, so a page held back here is never hidden. Separate from the
-           Optimize list above: different judgement, different ledger, each shown
-           where it was made. -->
-      <div v-if="searchAside.length" class="ar-setaside ar-opp__aside">
-        <div class="ar-setaside__head">
-          <p class="ar-opp__eyebrow">
-            Set aside from search
-            <span class="ar-opp__why">— {{ searchAside.length }} page{{ searchAside.length === 1 ? '' : 's' }} you don’t want search suggestions for, from either engine</span>
-          </p>
-        </div>
-        <ul class="ar-optcheck__pages">
-          <li v-for="p in searchAside" :key="p.id || p.url" class="ar-optcheck__row">
-            <div class="ar-optcheck__asided">
-              <a :href="p.url" target="_blank" rel="noopener" class="ar-optcheck__page ar-optcheck__page--muted">{{ p.title }} ↗</a>
-            </div>
-            <button
-              type="button"
-              class="ar-optcheck__restore"
-              :disabled="busySearchIgnore === (p.id || p.url)"
-              @click="setAsideSearch(p.id ? { post: p.id } : { url: p.url }, false)"
-            >Restore</button>
-          </li>
-        </ul>
+      <div class="ar-optsum">
+        <p class="ar-optsum__lead">This worklist lives on Visibility → Search now, directly under the search report it reads from — the numbers above the to-dos.</p>
+        <button type="button" class="ar-btn ar-btn--small" @click="$emit('navigate', { tab: 'visibility', view: 'performance', anchor: 'ar-group-search' })">
+          Open Search Opportunities
+        </button>
       </div>
     </div>
 
@@ -993,7 +605,7 @@ export default {
                     <span class="ar-live__dot" aria-hidden="true"></span>
                     <span class="ar-live__label">{{ r.label }}</span>
                     <span class="ar-live__detail">{{ r.detail }}</span>
-                    <span v-if="r.cache" class="ar-live__cachetag" :title="cacheTitle(r)">cached</span>
+                    <span v-if="r.cache" class="ar-live__cachetag" v-tip="cacheTitle(r)">cached</span>
                   </li>
                 </ul>
                 <div v-else class="ar-live__loading">
@@ -1076,8 +688,8 @@ export default {
                     <!-- Public site: a loud red urgency cue. On a local site the amber dot +
                          "— downloadable" detail + the banner already say "would be exposed on
                          deploy", so no per-row chip there — it was pure repetition. -->
-                    <span v-if="r.state === 'exposed' && !r.empty && !isLocal" class="ar-live__cachetag" title="This file is publicly downloadable">exposed</span>
-                    <span v-else-if="r.state === 'exposed' && r.empty" class="ar-live__cachetag" title="Reachable but empty (0 bytes)">empty</span>
+                    <span v-if="r.state === 'exposed' && !r.empty && !isLocal" class="ar-live__cachetag" v-tip="`This file is publicly downloadable`">exposed</span>
+                    <span v-else-if="r.state === 'exposed' && r.empty" class="ar-live__cachetag" v-tip="`Reachable but empty (0 bytes)`">empty</span>
                   </li>
                 </ul>
                 <div v-else class="ar-live__loading">

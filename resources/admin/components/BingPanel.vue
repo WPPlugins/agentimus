@@ -1,6 +1,9 @@
 <script>
 /**
- * Found by AI Search — the Bing half of the AI Visibility screen.
+ * In Bing's index — the Bing half of the Visibility screen's In-the-index view.
+ * (Long called "Found by AI Search": the AI significance is real — ChatGPT
+ * search and Copilot read this index today — but it is a STORY ABOUT the
+ * data, not the data, so it now lives in a labeled pin instead of the title.)
  *
  * The visibility checks above ask assistants questions; this card reads the
  * infrastructure underneath: how much of the site sits in Bing's index — the
@@ -11,13 +14,14 @@
  * Off state = one quiet pointer card at Settings → Data sources. No form
  * here: the key has exactly one home.
  */
-import { formatDate } from '../wpDate.js';
-import { uaTip } from '../uaTip.js';
+import { formatDate, relTimeShort } from '../js/wpDate.js';
+import { uaTip } from '../js/uaTip.js';
 import SelectMenu from './SelectMenu.vue';
+import RefreshCrank from './RefreshCrank.vue';
 
 export default {
   name: 'BingPanel',
-  components: { SelectMenu },
+  components: { SelectMenu, RefreshCrank },
   // The trend bars use the house hover bubble — never a native title.
   mixins: [uaTip],
   props: {
@@ -36,6 +40,11 @@ export default {
       // The clicked bar's index; -1 = no day report open. All data is already
       // local (the trend rows carry the whole day), so there is no loading state.
       selectedDay: -1,
+      // The live per-URL question — the one thing on this card that IS a call
+      // to Bing right now, and its copy says so.
+      lookupQuery: '',
+      lookupBusy: false,
+      lookupOut: null,
     };
   },
   computed: {
@@ -47,6 +56,18 @@ export default {
     },
     trend() {
       return (this.summary && this.summary.trend) || [];
+    },
+    // Deep links into Bing Webmaster Tools — the doors the Google card's
+    // Search Console links mirror. Bing's console addresses a site by
+    // ?siteUrl=; the matched WMT site URL travels in the summary precisely
+    // so these point at THIS site, not the console's site picker.
+    wmtHomeLink() {
+      const s = this.summary && this.summary.siteUrl;
+      return s ? `https://www.bing.com/webmasters/home?siteUrl=${encodeURIComponent(s)}` : 'https://www.bing.com/webmasters/';
+    },
+    wmtSitemapsLink() {
+      const s = this.summary && this.summary.siteUrl;
+      return s ? `https://www.bing.com/webmasters/sitemaps?siteUrl=${encodeURIComponent(s)}` : '';
     },
     conflicts() {
       return (this.summary && this.summary.conflicts) || [];
@@ -157,11 +178,13 @@ export default {
       this.error = '';
       try {
         this.summary = await this.api.getBingSummary(30);
-        this.loaded = true;
         this.selectedDay = -1; // fresh data, stale selection.
       } catch (e) {
         this.error = e && e.message ? e.message : 'Could not load the Bing summary.';
       } finally {
+        // In finally, not the try: a failed FIRST load must still leave the
+        // skeleton for the error/off states, not hang on it forever.
+        this.loaded = true;
         this.loading = false;
       }
     },
@@ -199,15 +222,29 @@ export default {
       const d = new Date(`${iso}T00:00:00Z`);
       return Number.isNaN(d.getTime()) ? iso : formatDate(d, true);
     },
+    // Ask Bing about one page, live. Errors land inline in the same slot the
+    // answer would — Bing's words when Bing refused, ours when the input did.
+    async runLookup() {
+      const q = this.lookupQuery.trim();
+      if (!q || this.lookupBusy || !this.api || !this.api.checkBingUrl) return;
+      this.lookupBusy = true;
+      this.lookupOut = null;
+      try {
+        this.lookupOut = await this.api.checkBingUrl(q);
+      } catch (e) {
+        this.lookupOut = { error: (e && e.message) || 'Bing could not be reached.' };
+      } finally {
+        this.lookupBusy = false;
+      }
+    },
+    lookupLine(info) {
+      const bits = [];
+      if (info.discoveredAt) bits.push(`discovered ${this.day(info.discoveredAt)}`);
+      if (info.lastCrawledAt) bits.push(`last crawled ${this.day(info.lastCrawledAt)}`);
+      return `Bing's crawler knows this page — ${bits.join(', ')}.`;
+    },
     agoMin(ts) {
-      const t = Number(ts || 0) * 1000;
-      if (!t) return '';
-      const m = Math.round((Date.now() - t) / 60000);
-      if (m < 1) return 'just now';
-      if (m < 60) return `${m}m ago`;
-      const h = Math.round(m / 60);
-      if (h < 24) return `${h}h ago`;
-      return `${Math.round(h / 24)}d ago`;
+      return relTimeShort(Number(ts || 0) * 1000);
     },
     goSettings() {
       this.$emit('navigate', { tab: 'settings', anchor: 'ar-sec-bing' });
@@ -218,9 +255,26 @@ export default {
 
 <template>
   <div class="ar-bing">
+    <!-- First fetch in flight: the card's own shape in skeleton — a blank
+         stretch under the caption read as a broken screen, not a loading one. -->
+    <section v-if="!loaded" class="ar-card" role="status" aria-label="Loading Bing index data">
+      <div class="ar-skel-head" aria-hidden="true">
+        <span class="ar-skel ar-skel--title"></span>
+        <span class="ar-skel ar-skel--line" style="width: 58%"></span>
+      </div>
+      <div class="ar-skel-tiles" aria-hidden="true">
+        <span class="ar-skel ar-skel--tile"></span>
+        <span class="ar-skel ar-skel--tile"></span>
+        <span class="ar-skel ar-skel--tile"></span>
+      </div>
+      <div class="ar-skel-lines" aria-hidden="true">
+        <span class="ar-skel ar-skel--line" style="width: 72%"></span>
+        <span class="ar-skel ar-skel--line" style="width: 44%"></span>
+      </div>
+    </section>
     <!-- Off: one quiet pointer, no form, no nagging. -->
-    <section v-if="loaded && !connected" class="ar-card ar-card--muted">
-      <h2 class="ar-card__title">Found by AI Search <span class="ar-card__tag">Off</span></h2>
+    <section v-else-if="!connected" class="ar-card ar-card--muted">
+      <h2 class="ar-card__title">In Bing's index <span class="ar-card__tag">Off</span></h2>
       <p class="ar-card__lead ar-bing__offlead">
         Bing is the index ChatGPT search reads today — Copilot too. Connect it and this card
         shows how much of your site that index holds, and warns you when something keeps
@@ -244,13 +298,37 @@ export default {
       </div>
 
       <section class="ar-card">
-        <h2 class="ar-card__title">Found by AI Search <span class="ar-card__tag">Bing · last {{ summary.days }} days</span></h2>
+        <div class="ar-card__titlewrap">
+          <h2 class="ar-card__title">In Bing's index <span class="ar-card__tag">last {{ summary.days }} days</span></h2>
+          <RefreshCrank
+            :busy="loading"
+            :aria-label="loading ? 'Re-reading Bing index data…' : 'Re-read Bing index data'"
+            :title="loading ? 'Re-reading…' : 'Re-read Bing index data'"
+            @refresh="load"
+          />
+        </div>
         <p class="ar-card__lead">
           How much of your site Bing's index holds, and how cleanly Bing's crawler gets in.
-          ChatGPT search, Microsoft Copilot and people using Bing all find pages through
-          this index — no people are counted on this card, only the machinery that serves
-          them; searchers' clicks live in Search Performance below.
+          Machines only — no people are counted on this card; searchers' clicks live on
+          the Search tab.
         </p>
+
+        <!-- The AI significance, SEPARATED from the data it annotates. Every
+             number on this card is classic index machinery; what makes it
+             matter for AI is a fact about who READS this index, and burying
+             that in the footer (or baking it into the title, as "Found by AI
+             Search" did) made users read crawl stats as AI data. A labeled
+             pin says exactly what is AI about this card — and can honestly
+             say "today". -->
+        <div class="ar-edge-pin ar-edge-pin--info">
+          <span class="ar-edge-pin__badge">AI search</span>
+          <p class="ar-edge-pin__body">
+            This is the index AI search reads today: ChatGPT search finds pages through
+            Bing, and Microsoft Copilot rides it too. There is no separate AI index to
+            show — when Bing's index holds you, they can find you. If that coupling ever
+            changes, this card still tells you how Bing sees you.
+          </p>
+        </div>
 
         <div class="ar-mcp-rail" data-state="running">
           <span class="ar-mcp-rail__dot" aria-hidden="true"></span>
@@ -269,6 +347,10 @@ export default {
             <span class="ar-warn">Last poll failed: {{ summary.lastError }} — showing the last good numbers.</span>
           </template>
         </div>
+
+        <!-- A manual Refresh that fails must say so HERE, where the owner is
+             looking — the closing error slot below only renders disconnected. -->
+        <p v-if="error" class="ar-log__error" role="alert">{{ error }} — try Refresh, and if it persists, reload the page.</p>
 
         <div v-if="!trend.length" class="ar-wd-empty">
           No numbers from Bing yet. The first daily numbers usually appear within a day of
@@ -309,17 +391,58 @@ export default {
           </div>
         </template>
 
-        <!-- The machine lines, mirroring the Google card's sitemap note: does
-             Bing know the sitemap (Bing's own record and dates), and does this
-             site announce publishes (IndexNow)? One quiet line each. -->
-        <p v-if="feedsNote" class="ar-gidx__sitemap" :class="{ 'is-warn': feedsNote.warn }">{{ feedsNote.text }}</p>
-        <p v-if="indexnowNote" class="ar-gidx__sitemap" :class="{ 'is-warn': indexnowNote.warn }">{{ indexnowNote.text }}</p>
+        <!-- The machine lines, in the shared facts grammar the Google card
+             uses: does Bing know the sitemap (Bing's own record and dates),
+             and does this site announce publishes (IndexNow)? -->
+        <div v-if="feedsNote || indexnowNote" class="ar-gidx__facts">
+          <p v-if="feedsNote" class="ar-gidx__sitemap" :class="{ 'is-warn': feedsNote.warn }">
+            {{ feedsNote.text }}
+            <a v-if="feedsNote.warn && wmtSitemapsLink" class="ar-gidx__gsc" :href="wmtSitemapsLink" target="_blank" rel="noopener">Open Sitemaps in Webmaster Tools</a>
+          </p>
+          <p v-if="indexnowNote" class="ar-gidx__sitemap" :class="{ 'is-warn': indexnowNote.warn }">{{ indexnowNote.text }}</p>
+        </div>
 
+        <!-- The live per-URL question — Bing's twin of the Google card's
+             lookup, with the semantics reversed and SAID: Google's box reads
+             the stored checks, this one asks Bing right now. Same markup
+             grammar as Google's box, no new CSS. -->
+        <div class="ar-bing__lookup ar-gidx__lookupsec">
+          <span class="ar-perf__eyebrow ar-gidx__secname">Ask Bing about a page</span>
+          <div class="ar-gidx__lookup">
+            <input
+              type="text"
+              v-model="lookupQuery"
+              :disabled="lookupBusy"
+              placeholder="Paste one of this site's page URLs — e.g. /my-post/"
+              aria-label="Ask Bing about a page by URL"
+              @keyup.enter="runLookup"
+            />
+            <button type="button" class="ar-gidx__lookupbtn" :disabled="lookupBusy" @click="runLookup">Ask Bing</button>
+          </div>
+          <p v-if="lookupBusy" class="ar-gidx__note ar-gidx__lookupmsg">Asking Bing…</p>
+          <template v-else-if="lookupOut">
+            <p v-if="lookupOut.error" class="ar-gidx__note is-err ar-gidx__lookupmsg">{{ lookupOut.error }}</p>
+            <p v-else-if="lookupOut.info && lookupOut.info.known" class="ar-gidx__note ar-gidx__lookupmsg">
+              {{ lookupLine(lookupOut.info) }}
+            </p>
+            <p v-else class="ar-gidx__note is-warn ar-gidx__lookupmsg">
+              Bing's crawler has never seen this page — too new, or nothing it has read links here yet.
+            </p>
+          </template>
+          <p class="ar-field__hint">
+            A live question to Bing, one call per check. Bing answers what its crawler
+            knows — discovered and last crawled. Its API doesn't say per page whether a
+            URL made the index, so the tiles above stay the index-level truth.
+          </p>
+        </div>
+
+        <!-- Provenance only — the AI story lives in its own labeled pin above,
+             where it can be seen instead of skimmed past. -->
         <p class="ar-card__note ar-cf-note">
-          Numbers come from Bing Webmaster Tools, one poll a day, kept in your own database —
-          your history keeps growing where Bing's own window ends. “Today” matters: ChatGPT
-          search reads Bing's index today; if that ever changes, these numbers still tell you
-          how Bing and Copilot see you.
+          Numbers come from
+          <a class="ar-gidx__gsc" :href="wmtHomeLink" target="_blank" rel="noopener">Bing Webmaster Tools ↗</a>,
+          one poll a day, kept in your own database —
+          your history keeps growing where Bing's own window ends.
         </p>
       </section>
     </template>

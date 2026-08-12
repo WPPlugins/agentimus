@@ -1,11 +1,20 @@
 import { createApp } from 'vue';
 import App from './App.vue';
-import './app.css';
+import { tip } from './js/tip.js';
+import { initTheme } from './js/theme.js';
+import './css/app.css';
+import './css/schemes.css'; // per-admin-color-scheme dark palettes — bundled after app.css
 
 const mount = document.getElementById('agentimus-app');
+
+// Resolve light/dark/system before the app mounts, so the first paint is
+// already in the right mode — no flash of the wrong theme.
+initTheme();
 
 if (mount) {
   // Data injected by wp_localize_script (Admin::bootstrap_data()).
   const boot = window.AgentimusData || {};
-  createApp(App, { boot }).mount(mount);
+  const app = createApp(App, { boot });
+  app.directive('tip', tip); // v-tip="…" — the custom tooltip, replacing native title="…".
+  app.mount(mount);
 }

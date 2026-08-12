@@ -12,11 +12,14 @@
 
 namespace Agentimus\Google;
 
+use Agentimus\PollLock;
 use Agentimus\Search;
 
 defined( 'ABSPATH' ) || exit;
 
 final class Module {
+
+	use PollLock;
 
 	/** @var string The recurring poll event. */
 	const CRON = 'agentimus_google_poll';
@@ -38,6 +41,9 @@ final class Module {
 	 * where Search Console's own window ends, like the Bing side's history. */
 	const TREND_OPTION = 'agentimus_google_trend';
 
+	/** @var string The last GA4 window — totals only, never per-visitor anything. */
+	const GA4_OPTION = 'agentimus_google_ga4';
+
 	/** @var int Days of daily history kept at most. */
 	const TREND_KEEP = 400;
 
@@ -54,7 +60,7 @@ final class Module {
 	 * @param Settings    $settings The Google connection store.
 	 * @param Client|null $client   Injectable for tests.
 	 */
-	public function __construct( Settings $settings, Client $client = null ) {
+	public function __construct( Settings $settings, ?Client $client = null ) {
 		$this->settings = $settings;
 		$this->client   = $client ? $client : new Client();
 	}
@@ -123,11 +129,9 @@ final class Module {
 		if ( ! $this->settings->connected() ) {
 			return;
 		}
-		$held = (int) get_option( self::LOCK_OPTION, 0 );
-		if ( $held > 0 && ( time() - $held ) < self::LOCK_TTL ) {
+		if ( ! self::acquire_lock() ) {
 			return;
 		}
-		update_option( self::LOCK_OPTION, time(), false );
 		try {
 			$this->run_poll();
 			// The index sweep rides the same daily slot but keeps its own
@@ -136,7 +140,7 @@ final class Module {
 			// here; the continuation event carries whatever remains.
 			$this->run_index_sweep( 15.0 );
 		} finally {
-			delete_option( self::LOCK_OPTION );
+			self::release_lock();
 		}
 	}
 
@@ -182,8 +186,30 @@ final class Module {
 			);
 		}
 
-		Search\Table::replace( 'google', $rows );
-		$this->settings->record_poll( '' );
+		// The decoded API response is dead once the rows are mapped, and on a big
+		// property it is the largest single thing in memory. Dropped before the
+		// write rather than at the end of the function, so the insert never runs
+		// alongside a copy nothing will read again.
+		unset( $out );
+
+		$expected = count( $rows );
+		$written  = Search\Table::replace( 'google', $rows );
+		unset( $rows );
+		if ( 0 === $written && $expected > 0 ) {
+			// The rows mapped fine but none reached the table — a database write failed
+			// (e.g. max_allowed_packet), and replace() has already cleared the old
+			// snapshot. Say so rather than stamp the poll clean over an empty snapshot.
+			$this->settings->record_poll( __( 'The search snapshot could not be saved — a database write failed. Try refreshing; if it persists, the report may be too large for the database packet limit.', 'agentimus' ) );
+		} else {
+			$this->settings->record_poll( '' );
+			// A fresh snapshot is the only moment new evidence exists about
+			// whether a worklist page climbed — the table it replaced is the
+			// version that would have been compared against. So the ledger is
+			// brought up to date here, and from no other path.
+			if ( $written > 0 ) {
+				Search\Progress::observe( 'google', $this->settings );
+			}
+		}
 
 		// The trend series and Discover totals ride the same poll — two cheap
 		// extra calls. Their failures never smear the snapshot above: the
@@ -211,6 +237,99 @@ final class Module {
 		}
 
 		update_option( self::TREND_OPTION, $trend, false );
+
+		$this->poll_analytics();
+	}
+
+	/**
+	 * The GA4 half alone, for the moment Analytics is connected — the same
+	 * first-numbers-now courtesy the key connect and the Bing connect give.
+	 * Without it, a Visitors screen that just verified successfully sits empty
+	 * until tomorrow's cron, looking broken to the owner who connected it.
+	 *
+	 * @return void
+	 */
+	public function run_analytics_poll() {
+		$this->poll_analytics();
+	}
+
+	/**
+	 * The GA4 half of the poll — everyone who came, not only the ones an engine
+	 * or an assistant sent.
+	 *
+	 * Runs LAST and never touches the Search Console outcome above: analytics is
+	 * a second, independent grant, and a property the key can't read must leave
+	 * the search snapshot exactly as it found it. Its own error field, its own
+	 * timestamp, its own silence.
+	 *
+	 * A SHORT window (the dashboard's own report span, not Search Console's 56
+	 * days): this number sits beside counts from the request log, and two figures
+	 * side by side must cover the same days or the comparison is a lie.
+	 *
+	 * @return void
+	 */
+	private function poll_analytics() {
+		if ( ! $this->settings->analytics_connected() ) {
+			return;
+		}
+		$property = (string) $this->settings->get( 'ga4_property', '' );
+
+		$auth = Auth::token( $this->settings->sa_json(), Auth::SCOPE_ANALYTICS );
+		if ( isset( $auth['error'] ) ) {
+			$this->settings->record_ga4_poll( (string) $auth['error'] );
+			return;
+		}
+
+		$window = \Agentimus\Activity\Repository::report_days();
+		$end    = gmdate( 'Y-m-d' );
+		$start  = gmdate( 'Y-m-d', time() - ( max( 1, $window ) - 1 ) * DAY_IN_SECONDS );
+
+		$client = new Analytics();
+
+		$out = $client->totals( $auth['token'], $property, $start, $end );
+		if ( isset( $out['error'] ) ) {
+			// Last good numbers stay put. A transport blip must not turn into a
+			// confident zero on a card that says how many people read the site.
+			$this->settings->record_ga4_poll( (string) $out['error'] );
+			return;
+		}
+
+		// GA4's own reading of how many of those readers an assistant sent — the
+		// second opinion the Visitors screen shows beside our own count. A failure
+		// here costs only the split: the totals above are already good, and
+		// throwing them away over a secondary report would be a poor trade.
+		$split = $client->ai_split( $auth['token'], $property, $start, $end );
+
+		// The busiest pages for EVERYONE — the human half's equivalent of the
+		// AI landing-page list, and the thing that makes that list mean
+		// something (a page with 8 AI visits reads differently when the page
+		// has 40 in total than when it has 9).
+		$pages = $client->top_pages( $auth['token'], $property, $start, $end, 8 );
+
+		update_option(
+			self::GA4_OPTION,
+			array(
+				'totals'  => $out['totals'],
+				'split'   => isset( $split['split'] ) ? $split['split'] : null,
+				'pages'   => isset( $pages['pages'] ) ? $pages['pages'] : array(),
+				'window'  => (int) $window,
+				'start'   => $start,
+				'end'     => $end,
+				'fetched' => time(),
+			),
+			false
+		);
+		$this->settings->record_ga4_poll( '' );
+	}
+
+	/**
+	 * The stored GA4 snapshot, or an empty shell.
+	 *
+	 * @return array
+	 */
+	public static function analytics_snapshot() {
+		$stored = get_option( self::GA4_OPTION, array() );
+		return is_array( $stored ) ? $stored : array();
 	}
 
 	/**

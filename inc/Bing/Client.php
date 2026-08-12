@@ -111,6 +111,80 @@ final class Client {
 	}
 
 	/**
+	 * Site-wide clicks and impressions PER DAY — GetRankAndTrafficStats, the
+	 * human-traffic twin of crawl_stats(). One row per calendar day, oldest
+	 * first. Verified against the live API: ~16 months of consecutive days,
+	 * no gaps, no rank field despite the method's name.
+	 *
+	 * @param string $api_key  API key.
+	 * @param string $site_url Site URL.
+	 * @return array { rows?: array<int,array{date_at:string,clicks:int,impressions:int}>, error?: string }
+	 */
+	public function traffic_stats( $api_key, $site_url ) {
+		$out = $this->get( 'GetRankAndTrafficStats', $api_key, array( 'siteUrl' => (string) $site_url ) );
+		if ( isset( $out['error'] ) ) {
+			return $out;
+		}
+		$rows = array();
+		foreach ( (array) $out['d'] as $row ) {
+			if ( ! is_array( $row ) ) {
+				continue;
+			}
+			$date = self::wcf_date( isset( $row['Date'] ) ? (string) $row['Date'] : '' );
+			if ( '' === $date ) {
+				continue;
+			}
+			$rows[] = array(
+				'date_at'     => $date,
+				'clicks'      => (int) ( isset( $row['Clicks'] ) ? $row['Clicks'] : 0 ),
+				'impressions' => (int) ( isset( $row['Impressions'] ) ? $row['Impressions'] : 0 ),
+			);
+		}
+		usort( $rows, static function ( $a, $b ) {
+			return strcmp( $a['date_at'], $b['date_at'] );
+		} );
+		return array( 'rows' => $rows );
+	}
+
+	/**
+	 * One page as Bing's crawler knows it — GetUrlInfo, asked LIVE.
+	 *
+	 * ⚠️ Probed against the live API: a page Bing has never seen answers 200
+	 * with .NET's zero date (year 1) in both date fields — {@see wcf_date()}
+	 * folds those to '' — and a URL outside the verified site answers
+	 * "ERROR!!! NotAuthorized". There is NO per-URL indexed-yes/no anywhere
+	 * in this API: discovered and last-crawled are all Bing will say about
+	 * one page, and the card's copy must not promise more.
+	 * (GetUrlTrafficInfo exists too, but returned zero impressions for pages
+	 * the query report counts thousands for — unreliable, deliberately unused.)
+	 *
+	 * @param string $api_key  API key.
+	 * @param string $site_url Site URL.
+	 * @param string $url      The page URL to ask about.
+	 * @return array { info?: array{known:bool,discoveredAt:string,lastCrawledAt:string}, error?: string }
+	 */
+	public function url_info( $api_key, $site_url, $url ) {
+		$out = $this->get( 'GetUrlInfo', $api_key, array(
+			'siteUrl' => (string) $site_url,
+			'url'     => (string) $url,
+		) );
+		if ( isset( $out['error'] ) ) {
+			return $out;
+		}
+		$d          = is_array( $out['d'] ) ? $out['d'] : array();
+		$discovered = self::wcf_date( (string) ( isset( $d['DiscoveryDate'] ) ? $d['DiscoveryDate'] : '' ) );
+		$crawled    = self::wcf_date( (string) ( isset( $d['LastCrawledDate'] ) ? $d['LastCrawledDate'] : '' ) );
+
+		return array(
+			'info' => array(
+				'known'         => '' !== $discovered || '' !== $crawled,
+				'discoveredAt'  => $discovered,
+				'lastCrawledAt' => $crawled,
+			),
+		);
+	}
+
+	/**
 	 * The sitemaps Bing holds for the site — GetFeeds: each feed's URL, when
 	 * Bing last read it, and how many URLs it carried. This is Bing's own
 	 * record, not ours: the health line it feeds answers "does Bing know my
@@ -194,11 +268,16 @@ final class Client {
 	}
 
 	/**
-	 * Normalize Bing's QueryStats DTO rows: { key, clicks, impressions,
-	 * position }. Position prefers the impression-weighted average and is
-	 * filterable (`agentimus_bing_position_scale`) because the DTO's position
-	 * scale gets confirmed against the live API at connect time — the parser
-	 * stays tolerant instead of assuming.
+	 * Normalize Bing's QueryStats DTO rows: { key, date_at, clicks,
+	 * impressions, position }. Position prefers the impression-weighted
+	 * average and is filterable (`agentimus_bing_position_scale`) because the
+	 * DTO's position scale gets confirmed against the live API at connect
+	 * time — the parser stays tolerant instead of assuming.
+	 *
+	 * ⚠️ These rows are WEEKLY BUCKETS, not aggregates: the DTO's Date field
+	 * (verified live: always a Friday, exactly 7 days apart, ~16 months deep)
+	 * stamps which week each row counts. Discarding it — as this parser once
+	 * did — turns "top queries" into a 16-month sum posing as a window.
 	 *
 	 * @param mixed  $d         The WCF "d" payload.
 	 * @param string $key_field Which field carries the row's key (query text, or the page URL).
@@ -224,6 +303,9 @@ final class Client {
 			$position = (float) ( $row['AvgImpressionPosition'] ?? $row['AvgClickPosition'] ?? 0 );
 			$rows[]   = array(
 				'key'         => $key,
+				// '' when the DTO drifts — callers treat a dateless row as
+				// in-window rather than silently dropping data.
+				'date_at'     => self::wcf_date( (string) ( $row['Date'] ?? '' ) ),
 				'clicks'      => (int) ( $row['Clicks'] ?? 0 ),
 				'impressions' => (int) ( $row['Impressions'] ?? 0 ),
 				'position'    => round( $position / $scale, 2 ),
