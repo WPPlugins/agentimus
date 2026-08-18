@@ -31,8 +31,31 @@ export default {
       if (typeof s.toolsPublic !== 'number') return 0;
       return Math.max(0, (s.tools || 0) - s.toolsPublic);
     },
+    dashApisHeld() {
+      const s = this.summary || {};
+      if (typeof s.apisPublic !== 'number') return 0;
+      return Math.max(0, (s.apis || 0) - s.apisPublic);
+    },
   },
-  methods: { tileIcon },
+  methods: {
+    tileIcon,
+    // Every tile carries its third line (his alignment ruling): the split
+    // when there is one, the plain "N public" when nothing is held back.
+    // ⚠️⚠️ "SIGN-IN ONLY" WAS WRONG, and wrong in the same way the Discovery
+    // screen's own stat row was (fixed 2026-08-17). A thing can be missing from
+    // your public files for three different reasons — it needs a sign-in, the
+    // owner switched it off, or its address failed the daily reachability check —
+    // and only the first is a sign-in. "Held back" is the one phrase true of all
+    // three, and it is the phrase the Discovery screen's filter uses, so a tile
+    // and the screen it jumps to now name the same thing the same way.
+    splitLine(publicCount, held) {
+      if (typeof publicCount !== 'number') return '';
+      // ⭐ "listed / not listed" — the one pair the Discovery screen these tiles
+      // jump to now uses everywhere. A tile and its destination must not name one
+      // state two ways.
+      return held > 0 ? `${publicCount} listed · ${held} not listed` : `${publicCount} listed`;
+    },
+  },
 };
 </script>
 
@@ -55,9 +78,10 @@ export default {
         </span>
         <!-- The teaching line stays even when the public/sign-in split shows:
              the split is a count, not a definition, and a first-timer needs
-             the definition more. Two stacked subs; the flex column takes it. -->
-        <span class="ar-dash-tile__sub">sources describing your site</span>
-        <span v-if="dashProvidersHeld > 0" class="ar-dash-tile__sub">{{ summary.providersPublic }} public · {{ dashProvidersHeld }} sign-in only</span>
+             the definition more. Every tile carries BOTH lines (his alignment
+             ruling) — a row of tiles must land its baselines together. -->
+        <span class="ar-dash-tile__sub">Sources describing your site</span>
+        <span v-if="splitLine(summary.providersPublic, dashProvidersHeld)" class="ar-dash-tile__sub">{{ splitLine(summary.providersPublic, dashProvidersHeld) }}</span>
       </span>
     </button>
     <button type="button" class="ar-dash-tile" @click="$emit('navigate', { tab: 'discovery', anchor: 'ar-wd-capabilities' })">
@@ -67,7 +91,10 @@ export default {
           <strong class="ar-dash-tile__v">{{ summary.capabilities }}</strong>
           <span class="ar-dash-tile__k">Capabilities</span>
         </span>
-        <span class="ar-dash-tile__sub">what AI assistants may read or do</span>
+        <span class="ar-dash-tile__sub">What AI assistants may read or do</span>
+        <!-- No auth attaches to a capability name, so no split exists to
+             state — the third line is WHERE an agent reads them instead. -->
+        <span class="ar-dash-tile__sub">declared in discovery.json</span>
       </span>
     </button>
     <button type="button" class="ar-dash-tile" @click="$emit('navigate', { tab: 'discovery', anchor: 'ar-wd-apis' })">
@@ -77,7 +104,8 @@ export default {
           <strong class="ar-dash-tile__v">{{ summary.apis }}</strong>
           <span class="ar-dash-tile__k">APIs</span>
         </span>
-        <span class="ar-dash-tile__sub">addresses AI assistants can call for data</span>
+        <span class="ar-dash-tile__sub">Endpoints AI assistants can access</span>
+        <span v-if="splitLine(summary.apisPublic, dashApisHeld)" class="ar-dash-tile__sub">{{ splitLine(summary.apisPublic, dashApisHeld) }}</span>
       </span>
     </button>
     <button type="button" class="ar-dash-tile" @click="$emit('navigate', { tab: 'discovery', anchor: 'ar-wd-tools' })">
@@ -87,8 +115,8 @@ export default {
           <strong class="ar-dash-tile__v">{{ summary.tools }}</strong>
           <span class="ar-dash-tile__k">Tools</span>
         </span>
-        <span class="ar-dash-tile__sub">actions AI assistants can run</span>
-        <span v-if="dashToolsHeld > 0" class="ar-dash-tile__sub">{{ summary.toolsPublic }} public · {{ dashToolsHeld }} sign-in only</span>
+        <span class="ar-dash-tile__sub">Actions AI assistants can run</span>
+        <span v-if="splitLine(summary.toolsPublic, dashToolsHeld)" class="ar-dash-tile__sub">{{ splitLine(summary.toolsPublic, dashToolsHeld) }}</span>
       </span>
     </button>
   </div>

@@ -45,6 +45,9 @@ final class Findings {
 	/** Evidence chips shown per finding before the rest are counted. */
 	const MAX_EVIDENCE = 4;
 
+	/** @var array<int,string>|null Memoized dismissed ids. */
+	private $dismissed = null;
+
 	/** A decision only the owner can make, or a live trust problem. */
 	const URGENT = 'urgent';
 
@@ -99,7 +102,7 @@ final class Findings {
 	/** @var array|null Memoized opportunities report — three sources read it. */
 	private $opportunities = null;
 
-	/** @var array|null Memoized score report — read by content_issues() and the worklist finding. */
+	/** @var array|null Memoized score report — read by never_measured() for the Cited rung. */
 	private $score_report = null;
 
 	/**
@@ -127,6 +130,7 @@ final class Findings {
 			'near_page_one'   => 'near_page_one',
 			'seen_not_chosen' => 'seen_not_chosen',
 			'split_searches'  => 'split_searches',
+			'checking_off'    => 'checking_off',
 			'content_issues'  => 'content_issues',
 			'config_gap'      => 'config_gaps',
 			'never_measured'  => 'never_measured',
@@ -169,6 +173,21 @@ final class Findings {
 		}
 		usort( $open, $by_weight );
 		usort( $waiting, $by_weight );
+
+		// ⛔ HIDDEN ONES COME OUT FIRST, and only the tier that may be hidden.
+		// A dismissible urgent finding is a way to bury a live trust problem, so
+		// LATER — "worth knowing, costs nothing today" — is the only tier this
+		// applies to. That is not a convention, it is the definition of the tier.
+		$hidden = array();
+		$keep   = array();
+		foreach ( $open as $row ) {
+			if ( self::LATER === $row['tier'] && in_array( (string) $row['id'], $this->dismissed_ids(), true ) ) {
+				$hidden[] = $row;
+				continue;
+			}
+			$keep[] = $row;
+		}
+		$open  = $keep;
 		$found = array_merge( array_slice( $open, 0, self::MAX ), $waiting );
 
 		$counts = array( self::URGENT => 0, self::WORTH => 0, self::LATER => 0, self::WAITING => 0 );
@@ -195,6 +214,13 @@ final class Findings {
 			'clear'    => $this->clear_lines(),
 			'failed'   => $failed,
 			'counts'   => $counts,
+			// ⭐ NEVER A HIDDEN LEDGER. The rows the owner put away travel WITH
+			// the ones they kept, so the screen can carry a visible count and
+			// hand any of them back. The same rule the set-aside list already
+			// follows: a plugin that quietly stops mentioning something has
+			// stopped being trustworthy about everything else it does not
+			// mention either.
+			'hidden'   => array_values( $hidden ),
 		);
 
 		/**
@@ -206,6 +232,73 @@ final class Findings {
 		 */
 		$payload = apply_filters( self::FILTER, $payload, $this->settings );
 		return is_array( $payload ) ? $payload : array( 'findings' => array(), 'resolved' => null, 'clear' => array(), 'failed' => array(), 'counts' => $counts );
+	}
+
+	/**
+	 * The kinds of content this site checks, named the way a sentence needs them.
+	 *
+	 * ⭐ Read from the live scope, never written down. Any fixed phrase here is
+	 * wrong on some site: "posts and pages" on a shop, "pages" the moment posts
+	 * come back. Past three kinds it stops listing and says "pieces of content" —
+	 * a sentence that names six content types has stopped being a sentence.
+	 *
+	 * Labels are used as the post type declares them (WordPress capitalises them),
+	 * which is how the by-issue rows already print "3 Posts, 1 Page".
+	 *
+	 * @param int $n How many items — decides singular or plural.
+	 * @return string
+	 */
+	private static function scope_noun( $n ) {
+		$types = Content::check_post_types();
+		if ( ! $types ) {
+			return _n( 'piece of content', 'pieces of content', (int) $n, 'agentimus' );
+		}
+		if ( count( $types ) > 3 ) {
+			return _n( 'piece of content', 'pieces of content', (int) $n, 'agentimus' );
+		}
+
+		$names = array();
+		foreach ( $types as $type ) {
+			$names[] = 1 === (int) $n ? Content::singular( $type ) : Content::label( $type );
+		}
+
+		// ⚠️ Two plugins can label a type identically — WooCommerce and FluentCart
+		// both call theirs "Products" — and the sentence then stutters without
+		// saying which is which. The vendor's name is added ONLY where the label
+		// collides; on every other site this changes nothing.
+		$counts = array_count_values( $names );
+		foreach ( $names as $i => $name ) {
+			if ( $counts[ $name ] > 1 ) {
+				$source = Content::source( $types[ $i ] );
+				if ( '' !== $source ) {
+					$names[ $i ] = sprintf( '%1$s (%2$s)', $name, $source );
+				}
+			}
+		}
+
+		if ( 1 === count( $names ) ) {
+			return $names[0];
+		}
+		$last = array_pop( $names );
+		return sprintf(
+			/* translators: 1: comma-separated list of content types, 2: the last one. */
+			__( '%1$s and %2$s', 'agentimus' ),
+			implode( ', ', $names ),
+			$last
+		);
+	}
+
+	/**
+	 * Findings the owner has put away.
+	 *
+	 * @return array<int,string>
+	 */
+	private function dismissed_ids() {
+		if ( null === $this->dismissed ) {
+			$raw             = (array) $this->settings->get( 'findings_dismissed', array() );
+			$this->dismissed = array_values( array_filter( array_map( 'sanitize_key', array_map( 'strval', $raw ) ) ) );
+		}
+		return $this->dismissed;
 	}
 
 	/**
@@ -270,8 +363,15 @@ final class Findings {
 	 * @param string $anchor Optional DOM id to scroll to on arrival.
 	 * @return array
 	 */
-	private function go( $label, $tab, $view = '', $anchor = '', array $pages = array() ) {
+	private function go( $label, $tab, $view = '', $anchor = '', array $pages = array(), $open = '' ) {
 		$out = array( 'label' => $label, 'tab' => $tab, 'view' => $view, 'anchor' => $anchor );
+		// ⭐ A door, not a direction. Some findings are answered in a dialog, and
+		// scrolling somebody to the card that holds the control — then leaving
+		// them to spot a 28px gear — is a button that stops one step short of
+		// what it promised. `open` names the panel to open on arrival.
+		if ( '' !== (string) $open ) {
+			$out['open'] = (string) $open;
+		}
 		// The pages this finding actually counted. A finding that says "4 pages"
 		// and then hands over thirty rows has made the reader do the counting
 		// again; with these, the list arrives showing exactly those four.
@@ -700,8 +800,19 @@ final class Findings {
 	 */
 	private function resolved() {
 		$wins = array();
+		// ⚠️ The scope is applied on the way OUT as well as on the way in. The
+		// tracker only records pages in scope, but a page can go out of scope
+		// after its baseline was taken — and a win announced for a page the owner
+		// has since switched off is the same contradiction one step later.
+		$checked = Content::check_post_types();
 		foreach ( Search\Progress::resolved() as $win ) {
 			$id    = (int) $win['page_id'];
+			if ( $id > 0 ) {
+				$type = get_post_type( $id );
+				if ( $type && ! in_array( (string) $type, $checked, true ) ) {
+					continue;
+				}
+			}
 			$title = $id > 0
 				? html_entity_decode( wp_strip_all_tags( (string) get_the_title( $id ) ), ENT_QUOTES, 'UTF-8' )
 				: (string) wp_parse_url( (string) $win['page_url'], PHP_URL_PATH );
@@ -831,100 +942,138 @@ final class Findings {
 	}
 
 	/**
-	 * Per-page content issues, summarised as one finding. The individual issues
-	 * belong on the page worklist; the front door only needs to say how much
-	 * there is and which kind dominates.
+	 * The content worklist, summarised as one finding. The individual rows
+	 * belong on Your Content; the front door only needs to say how much there
+	 * is and what kind of work it is.
+	 *
+	 * ⭐ It counts the WORKLIST now, not a sample of its own. It used to read
+	 * Score's optimize sample — the 25 most recently modified posts, graded on
+	 * content flags only — while the Worth Fixing chip counted every published
+	 * item and included pages that do not answer their search. On a site whose
+	 * recent 25 are clean the front door therefore said "Nothing needs your
+	 * attention right now" directly above a list of thirty-six rows.
+	 *
+	 * Both numbers were true of what they measured, which is exactly the
+	 * problem: an owner cannot be asked to hold two populations in their head
+	 * to reconcile one screen. One count, read by both.
 	 *
 	 * @return array<int,array>
 	 */
-	private function content_issues() {
-		$report = $this->score_report();
-		$issues = array();
-		foreach ( (array) ( isset( $report['content'] ) ? $report['content'] : array() ) as $issue ) {
-			$label = isset( $issue['label'] ) ? (string) $issue['label'] : '';
-			$count = (int) ( isset( $issue['count'] ) ? $issue['count'] : 0 );
-			if ( '' !== $label && $count > 0 ) {
-				$issues[ $label ] = $count;
-			}
-		}
-		if ( ! $issues ) {
+	/**
+	 * The owner has switched every content type off.
+	 *
+	 * ⚠️ This row exists because of what happens WITHOUT it. `content_issues()`
+	 * reads the live scope, so with nothing checked it returns nothing and the
+	 * worklist finding simply disappears — while the Readiness card next door
+	 * goes on showing the same pages from the last reading, because the score is
+	 * deliberately held at its last known value so switching checking off cannot
+	 * raise it. Two surfaces, one subject, opposite answers.
+	 *
+	 * ⛔ It does NOT re-list the old findings here. A to-do list that cannot be
+	 * refreshed is worse than an honest gap: the pages may have been fixed, and
+	 * nothing is watching them. One row, saying the one true thing, with the way
+	 * to undo it.
+	 *
+	 * @return array<int,array>
+	 */
+	private function checking_off() {
+		// Only when the site HAS content it could check. A site with no eligible
+		// content types is not a site that switched anything off.
+		if ( ! Content::checkable() || Content::check_post_types() ) {
 			return array();
 		}
-		arsort( $issues );
 
-		$kinds  = count( $issues );
-		$graded = (int) ( isset( $report['graded'] ) ? $report['graded'] : 0 );
-		$pages  = max( $issues );
+		return array(
+			$this->row(
+				'checking_off',
+				self::LATER,
+				__( 'Nothing about your content is being checked', 'agentimus' ),
+				__( 'Every kind of content is switched off, so no page is being read.', 'agentimus' ),
+				array( __( 'Your Content · nothing selected', 'agentimus' ) ),
+				$this->go( __( 'Choose what to check', 'agentimus' ), 'findings', '', 'ar-work', array(), 'checkScope' ),
+				array(
+					__( 'Your grades are kept — switch a type back on and its rows come straight back.', 'agentimus' ),
+					__( 'Until then, anything about your pages here is from the last reading.', 'agentimus' ),
+				)
+			),
+		);
+	}
 
-		// Every post named by any issue, deduplicated — a page with three
-		// problems is still one page to open, and the button now lands on a
-		// list of pages rather than a list of issue kinds.
-		$affected = array();
-		foreach ( (array) ( isset( $report['content'] ) ? $report['content'] : array() ) as $issue ) {
-			// Each row carries `pages` as objects, not bare ids — the Optimize
-			// card renders their titles and edit links.
-			foreach ( (array) ( isset( $issue['pages'] ) ? $issue['pages'] : array() ) as $page ) {
-				$affected[] = (int) ( is_array( $page ) ? ( isset( $page['id'] ) ? $page['id'] : 0 ) : $page );
-			}
+	private function content_issues() {
+		$tally = ( new Worklist( $this->settings ) )->tally();
+
+		$n = (int) $tally['fixable'];
+		if ( $n < 1 ) {
+			return array();
 		}
-		$affected = array_values( array_unique( array_filter( $affected ) ) );
 
+		// The bucket in its own terms, and only the halves that exist — a chip
+		// reading "0 do not answer their search" teaches nothing and makes the
+		// finding look padded.
 		$evidence = array();
-		$i        = 0;
-		foreach ( $issues as $label => $count ) {
-			if ( $i++ >= 3 ) {
-				break;
-			}
-			$evidence[] = sprintf( '%s · %s', $label, number_format_i18n( $count ) );
+		if ( $tally['flagged'] > 0 ) {
+			$evidence[] = sprintf(
+				/* translators: %s: how many posts and pages have content issues to edit. */
+				_n( '%s needs an edit', '%s need an edit', (int) $tally['flagged'], 'agentimus' ),
+				number_format_i18n( (int) $tally['flagged'] )
+			);
 		}
-		if ( $kinds > 3 ) {
-			/* translators: %d: how many further issue kinds exist beyond those listed. */
-			$evidence[] = sprintf( __( '+%d more', 'agentimus' ), $kinds - 3 );
+		if ( $tally['unanswered'] > 0 ) {
+			$evidence[] = sprintf(
+				/* translators: %s: how many posts and pages do not answer the search they are found for. */
+				_n( '%s does not answer its search', '%s do not answer their search', (int) $tally['unanswered'], 'agentimus' ),
+				number_format_i18n( (int) $tally['unanswered'] )
+			);
+		}
+
+		$points = array(
+			__( 'Each one is a small edit, or a passage that answers the search.', 'agentimus' ),
+			__( 'Set aside anything that is not meant to be quoted.', 'agentimus' ),
+		);
+		if ( $tally['grading'] > 0 ) {
+			// ⚠️ Said out loud, in the finding's own voice: a count taken over
+			// part of the site is a different claim from the finished one, and
+			// the number WILL move when the sweep catches up.
+			$points[] = sprintf(
+				/* translators: %s: how many published items have not been read yet. */
+				_n(
+					'Still reading your content — %s item has not been looked at yet, so this number may move.',
+					'Still reading your content — %s items have not been looked at yet, so this number may move.',
+					(int) $tally['grading'],
+					'agentimus'
+				),
+				number_format_i18n( (int) $tally['grading'] )
+			);
 		}
 
 		return array(
 			$this->row(
 				'content_issues',
 				self::WORTH,
-				$graded > 0
-					? sprintf(
-						// "Pieces", not "pages": the graded sample is posts, pages and
-						// anything else published — a blog whose 19 graded items are
-						// all posts must not be told about "19 pages".
-						/* translators: 1: pieces with the most common issue, 2: pieces graded. */
-						_n( 'Up to %1$s of your %2$s recent posts and pages has something worth fixing', 'Up to %1$s of your %2$s recent posts and pages have something worth fixing', $pages, 'agentimus' ),
-						number_format_i18n( $pages ),
-						number_format_i18n( $graded )
-					)
-					: sprintf(
-						/* translators: %s: pieces affected by the most common issue. */
-						_n( '%s piece has something worth fixing', '%s pieces have something worth fixing', $pages, 'agentimus' ),
-						number_format_i18n( $pages )
-					),
 				sprintf(
-					// This line grounds the headline's "pieces" in plain words.
-					/* translators: %d: how many distinct kinds of content issue were found. */
-					_n( 'One kind of issue, across your recent posts and pages.', '%d kinds of issue, across your recent posts and pages.', $kinds, 'agentimus' ),
-					$kinds
+					// The chip on Your Content says "Worth Fixing" over this exact
+					// number. Same words for the same count, deliberately: the two
+					// screens disagreeing about how much work there is was the
+					// whole fault.
+					//
+					// ⚠️ The NOUN is the checked scope, never the words "posts and
+					// pages". That pair was hardcoded here, so a site that had
+					// switched Posts off was told how many "posts and pages" needed
+					// fixing over a count containing no posts at all — the same
+					// fault as the all-clear on the Readiness card, in its twin.
+					/* translators: 1: how many items are worth fixing, 2: the kinds of content checked, e.g. "Pages" or "Posts and Products". */
+					_n( '%1$s %2$s is worth fixing', '%1$s %2$s are worth fixing', $n, 'agentimus' ),
+					number_format_i18n( $n ),
+					self::scope_noun( $n )
 				),
+				__( 'Either the page needs an edit, or it does not answer the search it is found for.', 'agentimus' ),
 				$evidence,
-				$this->go(
-					$affected
-						? sprintf(
-							/* translators: %d: how many pages have an issue. */
-							_n( 'Show me that page', 'Show me those %d pages', count( $affected ), 'agentimus' ),
-							count( $affected )
-						)
-						: __( 'See the issues', 'agentimus' ),
-					$affected ? 'findings' : 'readiness',
-					'',
-					$affected ? 'ar-work' : 'ar-group-optimized',
-					$affected
-				),
-				array(
-					__( 'Each one is a small edit in the post editor.', 'agentimus' ),
-					__( 'Set aside anything that is not meant to be quoted.', 'agentimus' ),
-				)
+				// No page handover. This finding counts the WHOLE list, and the
+				// list's own Worth Fixing tab already holds exactly these rows —
+				// handing over a subset would put a shorter list under a longer
+				// number, which is the fault one level down.
+				$this->go( __( 'Look at my content', 'agentimus' ), 'findings', '', 'ar-work' ),
+				$points
 			),
 		);
 	}
@@ -1007,6 +1156,31 @@ final class Findings {
 	 */
 	private function never_measured() {
 		$report = $this->score_report();
+
+		// ⛔ SWITCHED OFF IS AN ANSWER. Citation checks are opt-in, and this row
+		// asked a site that had them off to go and set them up — for ever, with
+		// no way to say no.
+		//
+		// ⚠️ This replaced two cleverer gates, and the simpler rule is the right
+		// one. The first waited for the readiness rungs to be clear, on the
+		// theory that "have you measured?" is premature on a half-configured
+		// site. The second remembered the moment somebody switched the feature
+		// off. Both missed the case that actually matters: an owner who turned it
+		// off BEFORE either gate existed has no recorded transition and no
+		// perfect readiness score, so both gates let the nag through — which is
+		// every site that had already made the decision.
+		//
+		// Read the current value and the ambiguity stops mattering: whether they
+		// declined or never looked, they are not asking for this. The feature
+		// introduces itself on the Visibility screen, in onboarding and on the
+		// About page — a front-door row is not what makes it discoverable, it is
+		// only what makes it unavoidable.
+		//
+		// What is left is a finding that means exactly what its title says: the
+		// checks are ON and no reading has ever been taken.
+		if ( ! $this->settings->get( 'enable_visibility', false ) ) {
+			return array();
+		}
 
 		// The Cited rung is only BUILT when citation tracking is switched on, so
 		// "no rung" and "rung with no score" are both "never measured" — and the

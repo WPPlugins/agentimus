@@ -14,6 +14,21 @@ export default {
     optimize: { type: Array, default: () => [] }, // Content worklist behind the Optimized rung.
     optimizeIgnored: { type: Array, default: () => [] }, // Pages set aside as "not cited content".
     optimizeGraded: { type: Number, default: 0 }, // How many pages were actually graded.
+    // { graded: [...labels], notGraded: [...labels] } — what this card's numbers
+    // cover, and what the site checks without grading.
+    //
+    // ⚠️ Defaults to NULL, not to a pair of empty arrays. "Nothing is checked"
+    // and "this payload predates the scope field" would look identical as empty
+    // arrays, and the first is a sentence this card says out loud — so a stale
+    // cached score would announce that the owner had switched checking off.
+    // Null means "not told", and every reader below falls back rather than
+    // claiming something it was never handed.
+    optimizeScope: { type: Object, default: null },
+    // How many published pages the sweep has not read yet. Above zero means this
+    // card is describing PART of the site, which is a different claim from the
+    // finished one — and the only thing that separates an honest all-clear from
+    // an early one.
+    optimizeGrading: { type: Number, default: 0 },
     refreshing: { type: Boolean, default: false },
     liveConfig: { type: Object, default: () => ({}) },
     isLocal: { type: Boolean, default: false },
@@ -66,12 +81,89 @@ export default {
       // else published (same wording as the finding this mirrors).
       const scope = graded ? `up to ${pages} of your ${graded} graded pieces` : `${pages} ${pages === 1 ? 'piece' : 'pieces'}`;
       const verb = pages === 1 ? 'has' : 'have';
-      const kindsPart = kinds === 1 ? 'one kind of issue' : `${kinds} kinds of issue`;
-      return `There's ${kindsPart} across your recent posts and pages — ${scope} ${verb} something worth fixing. The most common is “${top.label}”.`;
+      // ⚠️ "There's 8 kinds of issue" — the verb has to agree with the count,
+      // not sit fixed in the template. Caught in a screenshot, which is where
+      // copy bugs finally become visible.
+      const kindsPart = kinds === 1 ? `There's one kind of issue` : `There are ${kinds} kinds of issue`;
+      // ⚠️ "across your content", not "across your recent posts and pages". The
+      // grade is read from the store now and covers every published article-like
+      // page; the old wording described a 25-post recency sample and stayed on
+      // screen after the measurement underneath it had stopped being one.
+      return `${kindsPart} across your content — ${scope} ${verb} something worth fixing. The most common is “${top.label}”.`;
+    },
+    // The all-clear, and it has to be careful about WHAT it is clearing.
+    //
+    // ⚠️ This line used to read "Every graded post and page is ready for AI to
+    // quote" over an 18-item recency sample, on a site where twelve pages
+    // carried content flags — an all-clear written as though it spoke for the
+    // whole site. The grade now DOES cover the whole site, which earns the
+    // sentence, but only once the sweep has actually read it: until then this
+    // says how much is still unread rather than declaring the site clean early.
+    optimizeClear() {
+      const left = Number(this.optimizeGrading || 0);
+      const graded = Number(this.optimizeGraded || 0);
+      // Switched off by the owner, which is not the same as "nothing to say".
+      // ⛔ Never an all-clear: this card knows nothing about the site right now,
+      // and "everything is ready to quote" over content nobody read would be the
+      // most confident lie on the screen.
+      if (this.checkingOff) {
+        return `Content checking is off — no content types are selected, so this is your last reading of ${this.gradedScope}, not today’s. Nothing new is being read.`;
+      }
+      // Nothing to grade at all — a shop whose published content is products.
+      // ⚠️ This card used to vanish entirely in that case, while Your Content
+      // next door showed hundreds of rows: an absence that read as "the plugin
+      // has nothing to say about my content" when the truth is that these
+      // checks don't apply to what this site publishes. An absence has to name
+      // itself.
+      if (!graded && left === 0 && ((this.optimizeScope && this.optimizeScope.notGraded) || []).length) {
+        return `Nothing here is graded for quoting — what you publish is checked on Your Content instead, for the searches each page is found for.`;
+      }
+      if (left > 0) {
+        const n = left.toLocaleString();
+        return `Nothing flagged in the ${graded.toLocaleString()} read so far — still reading your content, ${n} ${left === 1 ? 'page has' : 'pages have'} not been looked at yet.`;
+      }
+      // ⚠️ "post and page" was hardcoded, and stopped being true the moment a
+      // site graded anything else: an all-clear that names two kinds of content
+      // on a site with four is a claim about less than it measured. The scope
+      // says what was actually read.
+      return `Everything published in ${this.gradedScope} is ready for AI to quote. Anything set aside is listed below.`;
+    },
+    // The owner has switched every content type off — checking is off, which is
+    // not the same as clean. Only ever true when the server actually said so.
+    checkingOff() {
+      return !!(this.optimizeScope && this.optimizeScope.off);
+    },
+    // The kinds of content behind this card's numbers, written the way a person
+    // would say them. Falls back to the old wording when the server has not sent
+    // a scope (an older cached score payload), never to a blank.
+    gradedScope() {
+      const names = (this.optimizeScope && this.optimizeScope.graded) || [];
+      if (!names.length) return 'your posts and pages';
+      if (names.length === 1) return `your ${names[0]}`;
+      return `your ${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+    },
+    // Content this site checks but never grades for quoting — products, and
+    // anything else a commerce plugin owns. Named on the card because the
+    // content list next door is full of them and this count includes none.
+    notGradedNote() {
+      const names = (this.optimizeScope && this.optimizeScope.notGraded) || [];
+      if (!names.length) return '';
+      const list = names.length === 1
+        ? names[0]
+        : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+      return `${list} aren’t graded for quoting — those pages are short by design, so “needs more substance” would be the wrong advice. They’re still checked on Your Content for the searches they’re found for.`;
     },
     // Show the section whenever there's anything to act on — issues, or set-aside pages.
     hasOptimizeSection() {
-      return this.optimize.length > 0 || this.optimizeIgnored.length > 0;
+      // The third case is a site with nothing gradeable — a shop. It has no
+      // issues and no set-aside pages, so the card used to disappear beside a
+      // content list full of rows. It shows, and says why it is empty.
+      const nothingToGrade = !this.optimizeGraded
+        && ((this.optimizeScope && this.optimizeScope.notGraded) || []).length > 0;
+      // …and the fourth: the owner switched checking off. A card that simply
+      // disappeared would leave the screen reading as though this site had no
+      // content worth a word about it.
+      return this.optimize.length > 0 || this.optimizeIgnored.length > 0 || nothingToGrade || this.checkingOff;
     },
     livePass() {
       return this.live ? this.live.filter((r) => r.ok).length : 0;
@@ -389,7 +481,7 @@ export default {
             :href="c.action.href"
             target="_blank"
             rel="noopener"
-          >{{ c.action.label }} ↗</a>
+          >{{ c.action.label }}</a>
           <button
             v-else-if="c.action"
             type="button"
@@ -405,7 +497,7 @@ export default {
             :href="l.href"
             target="_blank"
             rel="noopener"
-          >{{ l.label }} ↗</a>
+          >{{ l.label }}</a>
         </li>
       </ul>
     </div>
@@ -425,8 +517,14 @@ export default {
             or set aside anything that isn’t meant to be cited.
           </p>
         </div>
+        <!-- ⚠️ "still to read" sits BETWEEN the two counts, and it is not
+             decoration. Everything else on this card describes the graded
+             pages; while the sweep is behind, that is a part of the site, and
+             the one number saying so has to be beside the number it qualifies —
+             not only in the all-clear line, which is invisible whenever there
+             are issues to show. -->
         <span class="ar-checkgroup__count">
-          {{ optimizeGraded }} graded<template v-if="optimizeIgnored.length"> · {{ optimizeIgnored.length }} set aside</template>
+          {{ optimizeGraded }} graded<template v-if="optimizeGrading > 0"> · {{ optimizeGrading }} still to read</template><template v-if="optimizeIgnored.length"> · {{ optimizeIgnored.length }} set aside</template>
         </span>
       </div>
 
@@ -440,12 +538,46 @@ export default {
            equivalent per page. -->
       <!-- Nothing flagged. Said here rather than inside the disclosure, which is
            the one place an all-clear must never hide. -->
-      <p v-if="!optimize.length" class="ar-optcheck__clear">Every graded post and page reads as citable. Anything set aside is listed below.</p>
+      <p v-if="!optimize.length" class="ar-optcheck__clear">{{ optimizeClear }}</p>
 
+      <!-- Only when there ARE issues: optimizeClear already carries this
+           sentence for the empty case, and printing it twice would read as two
+           different systems both apologising. The notice cannot be skipped
+           though — every number on this card is a memory while checking is off,
+           and a card that looks live is worse than one that admits it is not. -->
+      <p v-if="checkingOff && optimize.length" class="ar-card__note ar-card__note--wide">
+        <strong>Content checking is off.</strong> These are the grades from your last
+        reading of {{ gradedScope }} — nothing new is being read, and nothing here will
+        change until you choose what to check.
+      </p>
+
+      <!-- ⛔ Not a sentence pointing at a control on another screen. "Open the
+           gear on Your Content" asks the reader to go and hunt for a 28px icon;
+           the button that opens the dialog belongs where the problem is named. -->
+      <div v-if="checkingOff" class="ar-optsum">
+        <button
+          type="button"
+          class="ar-btn ar-btn--small"
+          @click="$emit('navigate', { tab: 'findings', anchor: 'ar-work', open: 'checkScope' })"
+        >Choose what to check</button>
+      </div>
+
+      <!-- Shown only when this site actually checks something it doesn't grade.
+           A site of posts and pages never reads an explanation for a difference
+           it doesn't have. -->
+      <p v-if="notGradedNote" class="ar-card__note ar-card__note--wide">{{ notGradedNote }}</p>
+
+      <!-- ⭐ A LINK, not a button. It goes to another screen in this same page —
+           it changes nothing, commits nothing, and can be left as easily as it
+           was taken. A filled button promises an action; spending one on
+           navigation teaches an owner to distrust the ones that do act. Same
+           chevron language the Dashboard and Activity cards use to point at a
+           fuller screen, so all three read as one gesture. -->
       <div v-if="optimize.length" class="ar-optsum">
         <p class="ar-optsum__lead">{{ optimizeSummary }}</p>
-        <button type="button" class="ar-btn ar-btn--small" @click="$emit('navigate', { tab: 'findings', anchor: 'ar-work' })">
+        <button type="button" class="ar-linkbtn" @click="$emit('navigate', { tab: 'findings', anchor: 'ar-work' })">
           Work through them page by page
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4" /></svg>
         </button>
       </div>
 
@@ -476,7 +608,7 @@ export default {
             <small>{{ issue.why }}</small>
             <ul class="ar-optcheck__pages">
               <li v-for="p in issue.pages" :key="p.id" class="ar-optcheck__row">
-                <a :href="p.url" target="_blank" rel="noopener" class="ar-optcheck__page">{{ p.title }} ↗</a>
+                <a :href="p.url" target="_blank" rel="noopener" class="ar-optcheck__page">{{ p.title }}</a>
                 <button
                   type="button"
                   class="ar-optcheck__aside"
@@ -514,7 +646,7 @@ export default {
         <ul class="ar-optcheck__pages">
           <li v-for="p in optimizeIgnored" :key="p.id" class="ar-optcheck__row">
             <div class="ar-optcheck__asided">
-              <a :href="p.url" target="_blank" rel="noopener" class="ar-optcheck__page ar-optcheck__page--muted">{{ p.title }} ↗</a>
+              <a :href="p.url" target="_blank" rel="noopener" class="ar-optcheck__page ar-optcheck__page--muted">{{ p.title }}</a>
               <!-- What it was flagged for, so the aside list keeps the "why" the
                    worklist knew. No flags = nothing to say (it passes everything now). -->
               <small v-if="p.flags && p.flags.length" class="ar-optcheck__flags">{{ p.flags.join(' · ') }}</small>
@@ -555,8 +687,9 @@ export default {
       </div>
       <div class="ar-optsum">
         <p class="ar-optsum__lead">This worklist lives on Visibility → Search now, directly under the search report it reads from — the numbers above the to-dos.</p>
-        <button type="button" class="ar-btn ar-btn--small" @click="$emit('navigate', { tab: 'visibility', view: 'performance', anchor: 'ar-group-search' })">
+        <button type="button" class="ar-linkbtn" @click="$emit('navigate', { tab: 'visibility', view: 'performance', anchor: 'ar-group-search' })">
           Open Search Opportunities
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4" /></svg>
         </button>
       </div>
     </div>
@@ -596,7 +729,7 @@ export default {
                 <div v-if="cachedChecks.length" class="ar-live-cache" role="alert">
                   <strong class="ar-live-cache__title">A cache is sitting in front of your AI endpoints</strong>
                   <p>{{ cachedVia }} returned a <em>stored</em> copy of {{ cachedChecks.length }} endpoint{{ cachedChecks.length > 1 ? 's' : '' }} ({{ cachedNames }}), so those agent fetches never reach WordPress. Your <strong>Activity log under-counts</strong> real AI traffic, and freshness-sensitive endpoints (the change feed, page markdown) can go <strong>stale</strong>.</p>
-                  <p class="ar-live-cache__fix"><strong>Fix:</strong> bypass cache for <code>*.md</code>, <code>/llms.txt</code>, <code>/.well-known/*</code> and <code>*changes.json</code> at your CDN/proxy. <a href="https://heera.github.io/agentimus/user-manual/caching.html" target="_blank" rel="noopener">How to fix it ↗</a></p>
+                  <p class="ar-live-cache__fix"><strong>Fix:</strong> bypass cache for <code>*.md</code>, <code>/llms.txt</code>, <code>/.well-known/*</code> and <code>*changes.json</code> at your CDN/proxy. <a href="https://heera.github.io/agentimus/user-manual/caching.html" target="_blank" rel="noopener">How to fix it</a></p>
                   <p class="ar-live-cache__fix">Can’t change your cache? Turn on <button type="button" class="ar-linkbtn" @click="$emit('navigate', { tab: 'settings', anchor: 'ar-feat-bypass_shared_cache' })">Keep AI endpoints out of your cache</button> in Settings — Agentimus asks caches not to store these, which works with any cache that respects <code>Cache-Control</code> (most do).</p>
                 </div>
 
@@ -664,11 +797,11 @@ export default {
                   <strong v-else class="ar-live-cache__title ar-live-cache__title--bad">{{ exposedLeaking.length }} file{{ exposedLeaking.length > 1 ? 's are' : ' is' }} publicly downloadable</strong>
                   <p v-if="isLocal">Nothing is public on a local site — but {{ exposedLeaking.length > 1 ? 'these files' : 'this file' }} would be downloadable once you deploy. <strong>Delete {{ exposedLeaking.length > 1 ? 'them' : 'it' }}</strong> or add a block rule before going live.</p>
                   <p v-else>Anyone can fetch {{ exposedLeaking.length > 1 ? 'these' : 'this' }} — they may hold passwords, keys or private data. <strong>Delete {{ exposedLeaking.length > 1 ? 'them' : 'it' }} from your server</strong>, or block the path at your CDN/webserver.</p>
-                  <p class="ar-live-cache__fix"><strong>How to block:</strong> <a href="https://heera.github.io/agentimus/user-manual/exposure.html#blocking-exposed-files" target="_blank" rel="noopener">Nginx / Apache / Cloudflare rules ↗</a></p>
+                  <p class="ar-live-cache__fix"><strong>How to block:</strong> <a href="https://heera.github.io/agentimus/user-manual/exposure.html#blocking-exposed-files" target="_blank" rel="noopener">Nginx / Apache / Cloudflare rules</a></p>
                 </div>
                 <div v-if="exposedEmpty.length" class="ar-live-cache" role="alert">
                   <strong class="ar-live-cache__title">{{ exposedEmpty.length }} reachable but empty file{{ exposedEmpty.length > 1 ? 's' : '' }}</strong>
-                  <p>{{ exposedEmpty.length > 1 ? 'These are' : 'This is' }} publicly reachable but currently <strong>empty (0 bytes)</strong>, so {{ exposedEmpty.length > 1 ? 'they leak' : 'it leaks' }} nothing yet — but a file like <code>debug.log</code> can fill up later. Worth blocking or removing anyway. <a href="https://heera.github.io/agentimus/user-manual/exposure.html#blocking-exposed-files" target="_blank" rel="noopener">How to block ↗</a></p>
+                  <p>{{ exposedEmpty.length > 1 ? 'These are' : 'This is' }} publicly reachable but currently <strong>empty (0 bytes)</strong>, so {{ exposedEmpty.length > 1 ? 'they leak' : 'it leaks' }} nothing yet — but a file like <code>debug.log</code> can fill up later. Worth blocking or removing anyway. <a href="https://heera.github.io/agentimus/user-manual/exposure.html#blocking-exposed-files" target="_blank" rel="noopener">How to block</a></p>
                 </div>
                 <div v-if="exposure && !exposedRows.length" class="ar-live-allclear">
                   <strong>✓ All clear.</strong> None of the {{ exposureResults.length }} checked path{{ exposureResults.length === 1 ? '' : 's' }} {{ exposureResults.length === 1 ? 'is' : 'are' }} publicly readable.

@@ -23,6 +23,8 @@ import GoogleIndexPanel from './components/GoogleIndexPanel.vue';
 import SearchPerformance from './components/SearchPerformance.vue';
 import SearchOpportunities from './components/SearchOpportunities.vue';
 import AgentAccess from './components/AgentAccess.vue';
+import IntegrationsPanel from './components/integrations/IntegrationsPanel.vue';
+import AnnouncementsPanel from './components/integrations/AnnouncementsPanel.vue';
 import ReviewMenu from './components/ReviewMenu.vue';
 import OnboardingWizard from './components/OnboardingWizard.vue';
 import AboutPanel from './components/AboutPanel.vue';
@@ -30,6 +32,8 @@ import ConfirmDialog from './components/ConfirmDialog.vue';
 import VisibilityPanel from './components/VisibilityPanel.vue';
 import TodayPanel from './components/TodayPanel.vue';
 import ContentWorklist from './components/ContentWorklist.vue';
+import CheckScopePanel from './components/CheckScopePanel.vue';
+import SupportDialog from './components/SupportDialog.vue';
 
 // Live updates: poll the same /activity endpoint the Refresh button uses, on a
 // gentle interval. Polling (not SSE/WebSockets) on purpose — it works on any
@@ -56,7 +60,7 @@ const LEGACY_HASHES = { today: 'findings', attention: 'findings', 'ai-traffic': 
 
 export default {
   name: 'AgentimusApp',
-  components: { ScoreRail, SettingsForm, ReadinessPanel, DiscoveryHub, ActivityPanel, AudiencePanel, SurfaceTiles, SiteSystems, WhatsNew, ReviewAsk, AssistantLauncher, AssistantDrawer, AiTrafficPanel, RequestLog, EdgePanel, BingPanel, GoogleIndexPanel, SearchPerformance, SearchOpportunities, AgentAccess, ReviewMenu, OnboardingWizard, AboutPanel, ConfirmDialog, VisibilityPanel, TodayPanel, ContentWorklist },
+  components: { ScoreRail, SettingsForm, ReadinessPanel, DiscoveryHub, ActivityPanel, AudiencePanel, SurfaceTiles, SiteSystems, WhatsNew, ReviewAsk, AssistantLauncher, AssistantDrawer, AiTrafficPanel, RequestLog, EdgePanel, BingPanel, GoogleIndexPanel, SearchPerformance, SearchOpportunities, AgentAccess, IntegrationsPanel, AnnouncementsPanel, ReviewMenu, OnboardingWizard, AboutPanel, ConfirmDialog, VisibilityPanel, TodayPanel, ContentWorklist, CheckScopePanel, SupportDialog },
   // The styled hover bubble (shared with the activity tables) — the score rail's
   // rung and next-step hints use it instead of slow, unthemeable native titles.
   props: {
@@ -77,7 +81,7 @@ export default {
     // Dashboard is where a cold load lands. Findings is reachable — its tab, and
     // #findings — but it is not the default: opening the plugin on a worklist
     // puts a to-do list in front of someone who came to look at something.
-    let startTab = ['findings', 'dashboard', ...activityTabs, 'agent-access', 'visibility', 'settings', 'readiness', 'discovery', 'about'].includes(fromHash) ? fromHash : 'dashboard';
+    let startTab = ['findings', 'dashboard', ...activityTabs, 'agent-access', 'integrations', 'announcements', 'visibility', 'settings', 'readiness', 'discovery', 'about'].includes(fromHash) ? fromHash : 'dashboard';
     if (activityTabs.includes(startTab) && !actOn) startTab = 'dashboard';
     return {
       api: createApi(this.boot),
@@ -95,7 +99,11 @@ export default {
       refreshingFindings: false,
       // The per-item worklist. NOT in the boot payload — every row parses a
       // page — so it is fetched the first time Today is looked at.
-      worklist: { items: [], counts: {}, capped: false, total: 0, noSearchData: 0, searchState: '' },
+      worklist: { items: [], counts: {}, total: 0, page: 1, per: 20, grading: 0, noSearchData: 0, searchState: '' },
+      // Which tab and page the list is currently showing. Held here, not in the
+      // panel, because the panel asks the App to fetch and the two must agree
+      // about what was asked for.
+      worklistWhere: { filter: 'fixable', page: 1 },
       worklistPreview: this.boot.worklistPreview || { published: 0, withSearch: 0, setAside: 0, searchState: '' },
       worklistLoaded: false,
       // When the list was read, and whether something has probably changed
@@ -202,6 +210,16 @@ export default {
       notices: [],
       ringReady: false,
       savedSnapshot: JSON.stringify(this.boot.settings || {}),
+      // What Your Content reads, and the panel behind its gear. Kept in App
+      // state rather than read from the frozen boot payload, so a save can
+      // update the line under the heading without a page reload.
+      checkTypes: Array.isArray(this.boot.checkTypes) ? this.boot.checkTypes : [],
+      scopeOpen: false,
+      scopeSaving: false,
+      // The two doors out, and the release notes on demand. '' = closed.
+      supportMode: '',
+      whatsNewOpen: false,
+      support: this.boot.support || { repo: '', forum: '', kinds: [], facts: '', factsLean: '' },
     };
   },
   computed: {
@@ -273,12 +291,6 @@ export default {
       );
       s.identity = id;
       return JSON.stringify(s);
-    },
-    // Third-party DECLARED resources the owner can publish/suppress. Our own
-    // auto-discovery (wordpress-core, REST stubs, abilities) is curated elsewhere.
-    providerResources() {
-      const list = (this.discovery && this.discovery.resources) || [];
-      return list.filter((r) => !r.auto);
     },
     // The quill's state, LIVE: the two switches exist in this SPA's own settings
     // object, so flipping them must light the quill (and retire the popover's
@@ -388,6 +400,16 @@ export default {
           label: 'Agent Access',
           badge: this.agentAccessUnseen,
         },
+        // What the site connects TO — services receiving its reports, plugins it
+        // describes. It sits under the acting screens: connections are standing
+        // arrangements, the noun form of what the screens above show happening.
+        // The connections group, set apart by its own rule (his call): the
+        // screens above show the site being READ; these two are the site
+        // SPEAKING — standing arrangements and the record of what went out.
+        { id: 'integrations', label: 'Integrations', divided: true },
+        // The outgoing record: what announcing has queued, sent, or couldn't.
+        // Data lives here, connections live on Integrations — the boundary law.
+        { id: 'announcements', label: 'Announcements' },
         // The meta pair below the rule: configuration and reference, set
         // apart from the working screens. Settings moved here from the
         // controls' gear (his call): the right-side icons are stateless
@@ -395,7 +417,19 @@ export default {
         // SCREEN among them wore a selected state its neighbours could
         // never have. In the menu, selected state is native grammar.
         { id: 'settings', label: 'Settings', divided: true },
-        { id: 'about', label: 'About Agentimus' },
+        // ⭐ THREE BANDS, not two. Settings used to share a band with About as
+        // "the meta pair", which was true when help was one row. With four, the
+        // grouping has to say what each band IS: screens you work in, the site's
+        // configuration, then the things that only answer a question. Settings
+        // alone between two rules is the whole of that middle claim.
+        { id: 'about', label: 'About Agentimus', divided: true },
+        // ⛔ NOT tabs. These three open something over the screen you are on —
+        // a reference you glance at and close, or a door out of the app. Giving
+        // them tab ids would put a "current page" state on a dialog and leave
+        // the nav claiming you were somewhere you had already left.
+        { id: 'whatsnew', label: 'What’s New', action: 'whatsnew' },
+        { id: 'help', label: 'Get Help', action: 'help', ext: true },
+        { id: 'report', label: 'Report an Issue', action: 'report', ext: true },
       ];
     },
     // True when the screen you're on lives inside the menu, so "More" can carry the active
@@ -420,6 +454,7 @@ export default {
         providersPublic: typeof c.resourcesRegistered === 'number' ? c.resources || 0 : null,
         capabilities: c.capabilities || 0,
         apis: c.apis || 0,
+        apisPublic: typeof c.apisPublic === 'number' ? c.apisPublic : null,
         tools: c.tools || 0,
         toolsPublic: typeof c.toolsPublished === 'number' ? c.toolsPublished : null,
       };
@@ -455,7 +490,7 @@ export default {
             // callers to fix a label.
             title: 'Visitors',
             audience: 'people',
-            description: 'Everyone who visited your site — how many arrived because an AI assistant named you, and how many came another way. Humans only: the machines are in the Request Log.',
+            description: 'Everyone Who Visited your site — how many arrived because an AI assistant named you, and how many came another way. Humans only: the machines are in the Request Log.',
           },
           log: {
             title: 'Request Log',
@@ -466,6 +501,15 @@ export default {
             title: 'Agent Access',
             audience: 'machines',
             description: 'What AI assistants did on your site — keys created and used, abilities run. A record, not a guard.',
+          },
+          integrations: {
+            // HIS pagehead lines, verbatim — the screen's contract with the mock.
+            title: 'Integrations',
+            description: 'What Agentimus connects to — services that receive your reports, and the plugins it describes to AI assistants on your behalf.',
+          },
+          announcements: {
+            title: 'Announcements',
+            description: 'Every announcement your site has sent, will send, or couldn’t — the whole record. A failure names its reason and waits for you; nothing is dropped in silence.',
           },
           visibility: {
             title: 'Visibility',
@@ -697,6 +741,24 @@ export default {
       // `disabled` already blocks the click, but a keyboard "Enter" on an aria-disabled
       // element still fires in some browsers — refuse it here too.
       if (t.disabled) return;
+      // An entry that opens something rather than going somewhere. The menu
+      // closes either way, but the tab must not move: these render over
+      // whatever screen you were reading.
+      if (t.action) {
+        this._moreSuppress = true;
+        this.moreOpen = false;
+        if ('whatsnew' === t.action) this.whatsNewOpen = true;
+        // ⛔ NO DIALOG on the way to asking for help. It was there to hand over
+        // the setup block, since WordPress.org cannot be pre-filled by anyone —
+        // but that put a form in front of the one path that should be fastest,
+        // and most people would have clicked past it anyway. The forum's own
+        // new-topic page already asks for "your server environment"; what it
+        // cannot do is TELL somebody their PHP version, so the copy button moved
+        // to About, where that question is answered and where a reply can point.
+        if ('help' === t.action) window.open(this.support.forum, '_blank', 'noopener');
+        if ('report' === t.action) this.supportMode = 'issue';
+        return;
+      }
       // The tab watcher closes the menu; setting it here too would be redundant. Suppress
       // hover until the pointer leaves, or the menu we just navigated away from springs
       // straight back open under the cursor.
@@ -803,7 +865,18 @@ export default {
         log: ['M3 4.2h10', 'M3 8h10', 'M3 11.8h6'],
         // A key: this screen is about the credentials that reach the machine surface.
         'agent-access': ['M9.9 6.1a2.6 2.6 0 1 0 3.7 3.7 2.6 2.6 0 0 0-3.7-3.7Z', 'M9.9 9.8 4 15.7', 'M6.4 13.2l1.6 1.6'],
+        // A plug: this screen is about what the site connects to.
+        integrations: ['M6 1.8v3.4M10 1.8v3.4', 'M4.6 5.2h6.8v2.4a3.4 3.4 0 0 1-6.8 0Z', 'M8 11v3.2'],
+        // A megaphone: this screen is about what the site said out loud.
+        announcements: ['M2.6 9.6V6.4l8-3.6v10.4Z', 'M10.6 5.6a3.2 3.2 0 0 1 2.8 2.4', 'M4.8 10l1 3.6'],
         about: ['M8 14.2A6.2 6.2 0 1 0 8 1.8a6.2 6.2 0 0 0 0 12.4Z', 'M8 7.4v3.4', 'M8 5.2h.01'],
+        // A star: what changed in this release. Not a bell — nothing here is a
+        // notification, and a bell already means the review queue in this app.
+        whatsnew: ['M8 1.8 9.7 5.6 13.8 6l-3 2.9.8 4.1L8 11.1 4.4 13l.8-4.1-3-2.9 4.1-.4Z'],
+        // A speech bubble: somebody answers you there.
+        help: ['M2.5 3.5h11v7.5h-6L4 13.5V11H2.5Z'],
+        // A flag: something raised for the maintainer to look at.
+        report: ['M3.5 13.5v-11', 'M3.5 3h7l-1.4 2.2L10.5 7.5h-7'],
       }[id] || [];
     },
     /**
@@ -850,6 +923,17 @@ export default {
     openClientManager() {
       if (this.$refs.settingsForm) this.$refs.settingsForm.openClientManager();
     },
+    // Search Performance just asked an engine and re-read the answer. The
+    // worklist below it is carved from that same snapshot, so it has to read
+    // again too — otherwise the two cards sit one above the other quoting
+    // different moments, and the lower one's own lead ("the same numbers
+    // reported above") stops being true.
+    // ⚠️ It reloads with its OWN engine pick, not the one that was polled: the
+    // two cards carry separate switches, and a Bing poll must never quietly
+    // swing this card over to Bing.
+    refreshSearchOpps() {
+      if (this.$refs.searchOpps) this.$refs.searchOpps.loadSearch();
+    },
     // Hide one edge-conflict pin: optimistic removal here, the server records
     // it. The pin returns only if that conflict ends and later starts again.
     hideEdgeConflict(c) {
@@ -861,7 +945,14 @@ export default {
       // A new journey ends any anchor-hold from the previous one — two
       // correctors aiming at different targets would fight over the viewport.
       if (this._unHold) this._unHold();
-      let { tab, anchor, view, log, ai, pages } = typeof target === 'string' ? { tab: target } : target || {};
+      let { tab, anchor, view, log, ai, pages, open } = typeof target === 'string' ? { tab: target } : target || {};
+      // A finding whose answer lives in a dialog opens it on arrival. Scrolling
+      // somebody to the card that holds the control and leaving them to find a
+      // 28px gear is a button that stops one step short of what it said.
+      // ⛔ Named panels only — never an arbitrary component name off the wire.
+      if ('checkScope' === open) {
+        this.scopeOpen = true;
+      }
       // Renamed screens keep their old ids working HERE too, not only in the
       // hash: a stale emitter asking for 'today' used to set a tab no panel
       // matches — a blank screen wearing a dead URL.
@@ -1314,10 +1405,13 @@ export default {
     // Read the content worklist. Called by the section itself, not on page
     // load: thirty rows means thirty pages parsed, and an owner who never
     // scrolls that far should never pay for it.
-    async loadWorklist() {
+    async loadWorklist(where) {
+      const filter = (where && where.filter) || this.worklistWhere.filter;
+      const page = (where && where.page) || 1;
       this.refreshingWorklist = true;
       try {
-        this.worklist = await this.api.getWorklist();
+        this.worklist = await this.api.getWorklist(filter, page);
+        this.worklistWhere = { filter, page };
         this.worklistLoaded = true;
         this.worklistAt = Date.now();
         this.worklistStale = false;
@@ -1325,6 +1419,39 @@ export default {
         this.flash('error', e.message);
       } finally {
         this.refreshingWorklist = false;
+      }
+    },
+    // Save which kinds of content get checked, then re-read the list under the
+    // new scope.
+    //
+    // ⚠️ Sends the WHOLE settings object, like every other save in this app:
+    // the endpoint sanitises what it is given and writes the result entire, so a
+    // partial body would quietly reset every boolean on the site.
+    //
+    // The list is reloaded because it is now a list of different things. Leaving
+    // the old rows up under a changed scope line is the same species of lie the
+    // whole change exists to remove — and the counts beside it would be counting
+    // a set the screen is no longer showing.
+    async saveCheckScope(off) {
+      if (this.scopeSaving) return;
+      this.scopeSaving = true;
+      try {
+        this.settings.check_types_off = off;
+        const res = await this.api.saveSettings(this.settings);
+        this.savedSnapshot = JSON.stringify(res.settings);
+        this.checkTypes = this.checkTypes.map((t) => (
+          t.blocked ? t : { ...t, on: !off.includes(t.slug) }
+        ));
+        this.scopeOpen = false;
+        // Readiness and the score both read the grade store over this scope.
+        this.readiness = res.readiness || this.readiness;
+        if (res.score) this.aeo = res.score;
+        this.silentRefreshFindings();
+        if (this.worklistLoaded) await this.loadWorklist();
+      } catch (e) {
+        this.flash('error', e.message);
+      } finally {
+        this.scopeSaving = false;
       }
     },
     // Ask the database which of the rows on screen describe a post that has
@@ -1399,6 +1526,24 @@ export default {
       this.refreshingFindings = true;
       try {
         this.findings = await this.api.getFindings();
+      } catch (e) {
+        this.flash('error', e.message);
+      } finally {
+        this.refreshingFindings = false;
+      }
+    },
+    // Put a suggestion away, or bring it back.
+    //
+    // The server returns the whole rebuilt findings payload rather than an
+    // acknowledgement, so the row leaving and the "N put away" count changing
+    // land together. Rebuilding locally would have been two guesses about what
+    // the server thinks, and the two would eventually disagree.
+    async dismissFinding({ id, hidden }) {
+      if (this.refreshingFindings) return;
+      this.refreshingFindings = true;
+      try {
+        const res = await this.api.dismissFinding(id, hidden);
+        if (res && res.findings) this.findings = res.findings;
       } catch (e) {
         this.flash('error', e.message);
       } finally {
@@ -1889,7 +2034,12 @@ export default {
               <svg v-else class="ar__more-icon" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path v-for="(d, i) in moreIcon(t.id)" :key="i" :d="d" />
               </svg>
-              <span class="ar__more-item-label">{{ t.label }}</span>
+              <!-- ⭐ The outbound mark on a BUTTON. The app's ↗ comes from
+                   a[target="_blank"], which a <button> can never match, so these
+                   name the promise themselves with .ar-newtab — the same escape
+                   the findings row uses. Without it, two of these rows leave the
+                   site with no warning at all. -->
+              <span class="ar__more-item-label" :class="{ 'ar-newtab': t.ext }">{{ t.label }}</span>
               <!-- Unread agent-access events. A new application password is the one thing here
                    worth pulling someone's eye across the screen for. -->
               <span v-if="t.badge" class="ar__more-item-badge">{{ t.badge }}</span>
@@ -2059,7 +2209,6 @@ export default {
           :debug="debug"
           :endpoints="endpoints"
           :rest-namespaces-detected="restNamespacesDetected"
-          :provider-resources="providerResources"
           :profile-dirty="profileDirty"
           :profile-saving="profileSaving"
           :profile-saved="profileSaved"
@@ -2083,6 +2232,8 @@ export default {
           :optimize="optimizeWork"
           :optimize-ignored="optimizeIgnored"
           :optimize-graded="(aeo && aeo.graded) || 0"
+          :optimize-grading="(aeo && aeo.grading) || 0"
+          :optimize-scope="(aeo && aeo.scope) || null"
           :refreshing="refreshingReadiness"
           :live-config="liveConfig"
           :is-local="isLocal"
@@ -2099,7 +2250,8 @@ export default {
           :refreshing="refreshingDiscovery"
           @refresh="refreshDiscovery"
           @navigate="goTo"
-        />
+          :settings="settings"
+          />
         <!-- Findings: the front door. Every open finding, already merged and ranked
              by the server, so the first screen answers the only question anyone
              arrives with. Everything else on this page stays exactly as it is. -->
@@ -2109,6 +2261,7 @@ export default {
           :score="aeo"
           :busy="refreshingFindings"
           @navigate="goTo"
+          @dismiss="dismissFinding"
           @refresh="refreshFindings"
           @seen="dismissResolved"
         />
@@ -2125,9 +2278,47 @@ export default {
           :stale="worklistStale"
           :busy="refreshingWorklist"
           :setting-aside="settingAside"
+          :check-types="checkTypes"
           @load="loadWorklist"
           @set-aside="setAsideItem"
           @navigate="goTo"
+          @open-scope="scopeOpen = true"
+        />
+        <WhatsNew
+          v-if="whatsNewOpen"
+          mode="panel"
+          :data="whatsNew"
+          :api="api"
+          @close="whatsNewOpen = false"
+        />
+        <SupportDialog
+          v-if="supportMode"
+          :data="support"
+          @close="supportMode = ''"
+        />
+        <CheckScopePanel
+          v-if="scopeOpen"
+          :types="checkTypes"
+          :busy="scopeSaving"
+          @close="scopeOpen = false"
+          @save="saveCheckScope"
+        />
+        <!-- Once-per-release highlights, dashboard only — never a site-wide notice.
+             ⭐ FIRST OF THE THREE CARDS (his call, 2026-08-17). It is the only one
+             that is PERISHABLE: it wears "just updated", it is about a change that
+             happened moments ago, and dismissing it stores the version so it never
+             comes back. "Worth a Look Next" below names the same three rooms today
+             as it did last month, and stays until dismissed. A card that matters
+             only right now outranks a card that matters equally on any day.
+             ⛔ No fresh-install conflict to weigh: whats_new() is gated on
+             `agentimus_onboarded`, so a new site gets the wizard, never release
+             notes ({@see \Agentimus\Admin::whats_new()}). -->
+        <WhatsNew
+          v-if="whatsNew.show && tab === 'dashboard'"
+          :data="whatsNew"
+          :api="api"
+          @open-panel="whatsNewOpen = true"
+          @dismiss="whatsNew.show = false"
         />
         <!-- The post-setup map: the rooms a new owner would otherwise never
              find, in priority order. The owner chooses — nothing navigates
@@ -2135,7 +2326,7 @@ export default {
         <section v-if="nextSteps && tab === 'dashboard'" class="ar-card ar-next" aria-label="Worth a look next">
           <div class="ar-next__head">
             <div>
-              <h2 class="ar-next__title">Worth a look next</h2>
+              <h2 class="ar-next__title">Worth a Look Next</h2>
               <p class="ar-next__sub">Setup is done. These three rooms are where Agentimus earns its keep — in priority order.</p>
             </div>
             <button type="button" class="ar-linkbtn" @click="dismissNextSteps">Got it — hide this</button>
@@ -2153,9 +2344,9 @@ export default {
               <span class="ar-next__n" aria-hidden="true">2</span>
               <div class="ar-next__body">
                 <strong>Cloudflare</strong>
-                <p>If Cloudflare fronts your site, connect it under Data sources — you’ll see which AI visitors get served, cached, or turned away before your site ever sees them.</p>
+                <p>If Cloudflare fronts your site, connect it under Data Sources — you’ll see which AI visitors get served, cached, or turned away before your site ever sees them.</p>
               </div>
-              <button type="button" class="ar-btn ar-btn--ghost ar-btn--small" @click="goTo({ tab: 'settings', anchor: 'ar-sec-cloudflare' })">Open Data sources</button>
+              <button type="button" class="ar-btn ar-btn--ghost ar-btn--small" @click="goTo({ tab: 'settings', anchor: 'ar-sec-cloudflare' })">Open Data Sources</button>
             </li>
             <li>
               <span class="ar-next__n" aria-hidden="true">3</span>
@@ -2167,13 +2358,6 @@ export default {
             </li>
           </ol>
         </section>
-        <!-- Once-per-release highlights, dashboard only — never a site-wide notice. -->
-        <WhatsNew
-          v-if="whatsNew.show && tab === 'dashboard'"
-          :data="whatsNew"
-          :api="api"
-          @dismiss="whatsNew.show = false"
-        />
         <!-- The review ask — the server only sets show once the plugin has
              earned it; every answer dismisses (later for a month, the rest
              for good). -->
@@ -2299,6 +2483,22 @@ export default {
           @seen="agentAccessUnseen = 0"
           @flash="flash"
         />
+        <!-- Always mounted, like agent-access: the nav lists it unconditionally,
+             so its hash always has somewhere to land. Fetches on first reveal
+             and re-reads on every return (the freshness rule). -->
+        <IntegrationsPanel
+          v-show="tab === 'integrations'"
+          :api="api"
+          :active="tab === 'integrations'"
+          @flash="flash"
+        />
+        <!-- The ledger beside it: same always-mounted shape, same freshness rule. -->
+        <AnnouncementsPanel
+          v-show="tab === 'announcements'"
+          :api="api"
+          :active="tab === 'announcements'"
+          @flash="flash"
+        />
         <!-- Always mounted: the screen is a room whose tenants each carry
              their own key. The citations tenant is gated by its toggle
              (checks-on), the index and performance cards by their data-source
@@ -2337,12 +2537,14 @@ export default {
           :api="api"
           :active="tab === 'visibility' && visView === 'performance'"
           @navigate="goTo"
+          @polled="refreshSearchOpps"
         />
         <!-- The worklist carved from that same report, directly below it —
              moved here from Readiness (1.36): how search went, then what to
              do about it, one view. It announces its state up so Readiness's
              pointer card can say what waits here without fetching anything. -->
         <SearchOpportunities
+          ref="searchOpps"
           v-show="tab === 'visibility' && visView === 'performance'"
           :api="api"
           :active="tab === 'visibility' && visView === 'performance'"
@@ -2355,6 +2557,7 @@ export default {
           :active="tab === 'about'"
           :version="version"
           :protocol="protocol"
+          :support="support"
           @navigate="goTo"
         />
       </div>

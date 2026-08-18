@@ -436,7 +436,7 @@ export default {
     async confirmReplaceHeld() {
       if (!this.draft) return true;
       return confirm({
-        title: 'Write a new draft?',
+        title: 'Write a New Draft?',
         message: `The new draft replaces the one you're holding.`,
         confirmLabel: 'Write it',
         within: '.ar-drawer__panel',
@@ -570,7 +570,7 @@ export default {
       // Each act states its consequence before it runs; the dialog centers
       // inside the drawer, where the act lives.
       const ok = await confirm({
-        title: 'Revise this draft?',
+        title: 'Revise This Draft?',
         message: 'The revision replaces the current version — one-step Undo brings it back. Nothing is saved to your site yet.',
         confirmLabel: 'Revise',
         within: '.ar-drawer__panel',
@@ -624,7 +624,7 @@ export default {
       const theirs = current && !this.isUntouchedSeed(current);
       if (theirs) {
         const ok = await confirm({
-          title: 'Replace your brief?',
+          title: 'Replace Your Brief?',
           message: `“${p.label}” starts a fresh frame. What you have written here will be replaced.`,
           confirmLabel: 'Replace it',
           cancelLabel: 'Keep mine',
@@ -705,9 +705,25 @@ export default {
             .map((s) => ({ attachment_id: s.attachment_id, after_heading: s.after_heading, alt: s.alt })),
         });
         // The draft is real — nothing left to do here. Straight to the editor,
-        // where the images (and everything else) are worked on.
+        // where the images (and everything else) are worked on. In a NEW TAB
+        // (his call, 2026-08-15), like every other editor link in the plugin:
+        // the screen the author was working on stays where it is.
+        //
+        // The fallback is not optional. This runs after an awaited write, so
+        // the click's transient activation may already have expired and the
+        // browser can refuse the tab — and a created draft must never be left
+        // behind a popup nobody saw. If the tab did not open, this one walks.
         this.clearHeld();
-        window.location.assign(r.post.editUrl);
+        const opened = window.open(r.post.editUrl, '_blank', 'noopener');
+        if (!opened) {
+          window.location.assign(r.post.editUrl);
+          return;
+        }
+        // The tab took the work; this drawer is back to a blank page rather
+        // than showing a draft that has already been created (which would read
+        // as unsaved work and invite a second create).
+        this.writeAnother();
+        this.$emit('flash', 'success', 'Draft created — it opened in a new tab.');
       } catch (e) {
         this.error = (e && e.message) || 'Couldn’t create the draft — please try again.';
         this.step = 'preview'; // The composed draft is still good; only the write failed.
@@ -772,7 +788,7 @@ export default {
               </svg>
             </span>
             <div class="ar-drawer__titles">
-              <h2 id="ar-assist-title" class="ar-drawer__title">Writing assistant</h2>
+              <h2 id="ar-assist-title" class="ar-drawer__title">Writing Assistant</h2>
               <p class="ar-drawer__sub">Describe the {{ typeNoun }} — nothing is saved until you say so.</p>
             </div>
             <!-- When a screen has a way back, it sits with the close — the two
@@ -1012,7 +1028,7 @@ export default {
                          already filtered to one type — it says so above. -->
                     <span v-if="!pick.type && row.typeLabel" class="ar-assist__chip">{{ row.typeLabel }}</span>
                     <span>{{ row.date }}</span>
-                    <span class="ar-assist__postgo" aria-hidden="true">Opens in the editor ↗</span>
+                    <span class="ar-assist__postgo" aria-hidden="true">Opens in the editor</span>
                   </span>
                 </a>
               </div>

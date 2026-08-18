@@ -817,7 +817,7 @@ export default {
              still lands. The citations workbench pair nests INSIDE its own
              tab, as before. -->
         <button type="button" class="ar-subnav__item" :class="{ 'is-active': view === 'performance' }" @click="view = 'performance'"><span class="ar-subnav__icon" aria-hidden="true" v-html="groupIcon('results')"></span>Search</button>
-        <button type="button" class="ar-subnav__item" :class="{ 'is-active': view === 'aisearch' }" @click="view = 'aisearch'"><span class="ar-subnav__icon" aria-hidden="true" v-html="groupIcon('sources')"></span>In the index</button>
+        <button type="button" class="ar-subnav__item" :class="{ 'is-active': view === 'aisearch' }" @click="view = 'aisearch'"><span class="ar-subnav__icon" aria-hidden="true" v-html="groupIcon('sources')"></span>In the Index</button>
         <button type="button" class="ar-subnav__item" :class="{ 'is-active': view === 'citations' }" @click="view = 'citations'"><span class="ar-subnav__icon" aria-hidden="true" v-html="groupIcon('citations')"></span>Citations</button>
       </nav>
       <p class="ar-tabpanel__caption">{{ caption }}</p>
@@ -849,13 +849,13 @@ export default {
               <path d="M31.4 24.5a7 7 0 1 0 7 7C38.4 24 35.8 15.5 30.2 9" />
             </svg>
 
-            <h3 class="ar-work__intro-title">Do AI answers name your site?</h3>
+            <h3 class="ar-work__intro-title">Do AI Answers Name Your Site?</h3>
             <p class="ar-work__intro-lead">
-              Write the questions your site should be the answer to — or let AI suggest
-              a spread — and Agentimus puts them to ChatGPT, Perplexity, Gemini and
-              Claude on a schedule, through your own AI keys. Each answer is graded —
-              mentioned, linked, or a rival named instead — and the verdicts build your
-              history and the “Cited” rung of your score.
+              Write the questions your site should be the answer to, or let AI suggest a
+              set for you. Agentimus then puts them to ChatGPT, Perplexity, Gemini and
+              Claude on a schedule, using your own AI keys. Each answer is graded: you
+              were mentioned, you were linked, or a rival was named instead. Those
+              verdicts build your history and the “Cited” rung of your score.
             </p>
 
             <button type="button" class="ar-btn" @click="setChecks(true)">Set up citation checks</button>
@@ -911,7 +911,7 @@ export default {
           </div>
 
           <div v-if="!hasData" class="agv-empty">
-            <h2>No results yet</h2>
+            <h2>No Results Yet</h2>
             <p>Head to Settings to add a product with a few questions and one AI key, then run your first check.</p>
             <div class="agv-empty__actions">
               <button type="button" class="ar-btn" @click="citView = 'settings'">Go to Settings</button>
@@ -945,7 +945,7 @@ export default {
             </div>
 
             <div class="agv-panel">
-              <h3 class="agv-panel__title">Visibility over time</h3>
+              <h3 class="agv-panel__title">Visibility Over Time</h3>
               <p class="agv-panel__hint">How often AI mentions you, across everything you track — run to run.</p>
               <template v-if="trend.length >= 2">
                 <svg class="agv-spark" viewBox="0 0 460 96" preserveAspectRatio="none">
@@ -973,7 +973,7 @@ export default {
             <section v-for="p in products" :key="p.name" class="agv-panel agv-product">
               <div class="agv-product__head">
                 <h3 class="agv-product__name">{{ p.name || 'Your site' }}</h3>
-                <a v-if="p.domain" class="agv-product__site" :href="'https://' + p.domain" target="_blank" rel="noopener">{{ p.domain }} ↗</a>
+                <a v-if="p.domain" class="agv-product__site" :href="'https://' + p.domain" target="_blank" rel="noopener">{{ p.domain }}</a>
                 <span v-if="p.paused" class="agv-paused-pill">Paused</span>
               </div>
 
@@ -1005,7 +1005,7 @@ export default {
                 </div>
 
                 <div v-if="p.prompts && p.prompts.length" class="agv-product__block">
-                  <h4 class="agv-sub">Question by question</h4>
+                  <h4 class="agv-sub">Question by Question</h4>
                   <div v-for="(q, i) in p.prompts" :key="i" class="agv-prompt">
                     <div class="agv-prompt__q">{{ q.prompt }}</div>
                     <div class="agv-prompt__providers">
@@ -1162,9 +1162,9 @@ export default {
               <strong>Why its own keys, and not your WordPress AI connector?</strong> A visibility check is
               graded on the <strong>sources each assistant cited</strong> in its answer, and it compares
               <strong>several assistants side by side</strong>. WordPress’s shared AI connector hands back the
-              answer text only — the cited sources are dropped — and points at a single provider, so it can’t
-              run this check. Talking to each assistant directly is the only way to see who it cited. (This is
-              also why citation checks work on WordPress older than 7.0, where that connector doesn’t exist.)
+              answer text only, and drops the sources. It also points at a single provider. So it cannot run
+              this check. Talking to each assistant directly is the only way to see who it cited. This is also
+              why citation checks work on WordPress older than 7.0, where that connector does not exist.
             </p>
             <div class="agv-engines">
               <div class="agv-engine agv-engine--head">
@@ -1223,16 +1223,16 @@ export default {
                       aria-label="Dismiss error" v-tip="`Dismiss`">✕</button>
                   </template>
                   <span v-else-if="providersMeta[id].hasKey" class="agv-engine__saved">✓ saved</span>
-                  <a v-else-if="providersMeta[id].helpUrl" :href="providersMeta[id].helpUrl" target="_blank" rel="noopener" class="agv-engine__help">Get a key ↗</a>
+                  <a v-else-if="providersMeta[id].helpUrl" :href="providersMeta[id].helpUrl" target="_blank" rel="noopener" class="agv-engine__help">Get a key</a>
                 </span>
               </div>
             </div>
 
             <p class="ar-card__note ar-card__note--wide">
               <strong>Already added a key under Settings → AI?</strong> You still need one here. WordPress’s shared
-              connectors hand back the answer text only — they drop the list of sources an assistant cited, and those
-              sources are what a visibility check grades. Reading them needs each assistant’s own API, so these keys are
-              kept separate. They stay on your server and are only used to run your checks.
+              connectors hand back the answer text only. They drop the list of sources an assistant cited, and those
+              sources are what a visibility check grades. Reading them needs each assistant’s own API, so these keys
+              are kept separate. They stay on your server, and are only used to run your checks.
             </p>
           </section>
 
@@ -1301,7 +1301,7 @@ export default {
               </div>
             </div>
             <div class="ar-modal__actions agv-err__actions">
-              <a v-if="errorDialog.helpUrl" :href="errorDialog.helpUrl" target="_blank" rel="noopener" class="ar-btn ar-btn--ghost agv-btn-sm">Get a key ↗</a>
+              <a v-if="errorDialog.helpUrl" :href="errorDialog.helpUrl" target="_blank" rel="noopener" class="ar-btn ar-btn--ghost agv-btn-sm">Get a key</a>
               <button type="button" class="ar-btn ar-btn--ghost agv-btn-sm" :disabled="errorTesting" @click="testKey(errorDialog.id)">{{ errorTesting ? 'Testing…' : 'Test again' }}</button>
               <button type="button" class="ar-btn agv-btn-sm" :disabled="errorTesting" @click="closeError">Close</button>
             </div>

@@ -57,6 +57,7 @@ final class Admin {
 		// Native admin-footer text + version, on our own screens ONLY (the
 		// scoped WordPress convention WooCommerce and others follow — we never
 		// touch the global admin footer or any unrelated screen).
+		add_filter( 'admin_body_class', array( $this, 'scheme_body_class' ) );
 		add_filter( 'admin_footer_text', array( $this, 'admin_footer_text' ) );
 		add_filter( 'update_footer', array( $this, 'admin_footer_version' ), 15 );
 
@@ -99,7 +100,20 @@ final class Admin {
 			self::SLUG,
 			array( $this, 'render' ),
 			$this->menu_icon_uri(),
-			81
+			/**
+			 * Where the menu sits. Just above Posts — his call: this is a screen
+			 * an owner opens daily, and at 81 it sat below Settings where nobody
+			 * looks twice.
+			 *
+			 * ⚠️ A STRING, and fractional on purpose. Menu positions are array
+			 * keys: a plain integer that another plugin already used REPLACES it,
+			 * and the loser is whichever registered second — a silent way to
+			 * delete somebody else's menu. A fraction nobody else is likely to
+			 * pick avoids the collision entirely.
+			 *
+			 * @param string $position add_menu_page position.
+			 */
+			(string) apply_filters( 'agentimus_menu_position', '4.9127' )
 		);
 	}
 
@@ -112,7 +126,28 @@ final class Admin {
 	 * @return string
 	 */
 	private function menu_icon_uri() {
-		$svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#a7aaad" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.6" y="2.6" width="18.8" height="18.8" rx="5.4"/><path d="M8.4 16.6 12 8 15.6 16.6"/><path d="M9.9 13.6H14.1"/></svg>';
+		// ⚠️ Stroke 2.1, not 1.7. Its neighbours in a real sidebar are SOLID
+		// glyphs, and a hairline outline beside them has roughly a third of the
+		// ink — it reads as disabled rather than as quiet, whatever colour it is
+		// given (his catch, 2026-08-18, with FluentCart sitting above it).
+		//
+		// ⛔ The crossbar is NOT in here. This shape is masked, so it can only
+		// ever be one colour; the gold bar is painted separately by
+		// {@see menu_icon_style()} so the brand keeps one note of its own.
+		$svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="2.2" width="19.6" height="19.6" rx="5.6"/><path d="M8.1 17 12 7.4 15.9 17"/></svg>';
+		return 'data:image/svg+xml;base64,' . base64_encode( $svg );
+	}
+
+	/**
+	 * The brand's gold crossbar, painted over the masked mark.
+	 *
+	 * One colour that survives every scheme and every state, so the item is
+	 * findable at a glance without opting out of the sidebar's own language.
+	 *
+	 * @return string
+	 */
+	private function menu_bar_uri() {
+		$svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.4 13.2H14.6" stroke="#e0b24c" stroke-width="2.1" stroke-linecap="round"/></svg>';
 		return 'data:image/svg+xml;base64,' . base64_encode( $svg );
 	}
 
@@ -152,12 +187,24 @@ final class Admin {
 		$sel    = '#adminmenu #toplevel_page_' . self::SLUG;
 		$handle = self::HANDLE . '-menu';
 
+		$bar = $this->menu_bar_uri();
+
+		// ⚠️⚠️ `currentColor`, NEVER a literal. This used to hardcode
+		// rgba(240,246,252,.6) at rest and #fff on hover — two values invented
+		// for the default scheme and applied to all nine. On a light admin scheme
+		// a 60%-white icon is very nearly invisible, and on every scheme the
+		// hover/current transition was ours rather than WordPress's.
+		//
+		// WordPress already sets `color` on this exact pseudo-element, per scheme
+		// AND per state, for its own dashicons. Inheriting it means the mark
+		// dims, brightens and recolours in step with every other icon in the
+		// sidebar for free — which is what makes it look native rather than
+		// switched off. ⛔ Do not "fix" this back to a colour value.
 		$css = $sel . ' .wp-menu-image{background-image:none!important;position:relative}'
-			. $sel . ' .wp-menu-image::before{content:"";position:absolute;inset:0;background-color:rgba(240,246,252,.6);-webkit-mask:url("' . $uri . '") center/21px no-repeat;mask:url("' . $uri . '") center/21px no-repeat}'
-			. $sel . ':hover .wp-menu-image::before,'
-			. $sel . '.current .wp-menu-image::before,'
-			. $sel . '.wp-has-current-submenu .wp-menu-image::before,'
-			. $sel . '.opensub .wp-menu-image::before{background-color:#fff}';
+			. $sel . ' .wp-menu-image::before{content:"";position:absolute;inset:0;background-color:currentColor;-webkit-mask:url("' . $uri . '") center/21px no-repeat;mask:url("' . $uri . '") center/21px no-repeat}'
+			// The gold bar rides on top, painted rather than masked, so it keeps
+			// its colour while everything under it follows the scheme.
+			. $sel . ' .wp-menu-image::after{content:"";position:absolute;inset:0;background:url("' . $bar . '") center/21px no-repeat}';
 
 		wp_register_style( $handle, false, array(), AGENTIMUS_VERSION );
 		wp_enqueue_style( $handle );
@@ -450,6 +497,30 @@ final class Admin {
 	 *
 	 * @return string CSS custom-property rule, or '' (default scheme / opted out).
 	 */
+	/**
+	 * Stamp the active colour scheme's OWN surface colour onto <body>, as
+	 * `agentimus-scheme-363b3f`.
+	 *
+	 * A dark dialect in schemes.css can then key off the colour WordPress
+	 * actually serves instead of off a slug that outlives its palette. The
+	 * owner has both Midnights in front of him: heera.it's older WordPress
+	 * registers #363b3f, WP 7.1 registers #333c42, and the right dark for one
+	 * is the wrong dark for the other.
+	 *
+	 * A dialect that no longer matches simply stops applying and the base dark
+	 * takes over — which is the correct outcome for an unknown palette, and
+	 * means a future retune degrades quietly instead of painting a night that
+	 * was mixed for a colour nobody is wearing any more.
+	 *
+	 * @param string $classes Space-separated classes from core.
+	 * @return string
+	 */
+	public function scheme_body_class( $classes ) {
+		$hex = SchemeInk::active_surface();
+
+		return '' === $hex ? $classes : trim( $classes . ' agentimus-scheme-' . substr( $hex, 1 ) );
+	}
+
 	private function scheme_css() {
 		/**
 		 * Filter whether the app adopts the admin colour scheme.
@@ -545,36 +616,44 @@ final class Admin {
 			'show'    => $show,
 			'items'   => array(
 				array(
-					'title' => 'Findings — one front door for what needs you',
-					'text'  => 'The score could read 99 and "Excellent" while five separate screens quietly held work you had never seen. Findings gathers all of it into one ranked list — pages losing a click they already earn, plus anything the setup checks caught — ordered by what each one actually costs you, and every row carries the button that lands on the fix. It sits in the bar with its own count, and that count only ever measures work you can do something about; anything merely waiting on a later report gets a quiet dot instead.',
+					'title' => 'Agentimus Can Tell You When Something Happens',
+					'text'  => 'Send its reports to Telegram, Slack, Discord, a Google Sheet, or any address of your own. Choose the moments you care about — a new finding, a bot you have not seen before, the weekly digest — and they arrive where you already look. Every service stays yours: your bot, your channel, your sheet. Agentimus keeps no account of its own, and nothing is sent until you switch it on.',
 				),
 				array(
-					'title' => 'Page-builder pages tell the truth',
-					'text'  => 'On a page Elementor or Beaver Builder owns, the visible body never lived in the WordPress content — so the .md twin, the description fallback and the readability grade could all read a body no visitor sees. Every machine surface now asks the builder for the real rendered page, and an agent trying to replace the body of a builder-owned page is refused with the reason and the fields that do work there. Divi, Bricks, Oxygen, WPBakery and SiteOrigin pages get the same write protection.',
+					'title' => 'Announce a New Post by Itself',
+					'text'  => 'Write the post, and Agentimus offers the words for X and LinkedIn. You approve them, or you edit them first. Each connection is an app you own, so the post comes from you and not from us. A ledger shows what went out, what is still queued, and what failed — and anything that failed says why.',
 				),
 				array(
-					'title' => 'The Dashboard says what your site runs',
-					'text'  => 'Four panels state every system\'s standing in one look — the doors agents use, the signals you announce, what search shows, and what your writing holds — each led by one number, each ending in the link that opens the full screen. The numbers are the same ones the nav and the screens already show, so the card can never disagree with the report it points into; a switched-off system is stated rather than hidden, because off is information.',
+					'title' => 'Your Plugins Describe Themselves to AI Assistants',
+					'text'  => 'A WooCommerce store says it sells products. FluentCart, FluentCommunity and Fluent Support say what they hold, and Easy Digital Downloads joins them. The screen also names the plugins that keep everything behind a login: those have nothing to pass on, and saying so is more use than leaving them off the list. You can switch off anything you would rather not announce, even when the plugin that added it wants it on.',
 				),
 				array(
-					'title' => 'Pages splitting one search are now a finding',
-					'text'  => 'The engine can only send a search to one page at a time, so when several of your pages keep appearing for the same query they take turns — and every turn a weaker page takes is a click the strong one loses. Findings names the heaviest splits, and Visibility → Search lists each one with the page that earns the click stated outright and one decision on every other: point it at the winner, or set it aside. Asserted only from the engine\'s own numbers — thin data never accuses a page.',
+					'title' => 'Your Content Checks Everything You Publish',
+					'text'  => 'It used to read posts and pages and nothing else, whatever your site was made of — so a shop\'s products were never looked at. Now it covers everything you publish, and a gear on Your Content says which kinds and lets you change it. Products are checked for the searches they are found for, but never graded as writing: a product page is short on purpose, so "this needs more substance" would be the wrong advice on one.',
 				),
 				array(
-					'title' => 'Light and dark, and your device decides',
-					'text'  => 'The toggle shows the mode you are switching to. Dark is a hand-tuned palette rather than an inverted light one, and it speaks your WordPress admin colour scheme\'s own dialect, so it sits with the rest of your admin instead of fighting it. A choice you make by hand holds until your system next changes; after that your device\'s own rhythm wins again, silently.',
+					'title' => 'The Optimized Score Reads Your Whole Site',
+					'text'  => 'It used to read your 25 most recently edited posts and call that the site. On most sites this number will move now, and the list of pages worth fixing will be longer than it was. The pages were always there; nothing was looking at them. Two screens also stopped disagreeing: Your Content and the front door read one count.',
 				),
 				array(
-					'title' => 'The search worklist moved to its numbers',
-					'text'  => 'Search Opportunities — the list that turns Search Console figures into to-dos — now sits directly under the search report it reads from, on Visibility → Search, instead of at the bottom of Readiness. Readiness keeps a pointer to it. How search went, then what to do about it, in one view.',
+					'title' => 'Every Page Gets Read, Not Only the Recent Ones',
+					'text'  => 'Editing a page used to push it ahead of pages nobody had ever looked at, so on a busy site the oldest content could wait forever. First reads come first now. Once everything has been read, the oldest verdicts are refreshed quietly in the background — a few an hour, so a small host never feels it.',
 				),
 				array(
-					'title' => 'Bing counted daily, and Analytics on the key you already have',
-					'text'  => 'Bing\'s human traffic now carries a day-by-day series with a week-on-week trend and your site\'s true totals — its query endpoints only report weekly buckets, so the daily numbers come from the traffic-stats endpoint instead. You can also ask Bing about a single page on the spot. And if Google Search Console is connected, Analytics can read visitor numbers from that same key, fetching the first ones right away rather than tomorrow.',
+					'title' => 'Suggestions You Can Put Away',
+					'text'  => 'Anything filed under "when you have time" can be dismissed. You get a count of what you put away and a way to bring each one back. Nothing that costs you something can be hidden.',
 				),
 				array(
-					'title' => 'People and machines, never added together',
-					'text'  => 'Every data surface now says which one it is counting. The AI traffic screen is Visitors, its cards say "people", and a page view is no longer called a read. The request log is the machine side, Visitors is the human side, the dashboard states both — and the two are never summed, because they are not the same thing.',
+					'title' => 'Get Help, Report an Issue, and This Page Whenever You Want It',
+					'text'  => 'The More menu now has both doors. Get Help opens the WordPress support forum. Report an Issue opens the right form on GitHub with your setup already filled in, so the first reply is an answer instead of a question. These release notes live there too — they used to disappear the moment you dismissed the card, and the changelog went with them.',
+				),
+				array(
+					'title' => 'The Editor Panel Speaks to Search Engines Too',
+					'text'  => 'It used to be called AI Readability. Twelve of its fourteen checks are ones a classic SEO tool runs as well — thin content, headings and their order, image alt text, reading ease, freshness — so it is called Readability now and says who each check is for. Two checks are new: alt text that is only a file name no longer counts as a description, and your featured image is checked for one as well. Every row that names a problem now says where on the page it is, and quotes the words to look for.',
+				),
+				array(
+					'title' => 'Discovery Says Only What Is True',
+					'text'  => 'A job that needs a sign-in is no longer described as needing none. A capability with three owners names all three. A group of jobs wears the name its vendor gave it, and where a vendor holds something back, Agentimus holds it back too. The screen also asks each door as a stranger would, before calling it open.',
 				),
 			),
 		);
@@ -596,6 +675,15 @@ final class Admin {
 	}
 
 	private function bootstrap_data() {
+		// ⭐ Before anything below reads the checking scope. A content type this
+		// site has never decided about gets its default here — on, unless it is
+		// large enough that reading it should be the owner's own call — so the
+		// panel, the readiness card and the score all describe one settled state
+		// rather than three views of a decision still being made. Runs an
+		// array_diff on each load of THIS screen and nothing more; the counts
+		// behind the size guard are taken only for a genuinely new type.
+		Content::note_new_checkable_types( $this->settings );
+
 		return array(
 			'restUrl'     => esc_url_raw( rest_url( Rest::NAMESPACE ) ),
 			'nonce'       => wp_create_nonce( 'wp_rest' ),
@@ -633,6 +721,14 @@ final class Admin {
 			// knowing something true about the site rather than an empty panel
 			// with a button on it.
 			'worklistPreview' => ( new Worklist( $this->settings ) )->preview(),
+			// What the gear on Your Content opens: which kinds of content are
+			// read for the owner, and which cannot be.
+			'checkTypes'  => $this->check_post_type_cards(),
+			// The two doors out: Get Help (the forum) and Report an Issue
+			// (GitHub). Composed here rather than fetched, so the dialogs open
+			// with the facts already true — and so the block the owner READS is
+			// the same string the URL carries.
+			'support'     => Support::payload(),
 			'discovery'   => Discovery\Hub::data( $this->settings, Discovery\Registry::instance() ),
 			'restNamespacesDetected' => Discovery\Adapters\RestApi::detected(),
 			'entityTypes'   => $this->settings->entity_types(),
@@ -893,6 +989,67 @@ final class Admin {
 				'taxonomies' => array_values( array_unique( $taxes ) ),
 			);
 		}
+		return $out;
+	}
+
+	/**
+	 * The CHECKING scope, for the gear on Your Content: every content type this
+	 * site could read for the owner, whether it is being read, and how much of it
+	 * there is.
+	 *
+	 * ⚠️ Two different questions live on two screens and must not be confused.
+	 * Settings → Content Types curates what LEAVES the site. This decides what
+	 * the plugin READS for the owner, publishes nothing, and therefore defaults
+	 * to everything eligible. {@see Content::check_post_types()}
+	 *
+	 * `blocked` types are shown with their reason rather than omitted: a type
+	 * that is simply missing reads as a bug, and the one thing an owner cannot
+	 * do is ask about something they were never shown.
+	 *
+	 * @return array<int,array{slug:string,label:string,source:string,count:int,on:bool,blocked:string}>
+	 */
+	private function check_post_type_cards() {
+		$eligible = Content::checkable();
+		$on       = Content::check_post_types();
+		$out      = array();
+
+		foreach ( $eligible as $slug ) {
+			$is_on = in_array( $slug, $on, true );
+			$out[] = array(
+				'slug'    => $slug,
+				'label'   => Content::label( $slug ),
+				'source'  => Content::source( $slug ),
+				'count'   => Content::published_count( $slug ),
+				'on'      => $is_on,
+				// Why this one starts off — a big catalogue, or a type its own
+				// plugin keeps out of site search. Only ever shown on an unticked
+				// card: an owner who has ticked it anyway has settled the question
+				// and does not need it re-argued every time they open the panel.
+				'note'    => $is_on ? '' : Content::check_default_off_reason( $slug ),
+				'blocked' => '',
+			);
+		}
+
+		// Public, reachable, and still not checkable. Only attachments land here
+		// — shown rather than omitted, because "why isn't my media in this list"
+		// is a question the panel should answer before it is asked.
+		foreach ( get_post_types( array( 'public' => true ), 'names' ) as $slug ) {
+			if ( in_array( (string) $slug, $eligible, true ) ) {
+				continue;
+			}
+			$out[] = array(
+				'slug'    => (string) $slug,
+				'label'   => Content::label( (string) $slug ),
+				'source'  => Content::source( (string) $slug ),
+				'count'   => 0,
+				'on'      => false,
+				'note'    => '',
+				'blocked' => 'attachment' === (string) $slug
+					? __( 'Media files have no page of their own to read.', 'agentimus' )
+					: __( 'This kind of content has no page an answer engine could read.', 'agentimus' ),
+			);
+		}
+
 		return $out;
 	}
 

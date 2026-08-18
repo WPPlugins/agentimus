@@ -11,7 +11,7 @@
  * crawler gets in. Fetches /bing/summary on every reveal (a connect or an
  * overnight poll must show without a page reload).
  *
- * Off state = one quiet pointer card at Settings → Data sources. No form
+ * Off state = one quiet pointer card at Settings → Data Sources. No form
  * here: the key has exactly one home.
  */
 import { formatDate, relTimeShort } from '../js/wpDate.js';
@@ -274,13 +274,13 @@ export default {
     </section>
     <!-- Off: one quiet pointer, no form, no nagging. -->
     <section v-else-if="!connected" class="ar-card ar-card--muted">
-      <h2 class="ar-card__title">In Bing's index <span class="ar-card__tag">Off</span></h2>
+      <h2 class="ar-card__title">In Bing's Index <span class="ar-card__tag">Off</span></h2>
       <p class="ar-card__lead ar-bing__offlead">
         Bing is the index ChatGPT search reads today — Copilot too. Connect it and this card
         shows how much of your site that index holds, and warns you when something keeps
         Bing's crawler out.
         <button type="button" class="ar-linkbtn" @click="goSettings">
-          Connect Bing in Settings → Data sources
+          Connect Bing in Settings → Data Sources
         </button>
       </p>
     </section>
@@ -292,14 +292,14 @@ export default {
           <p class="ar-edge-pin__title">{{ c.title }}</p>
           <p class="ar-edge-pin__body">{{ c.body }}</p>
           <div class="ar-edge-pin__actions">
-            <a class="ar-linkbtn" :href="c.url" target="_blank" rel="noopener">Take a look →</a>
+            <a class="ar-linkbtn" :href="c.url" target="_blank" rel="noopener">Take a look</a>
           </div>
         </div>
       </div>
 
       <section class="ar-card">
         <div class="ar-card__titlewrap">
-          <h2 class="ar-card__title">In Bing's index <span class="ar-card__tag">last {{ summary.days }} days</span></h2>
+          <h2 class="ar-card__title">In Bing's Index <span class="ar-card__tag">Last {{ summary.days }} days</span></h2>
           <RefreshCrank
             :busy="loading"
             :aria-label="loading ? 'Re-reading Bing index data…' : 'Re-read Bing index data'"
@@ -440,7 +440,7 @@ export default {
              where it can be seen instead of skimmed past. -->
         <p class="ar-card__note ar-cf-note">
           Numbers come from
-          <a class="ar-gidx__gsc" :href="wmtHomeLink" target="_blank" rel="noopener">Bing Webmaster Tools ↗</a>,
+          <a class="ar-gidx__gsc" :href="wmtHomeLink" target="_blank" rel="noopener">Bing Webmaster Tools</a>,
           one poll a day, kept in your own database —
           your history keeps growing where Bing's own window ends.
         </p>

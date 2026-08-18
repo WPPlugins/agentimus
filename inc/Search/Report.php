@@ -37,18 +37,33 @@ final class Report {
 				'connected' => $bing->connected(),
 				'hasData'   => $bing->connected() && Table::has_rows( 'bing' ),
 				'lastError' => (string) $bing->get( 'last_query_error', '' ),
-				// Bing has no query×page report: page detail costs one HTTP call per
-				// page, so the poll takes the busiest few. Every page-level figure
-				// downstream is therefore scoped to those, and a screen that doesn't
-				// say so is presenting a sample as the whole site.
-				'pageCap'   => \Agentimus\Bing\Module::QUERY_TOP_PAGES,
+				// ⚠️ ZERO SINCE THE ROTATION LANDED, and the change matters.
+				// This used to be 10, meaning "page detail exists for your ten
+				// busiest pages and nowhere else, for ever" — because the poll
+				// asked about the same ten every day and the write erased the
+				// rest. Bing is now worked through a few pages at a time until
+				// every page has been asked about, so no fixed cap applies. What
+				// replaces it is not one number but two: how many pages have been
+				// asked about, and how many are still waiting.
+				// ⛔ The asked/waiting counts do NOT belong here, tempting as it is:
+				// source_state() is called on nearly every screen read, and two
+				// COUNT queries on a hot path is a real cost for a figure only one
+				// or two screens ever print. They are gathered where they are used
+				// {@see \Agentimus\Worklist::payload()} instead.
+				'pageCap'   => 0,
+				// Rows the last poll could not keep, because the store holds only
+				// so many. This belongs HERE and not in the connection's own view:
+				// it is a fact about the data we hold, not about the connection.
+				'dropped'   => (int) $bing->get( 'dropped_rows', 0 ),
 			),
 			'google' => array(
 				'connected' => $google->connected(),
 				'hasData'   => $google->connected() && Table::has_rows( 'google' ),
 				'lastError' => (string) $google->get( 'last_error', '' ),
-				// Google reports query×page directly — no per-page cap.
+				// Google reports query×page directly — no per-page cap, and every
+				// page it knows about arrives in one report, so nothing waits.
 				'pageCap'   => 0,
+				'dropped'   => (int) $google->get( 'dropped_rows', 0 ),
 			),
 		);
 
@@ -68,16 +83,41 @@ final class Report {
 	/**
 	 * How many pages the ACTIVE source can speak about, or 0 for "all of them".
 	 *
-	 * Every page-level figure in this plugin — a worklist row, a page's focus, a
-	 * coverage verdict — is drawn from the one source {@see source_state()} picks.
-	 * On Bing that source knows about {@see \Agentimus\Bing\Module::QUERY_TOP_PAGES}
-	 * pages and no more, so "no searches have reached this page" is only true for
-	 * pages inside that sample; outside it, the honest sentence is "Bing doesn't
-	 * report this one". Screens that cannot tell those apart present a sample as
-	 * the whole site, which is the one thing this card set exists to avoid.
+	 * ⚠️ NOW ALWAYS 0, and kept only so the screens that branch on it keep taking
+	 * their "no sampling" path. It used to answer 10 for Bing, because the poll
+	 * asked about the ten busiest pages and erased every other page's rows on
+	 * each run — a sample that could never grow. Bing is now worked through a few
+	 * pages per poll until all of them have been asked about, so no page is
+	 * permanently outside anything.
+	 *
+	 * The question this used to answer badly — "is this page blank because it has
+	 * no searches, or because nobody asked?" — is now answered exactly, per page,
+	 * by {@see \Agentimus\Search\Asks}. Screens should move to that; the branches
+	 * still reading this go quiet on their own in the meantime, because a cap of
+	 * zero means "no cap".
 	 *
 	 * @return int Pages covered, or 0 when the source reports every page.
 	 */
+	/**
+	 * How many of the site's pages the ACTIVE source has not been asked about yet.
+	 *
+	 * Only Bing can be waiting on anything: it answers about one page per
+	 * request, so its page-level detail fills in over days. Google reports every
+	 * page it knows about in one report, so nothing is ever pending.
+	 *
+	 * ⚠️ Costs a COUNT, so it is called by the one or two screens that print it,
+	 * never from {@see source_state()} — which nearly every screen read touches.
+	 *
+	 * @return int
+	 */
+	public static function waiting_pages() {
+		$state = self::source_state();
+		if ( 'bing' !== (string) $state['source'] ) {
+			return 0;
+		}
+		return Asks::waiting( 'bing' );
+	}
+
 	public static function page_cap() {
 		$state  = self::source_state();
 		$source = (string) $state['source'];
@@ -290,6 +330,11 @@ final class Report {
 			'seenNotClicked' => array(),
 			'collisions'     => array(),
 			'collisionsTotal' => 0,
+			// How many measured pages this report is NOT speaking about, because
+			// their content type is switched off for checking. An absence has to
+			// name itself: rows quietly vanishing from a worklist is how somebody
+			// concludes their traffic did.
+			'outOfScope'     => 0,
 		);
 
 		$connected = $state['sources']['bing']['connected'] || $state['sources']['google']['connected'];
@@ -304,7 +349,23 @@ final class Report {
 		$all        = $core->all();
 		$aside      = ( isset( $all['search_ignored'] ) && is_array( $all['search_ignored'] ) ) ? array_map( 'intval', $all['search_ignored'] ) : array();
 		$aside_urls = ( isset( $all['search_ignored_urls'] ) && is_array( $all['search_ignored_urls'] ) ) ? array_map( 'strval', $all['search_ignored_urls'] ) : array();
-		$report     = Opportunities::build( Table::snapshot( $state['source'] ), $aside, $aside_urls );
+
+		// ⭐ ONE SCOPE for the whole screen. These worklists used to answer to
+		// nothing: an owner could switch Products off, watch Your Content stop
+		// listing them, and still be told here that a product was one push from
+		// page one. Two universes on one screen, with nothing on it explaining
+		// the difference — the same fault as the counts that disagreed.
+		//
+		// ⛔ NOT the performance report, which is next door and stays whole. That
+		// one reports the traffic a site actually got; hiding real numbers because
+		// of a preference about what to WORK ON would be a different lie.
+		//
+		// Read once and shared with the collision pass below — it used to take the
+		// same snapshot twice.
+		$scoped     = self::in_check_scope( Table::snapshot( $state['source'] ) );
+		$rows       = $scoped['rows'];
+		$out['outOfScope'] = $scoped['dropped'];
+		$report     = Opportunities::build( $rows, $aside, $aside_urls );
 		$has_work = $report['counts']['opportunities'] > 0;
 
 		$out['state']          = $has_work ? 'ready' : ( $report['judged'] ? 'clear' : 'too_thin' );
@@ -340,11 +401,85 @@ final class Report {
 		// list, so a page parked on the Optimize ledger stops being counted
 		// against a search here too. The wire carries the heaviest few; the
 		// total says what was held back (no silent caps).
-		$collisions             = Collisions::build( Table::snapshot( $state['source'] ), $aside, $aside_urls );
+		$collisions             = Collisions::build( $rows, $aside, $aside_urls );
 		$out['collisionsTotal'] = count( $collisions );
 		$out['collisions']      = array_map( array( Collisions::class, 'wire' ), array_slice( $collisions, 0, 5 ) );
 
 		return $out;
+	}
+
+	/**
+	 * Keep only the measured rows this site is actually checking.
+	 *
+	 * ⭐ A row with NO post behind it always stays — the home page, an archive, a
+	 * permalink that has since gone. No content type governs those, so a decision
+	 * about content types cannot speak for them, and dropping them would hide the
+	 * one page most sites care about most.
+	 *
+	 * ⚠️ Costs NOTHING on the ordinary site. When every checkable type is checked
+	 * — the default, and what most sites will always run — this returns the rows
+	 * untouched without asking the database anything. The one query it can run is
+	 * a single indexed lookup of the distinct page ids in the snapshot, not one
+	 * per row.
+	 *
+	 * ⭐ PUBLIC because the admin's own route builds its report from a second
+	 * snapshot of its own ({@see \Agentimus\Search\Rest::report()}). One filter,
+	 * two callers: a copy of this rule that drifted would put the owner's screen
+	 * and an assistant's answer in disagreement about which pages exist.
+	 *
+	 * @param array $rows Snapshot rows.
+	 * @return array{rows:array,dropped:int}
+	 */
+	public static function in_check_scope( array $rows ) {
+		$checked = \Agentimus\Content::check_post_types();
+		$all     = \Agentimus\Content::checkable();
+		sort( $checked );
+		sort( $all );
+		if ( $checked === $all ) {
+			return array( 'rows' => $rows, 'dropped' => 0 );
+		}
+
+		$ids = array();
+		foreach ( $rows as $row ) {
+			$id = isset( $row['page_id'] ) ? (int) $row['page_id'] : 0;
+			if ( $id > 0 ) {
+				$ids[ $id ] = true;
+			}
+		}
+		if ( ! $ids ) {
+			return array( 'rows' => $rows, 'dropped' => 0 );
+		}
+
+		global $wpdb;
+		$ids   = array_map( 'intval', array_keys( $ids ) );
+		$in    = implode( ',', $ids );
+		$types = (array) $wpdb->get_results( // phpcs:ignore WordPress.DB.PreparedSQL.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- ids cast to int above.
+			"SELECT ID, post_type FROM {$wpdb->posts} WHERE ID IN ($in)",
+			ARRAY_A
+		);
+		$map = array();
+		foreach ( $types as $row ) {
+			$map[ (int) $row['ID'] ] = (string) $row['post_type'];
+		}
+
+		$kept    = array();
+		$dropped = array();
+		foreach ( $rows as $row ) {
+			$id = isset( $row['page_id'] ) ? (int) $row['page_id'] : 0;
+			// Unknown id → keep. A row we cannot resolve is not a row we know to
+			// be out of scope, and guessing "exclude" would silently delete a page
+			// from the owner's worklist on the strength of a missing join.
+			if ( $id < 1 || ! isset( $map[ $id ] ) || in_array( $map[ $id ], $checked, true ) ) {
+				$kept[] = $row;
+				continue;
+			}
+			$dropped[ $id ] = true;
+		}
+
+		// PAGES held back, not rows: one page can hold a dozen query rows, and
+		// "12 pages are not being checked" beside a site with two products would
+		// read as a miscount.
+		return array( 'rows' => $kept, 'dropped' => count( $dropped ) );
 	}
 
 	/**

@@ -15,7 +15,7 @@
  * is invisible — just quiet.
  * Presence, not traffic (traffic lives one card down in Search Performance).
  *
- * Off state = one quiet pointer at Settings → Data sources. No form here.
+ * Off state = one quiet pointer at Settings → Data Sources. No form here.
  */
 import { formatDate, relTimeShort } from '../js/wpDate.js';
 import RefreshCrank from './RefreshCrank.vue';
@@ -603,7 +603,7 @@ export default {
         Search Console and this card checks every day that your key pages — homepage,
         busiest pages, newest posts — are actually in it.
         <button type="button" class="ar-linkbtn" @click="goSettings">
-          Connect Google in Settings → Data sources
+          Connect Google in Settings → Data Sources
         </button>
       </p>
     </section>
@@ -619,11 +619,10 @@ export default {
         />
       </div>
       <p class="ar-card__lead">
-        Whether Google's index holds this site's pages — not how they rank or earn
-        (that's Search Performance below), just whether they're in. Everything finds
-        pages through this one index: classic Google Search that people use, and the
-        AI surfaces (AI Overviews, AI Mode, Gemini) alike — fixing a page here helps
-        both audiences at once.
+        Whether Google’s index holds this site’s pages. Not how they rank or earn — that
+        is Search Performance below — only whether they are in. Everything finds pages
+        through this one index: the classic Google Search people use, and the AI surfaces
+        (AI Overviews, AI Mode, Gemini). So fixing a page here helps both audiences at once.
       </p>
 
       <div class="ar-mcp-rail" data-state="running">
@@ -730,7 +729,7 @@ export default {
                   <span class="ar-gidx__door">
                     <button type="button" class="ar-linkbtn ar-gidx__recheck" :disabled="!!checkingUrl" @click="recheckUrl(r.url)">{{ checkLabel(r.url) }}</button>
                     <span v-if="r.gscLink" class="ar-gidx__doorsep" aria-hidden="true">·</span>
-                    <a v-if="r.gscLink" class="ar-gidx__gsc" :href="r.gscLink" target="_blank" rel="noopener" @click="noteOpened(r)">Open in Search Console ↗</a>
+                    <a v-if="r.gscLink" class="ar-gidx__gsc" :href="r.gscLink" target="_blank" rel="noopener" @click="noteOpened(r)">Open in Search Console</a>
                     <span v-if="r.openedAt" class="ar-gidx__opened">console opened {{ day(r.openedAt) }}</span>
                   </span>
                   <span class="ar-gidx__chip is-ok">On Google</span>
@@ -787,7 +786,7 @@ export default {
                   <span class="ar-gidx__door">
                     <button type="button" class="ar-linkbtn ar-gidx__recheck" :disabled="!!checkingUrl" @click="recheckUrl(r.url)">{{ checkLabel(r.url) }}</button>
                     <span v-if="r.gscLink" class="ar-gidx__doorsep" aria-hidden="true">·</span>
-                    <a v-if="r.gscLink" class="ar-gidx__gsc" :href="r.gscLink" target="_blank" rel="noopener" @click="noteOpened(r)">Open in Search Console ↗</a>
+                    <a v-if="r.gscLink" class="ar-gidx__gsc" :href="r.gscLink" target="_blank" rel="noopener" @click="noteOpened(r)">Open in Search Console</a>
                     <span v-if="r.openedAt" class="ar-gidx__opened">console opened {{ day(r.openedAt) }}</span>
                   </span>
                   <span class="ar-gidx__chip" :class="verdictClass(r)">{{ verdictLabel(r) }}</span>
@@ -837,7 +836,7 @@ export default {
         <div class="ar-gidx__facts">
           <p class="ar-gidx__sitemap">
             The complete list, every state, lives in
-            <a v-if="gscPagesLink" class="ar-gidx__gsc" :href="gscPagesLink" target="_blank" rel="noopener">Search Console's Pages report ↗</a>
+            <a v-if="gscPagesLink" class="ar-gidx__gsc" :href="gscPagesLink" target="_blank" rel="noopener">Search Console's Pages report</a>
             — the group counts above are complete.
           </p>
           <p v-if="sitemapNote" class="ar-gidx__sitemap" :class="{ 'is-warn': sitemapNote.warn }">
@@ -868,7 +867,7 @@ export default {
                     </span>
                     <span class="ar-gidx__crawl">{{ lookupOut.row.lastCrawl ? `visited ${day(lookupOut.row.lastCrawl)}` : (lookupOut.row.error ? '' : 'never visited') }}</span>
                     <span class="ar-gidx__door">
-                      <a v-if="lookupOut.row.gscLink" class="ar-gidx__gsc" :href="lookupOut.row.gscLink" target="_blank" rel="noopener" @click="noteOpened(lookupOut.row)">Open in Search Console ↗</a>
+                      <a v-if="lookupOut.row.gscLink" class="ar-gidx__gsc" :href="lookupOut.row.gscLink" target="_blank" rel="noopener" @click="noteOpened(lookupOut.row)">Open in Search Console</a>
                       <span v-if="lookupOut.row.openedAt" class="ar-gidx__opened">console opened {{ day(lookupOut.row.openedAt) }}</span>
                     </span>
                     <span class="ar-gidx__chip" :class="verdictClass(lookupOut.row)">{{ verdictLabel(lookupOut.row) }}</span>
@@ -897,7 +896,7 @@ export default {
               </p>
             </template>
             <p class="ar-gidx__lookuphint">
-              Answers come from the stored daily checks, not a live call — this is
+              Answers come from the stored daily checks, not a live call. This is
               your own record of what Google said, not a new question to Google.
               A page not checked yet says so. When the stored answer isn't fresh
               enough, <strong>Re-check</strong> on the answer asks Google live,

@@ -33,6 +33,11 @@ export default {
       search: null,
       searchPick: '', // The engine the owner chose; '' = let the server pick the richer one.
       busySearchIgnore: 0, // Post id mid-flight in the search worklist's own set-aside.
+      // Which groups the owner has opened or closed by hand, keyed by the
+      // group's own key — NEVER by index. This list re-reads on `polled` and
+      // on every return, and the cards re-sort as ranks move, so an
+      // index-keyed fold would reopen a different section each refresh.
+      groupsOpen: {},
     };
   },
   computed: {
@@ -178,12 +183,17 @@ export default {
       const s = (this.search && this.search.sources) || {};
       return !!(s.bing && s.bing.hasData && s.google && s.google.hasData);
     },
+    // Measured pages excluded by the checking scope. Named on the screen, never
+    // silently dropped.
+    outOfScope() {
+      return Number((this.search && this.search.out_of_scope) || 0);
+    },
     searchGroups() {
       const r = (this.search && this.search.report) || {};
       return [
         {
           key: 'almost',
-          label: 'Almost on page one',
+          label: 'Almost on Page One',
           // The header chip repeats the SAME pill the rows below carry, so the
           // group explains its own rank chips before the reader meets them.
           chip: 'Rank 8–20',
@@ -205,7 +215,7 @@ export default {
         },
         {
           key: 'seen',
-          label: 'Seen, but not clicked',
+          label: 'Seen, but Not Clicked',
           chip: 'Page one',
           chipTone: 'is-one',
           total: (r.page_counts && r.page_counts.seen) || 0,
@@ -272,6 +282,22 @@ export default {
     // The citability flags for one search card. The server grades each mapped
     // card's page directly now (optimize_flags — {@see Score::page_flags}), so
     // the badge no longer depends on the page sitting in Optimize's recency
+    // A group with nothing left to ask for: every card in it has finished the
+    // owner's side and is only waiting on the next report.
+    groupWaiting(group) {
+      return group.cards.length > 0 && group.cards.every((c) => c.waiting);
+    },
+    // Every group starts folded (his call, 2026-08-15): the section's own
+    // heading and each group's count already say what is inside, and a screen
+    // that opens as a list of headings can be read in one look. The owner's
+    // own opening holds across re-reads.
+    groupOpen(group) {
+      const chosen = this.groupsOpen[group.key];
+      return undefined === chosen ? false : chosen;
+    },
+    onGroupToggle(key, ev) {
+      this.groupsOpen[key] = !!(ev.target && ev.target.open);
+    },
     // sample; the worklist map stays as the fallback for report payloads
     // fetched before that field existed.
     cardFlags(card) {
@@ -391,6 +417,18 @@ export default {
       to keep the daily check small. This worklist can only see those.
     </p>
 
+    <!-- Pages this screen is deliberately silent about. It sits above everything
+         because it changes what every count below MEANS — and because a worklist
+         that quietly shrank is how somebody concludes their traffic did. -->
+    <p v-if="outOfScope > 0" class="ar-checkgroup__blurb ar-opp__state">
+      <strong>{{ outOfScope.toLocaleString() }}
+      {{ outOfScope === 1 ? 'measured page is' : 'measured pages are' }} left out of
+      everything below</strong>, because you switched their kind of content off for
+      checking. They still get traffic and Search Performance above still counts it —
+      this screen just isn’t asking you to work on them. The gear on Your Content
+      changes what’s checked.
+    </p>
+
     <!-- When most of the reported demand is machines, that IS the finding, and
          it comes first: it explains both an empty worklist and why Search
          Performance — which keeps the raw record — shows bigger numbers. -->
@@ -449,10 +487,9 @@ export default {
         rankings deserve. New queries land here as {{ searchSourceLabel }} reports them.
       </template>
       <template v-else-if="searchMedianReason === 'unclicked'">
-        Nothing sits on page two waiting for a push. Click rates can’t be judged yet —
-        your page-one results are being shown but hardly clicked, so there is no normal
-        click rate here to measure any single page against, and none is called
-        under-earning on a
+        Nothing sits on page two waiting for a push. Click rates cannot be judged yet. Your
+        page-one results are being shown but hardly clicked, so there is no normal click rate
+        here to measure a page against. No page is called under-earning on a
         guess.<template v-if="searchBothConnected"> Switch above for the other engine’s view.</template>
       </template>
       <template v-else>
@@ -478,11 +515,32 @@ export default {
 
     <template v-else-if="searchState === 'ready'">
       <template v-for="group in searchGroups" :key="group.key">
-        <template v-if="group.cards.length">
-          <div class="ar-opp__grouphead">
-            <h4 class="ar-opp__grouptitle">{{ group.label }}</h4>
+        <!-- The group's own heading IS its disclosure — ONE control for the
+             whole section, not one per card: a group whose banner says
+             "nothing to do here" is a stack of receipts, and twelve folds
+             would be twelve clicks to answer one question. A group with a
+             live ask opens itself, because there the searches ARE the
+             instruction the ask points at. -->
+        <details
+          v-if="group.cards.length"
+          class="ar-fold ar-opp__group"
+          :open="groupOpen(group)"
+          @toggle="onGroupToggle(group.key, $event)"
+        >
+          <!-- The Google-index groups' own summary, word for word: label, the
+               count in parentheses, one bordered box. Closed, this line has to
+               be enough to leave it closed — so a group with no ask left in it
+               says that here rather than only inside. -->
+          <!-- The label stays a real heading inside the summary (HTML allows
+               exactly that): these groups are named sections of one card, and
+               a section that reads as a heading on screen must be one in the
+               outline too — the split-search finding below is an h4, and two
+               siblings should not disagree about what they are. -->
+          <summary>
+            <h4 class="ar-opp__foldtitle">{{ group.label }} ({{ group.cards.length }} {{ group.cards.length === 1 ? 'page' : 'pages' }})</h4>
             <span class="ar-opp__pos" :class="group.chipTone">{{ group.chip }}</span>
-          </div>
+            <span v-if="groupWaiting(group)" class="ar-opp__groupcount">nothing to do yet</span>
+          </summary>
           <p class="ar-opp__groupwhy">{{ group.why }}</p>
           <!-- The instructions go when there is nobody left to instruct. With
                every card in the group finished, "What to do: open the post and
@@ -514,7 +572,7 @@ export default {
               <span class="ar-check__rule" aria-hidden="true"></span>
               <div class="ar-opp__body">
                 <div class="ar-opp__top">
-                  <a v-if="card.edit_url" :href="card.edit_url" class="ar-opp__title">{{ card.title }}</a>
+                  <a v-if="card.edit_url" :href="card.edit_url" target="_blank" rel="noopener" class="ar-opp__title">{{ card.title }}</a>
                   <span v-else class="ar-opp__title">{{ card.title }}</span>
                   <code class="ar-opp__path">{{ card.path }}</code>
                   <!-- Both worklists pointing at one page is worth saying: it
@@ -588,7 +646,7 @@ export default {
                        Settings → General; any other doorless address (an archive, a
                        gone permalink) has no single lever, so no lever is named. -->
                   <span v-if="card.doorless === 'home'" class="ar-opp__noeditor">This is your homepage — searchers see your site title and tagline as its title; its description comes from your theme.</span>
-                  <span v-else-if="card.doorless" class="ar-opp__noeditor">No post behind this address — WordPress builds this page from other content (an archive, or an address that no longer exists), so there is no editor to open.</span>
+                  <span v-else-if="card.doorless" class="ar-opp__noeditor">There is no post behind this address. WordPress builds this page from other content — an archive, or an address that no longer exists — so there is no editor to open.</span>
                   <!-- A finished card keeps a door and loses the instructions.
                        Every fix link lands ON a field, so it asks for an edit —
                        and "Add internal links" asks for the very lever that
@@ -600,35 +658,39 @@ export default {
                        "open in editor" means the same thing on every screen. NOT
                        "open the post": every other link here goes to the editor,
                        and the one that reads like the front end must not. -->
-                  <a v-if="card.waiting && card.open_url" :href="card.open_url" target="_blank" rel="noopener" class="ar-opp__edit">Open in editor ↗</a>
+                  <a v-if="card.waiting && card.open_url" :href="card.open_url" target="_blank" rel="noopener" class="ar-opp__edit">Open in editor</a>
                   <template v-if="!card.waiting">
-                    <a v-if="card.doorless === 'home' && card.general_url" :href="card.general_url" target="_blank" rel="noopener" class="ar-opp__edit is-primary">Edit site title &amp; tagline ↗</a>
-                    <a v-if="card.edit_url" :href="card.edit_url" target="_blank" rel="noopener" class="ar-opp__edit is-primary">Improve meta title &amp; description ↗</a>
-                    <a v-if="group.key === 'almost' && card.links_url" :href="card.links_url" target="_blank" rel="noopener" class="ar-opp__edit">Add internal links ↗</a>
+                    <a v-if="card.doorless === 'home' && card.general_url" :href="card.general_url" target="_blank" rel="noopener" class="ar-opp__edit is-primary">Edit site title &amp; tagline</a>
+                    <a v-if="card.edit_url" :href="card.edit_url" target="_blank" rel="noopener" class="ar-opp__edit is-primary">Improve meta title &amp; description</a>
+                    <a v-if="group.key === 'almost' && card.links_url" :href="card.links_url" target="_blank" rel="noopener" class="ar-opp__edit">Add internal links</a>
                   </template>
                   <!-- Readability survives, waiting or not: it belongs to the
                        OTHER worklist, and that one really does still have work.
                        "Your side is done" was a statement about search. -->
-                  <a v-if="cardFlags(card) && card.read_url" :href="card.read_url" target="_blank" rel="noopener" class="ar-opp__edit">Check readability ↗</a>
+                  <a v-if="cardFlags(card) && card.read_url" :href="card.read_url" target="_blank" rel="noopener" class="ar-opp__edit">Check readability</a>
                   <button
                     v-if="card.page_id || card.page_url"
                     type="button"
                     class="ar-optcheck__restore"
                     :disabled="busySearchIgnore === (card.page_id || card.page_url)"
                     @click="setAsideSearch(card.page_id ? { post: card.page_id } : { url: card.page_url }, true)"
-                  >Set aside</button>
+                  >Set this aside</button>
                 </div>
               </div>
             </li>
           </ul>
-        </template>
+          <!-- The threshold belongs to the group it defines. Left outside the
+               fold it explained “not clicked enough” under a CLOSED box, to a
+               reader who could not see a single one of the pages it was
+               qualifying. -->
+          <p v-if="group.key === 'seen' && searchMedian" class="ar-card__note">
+            “Not clicked enough” means a click rate below <strong>{{ searchCtrBar }}%</strong> —
+            well under the <strong>{{ searchMedian }}%</strong> your own page-one results
+            typically get. Both numbers are your site’s own, not an industry figure. And a page has
+            to fall clearly short to be listed here, not merely below average.
+          </p>
+        </details>
       </template>
-      <p v-if="searchMedian" class="ar-card__note">
-        “Not clicked enough” means a click rate below <strong>{{ searchCtrBar }}%</strong> —
-        well under the <strong>{{ searchMedian }}%</strong> your own page-one results
-        typically get. Both numbers are your site’s own, not an industry figure, and a page
-        has to fall clearly short before it’s listed rather than merely below average.
-      </p>
     </template>
 
     <!-- Searches several pages are SPLITTING. The engine can only send one
@@ -641,15 +703,32 @@ export default {
          branch on purpose: a worklist can be clear while a split still
          costs clicks. -->
     <div v-if="searchCollisions.length" id="ar-collisions" class="ar-clsn">
-      <div class="ar-opp__grouphead">
-        <h4 class="ar-opp__grouptitle">One search, several answers</h4>
+      <!-- This is NOT one of the folds above it and must not read as one: the
+           folds are groups of a worklist, this is a finding with its own
+           landing from the Findings screen, and every row in it carries a
+           live decision. So it wears its own head — a rule, a mark, and the
+           title in the section register. The mark is the thing itself: one
+           search forking to two pages. -->
+      <div class="ar-clsn__intro">
+      <div class="ar-clsn__band">
+        <span class="ar-clsn__mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2.6 12h5.2" />
+            <path d="M7.8 12c4.4 0 3.2-5.6 7.6-5.6" />
+            <path d="M7.8 12c4.4 0 3.2 5.6 7.6 5.6" />
+            <circle cx="17.6" cy="6.4" r="2.4" />
+            <circle cx="17.6" cy="17.6" r="2.4" />
+          </svg>
+        </span>
+        <h4 class="ar-clsn__title">One Search, Several Answers</h4>
         <span class="ar-opp__pos is-two">{{ searchCollisions.length }} split search{{ searchCollisions.length === 1 ? '' : 'es' }}</span>
       </div>
-      <p class="ar-opp__groupwhy">
-        These searches show more than one of your pages, and none of them wins the click —
-        the clicks divide, so each page ranks lower than one page would. Keep one page as
-        the answer for each search; the others can point to it, or answer something it doesn’t.
+      <p class="ar-clsn__why">
+        These searches show more than one of your pages, and none of them wins the click. The
+        clicks split between them, so each page ranks lower than one page would. Keep one page
+        as the answer for each search. The others can point to it, or answer something else.
       </p>
+      </div>
 
       <div v-for="c in searchCollisions" :key="c.query" class="ar-clsn__card">
         <div class="ar-clsn__head">
@@ -658,7 +737,7 @@ export default {
         </div>
         <div v-for="p in c.pages" :key="p.url" class="ar-clsn__row" :data-page-key="p.postId || p.url">
           <div class="ar-clsn__main">
-            <a :href="p.editUrl || p.url" class="ar-clsn__t">{{ p.title }}</a>
+            <a :href="p.editUrl || p.url" target="_blank" rel="noopener" class="ar-clsn__t">{{ p.title }}</a>
             <span class="ar-clsn__path">{{ p.url.replace(/^https?:\/\/[^/]+/, '') || '/' }}</span>
           </div>
           <span class="ar-clsn__nums">
@@ -669,22 +748,22 @@ export default {
           <span class="ar-clsn__bar" aria-hidden="true"><i :style="{ width: Math.round(p.share * 100) + '%' }"></i></span>
           <span v-if="p.winner" class="ar-clsn__win">Earns the click</span>
           <span v-else class="ar-clsn__acts">
-            <a v-if="p.editUrl" class="ar-clsn__act" :href="p.editUrl">Open to edit →</a>
+            <a v-if="p.editUrl" class="ar-clsn__act" :href="p.editUrl" target="_blank" rel="noopener">Open to edit</a>
             <button
               type="button"
               class="ar-clsn__act"
               :disabled="busySearchIgnore === (p.postId || p.url)"
               @click="setAsideSearch(p.postId ? { post: p.postId } : { url: p.url }, true)"
-            >Set aside</button>
+            >Set this aside</button>
           </span>
         </div>
       </div>
 
       <p class="ar-card__note">
-        Open a weaker page and either point it at the winner — the editor’s internal-link
-        panel suggests the link — or make it answer something the winner doesn’t. Set aside
-        parks the page on this worklist’s ledger below, and it stops being counted against
-        the search.
+        Open a weaker page and do one of two things. Point it at the winner — the editor’s
+        internal-link panel suggests the link — or make it answer something the winner does
+        not. “Set this aside” moves the page to the ledger below, and it stops being counted
+        against the search.
         <template v-if="searchCollisionsTotal > searchCollisions.length">
           Showing the {{ searchCollisions.length }} heaviest splits of {{ searchCollisionsTotal }}.
         </template>
@@ -710,7 +789,7 @@ export default {
       <ul class="ar-optcheck__pages">
         <li v-for="p in searchAside" :key="p.id || p.url" class="ar-optcheck__row" :data-aside-key="p.id || p.url">
           <div class="ar-optcheck__asided">
-            <a :href="p.url" target="_blank" rel="noopener" class="ar-optcheck__page ar-optcheck__page--muted">{{ p.title }} ↗</a>
+            <a :href="p.url" target="_blank" rel="noopener" class="ar-optcheck__page ar-optcheck__page--muted">{{ p.title }}</a>
           </div>
           <button
             type="button"

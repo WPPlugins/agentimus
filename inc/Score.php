@@ -10,7 +10,10 @@
  *   Readable  (15) — content comes back clean            ├ the readiness ladder
  *   Trusted   (25) — it can identify & trust the source ┘  (= "agent-ready")
  *   Optimized (30) — content written to be cited: the per-page {@see PageCheck}
- *                    signals, averaged over a cached sample of posts.
+ *                    signals, averaged over EVERY published article-like page,
+ *                    read back from the {@see Grades} store the sweep fills.
+ *                    ⚠️ It was a 25-post recency sample until 2026-08-18; the
+ *                    number moved when it stopped being one, and it should have.
  *   Cited     (15) — measured citation: the AI-Visibility "seen in answers" rate.
  *
  * A pillar with no data yet (no published posts to grade; citation checks not set up)
@@ -44,9 +47,6 @@ final class Score {
 	const FINDABLE_IDS = array( 'public', 'permalinks', 'robots', 'sitemap', 'robots_sitemap' );
 	const READABLE_IDS = array( 'llms', 'llms_words', 'llms_full', 'llms_full_size', 'schema', 'post_types', 'topics' );
 	const TRUSTED_IDS  = array( 'about', 'expertise', 'same_as', 'entity_image', 'entity_role', 'security_txt', 'ai_usage' );
-
-	/** How many recent posts the Optimize pillar samples (each is parsed). */
-	const OPTIMIZE_SAMPLE = 25;
 
 	/** Cap on affected pages listed per issue in the content worklist. */
 	const WORKLIST_POSTS_PER_ISSUE = 6;
@@ -156,7 +156,53 @@ final class Score {
 			'actions'  => $this->actions( $readiness, $optimize, $measure ),
 			'content'  => $this->content_worklist( $optimize ),
 			'graded'   => (int) $optimize['posts'],
+			// ⚠️ How many published pages the sweep has NOT read yet. Without it a
+			// screen cannot tell "every page is clean" from "we have only looked
+			// at some of them" — and now that `graded` counts the whole site
+			// rather than a deliberate sample, that difference is the only thing
+			// standing between an honest all-clear and an early one.
+			// ⛔ Taken from the SAME cached snapshot as `graded`, never re-read
+			// here: two numbers describing one moment must be measured at it.
+			'grading'  => (int) ( isset( $optimize['grading'] ) ? $optimize['grading'] : 0 ),
 			'ignored'  => $this->ignored_list(),
+			// ⭐ WHAT was graded, in the site's own words — and what was checked
+			// but deliberately not graded.
+			//
+			// The checking scope can now be wider than the gradeable one: a store
+			// checks its products for the search they are found for, and grades
+			// none of them for quoting, because a product page is short by design
+			// and "this is thin" is bad advice on one. Both facts are true and
+			// they sit on adjacent screens, so the card has to SAY so — a count
+			// of 75 next to a content list holding 400 products, with nothing
+			// explaining the difference, is the same contradiction this whole
+			// change exists to remove. An all-clear also can't name "posts and
+			// pages" on a site that graded four kinds of thing.
+			'scope'    => $this->optimize_scope(),
+		);
+	}
+
+	/**
+	 * The names behind the Optimize card's numbers: the types it grades, and the
+	 * types it checks without grading.
+	 *
+	 * @return array{graded:array<int,string>,notGraded:array<int,string>}
+	 */
+	private function optimize_scope() {
+		$checked = Content::check_post_types();
+		$off     = empty( $checked );
+		// While checking is off the numbers describe the LAST reading, so the
+		// names have to describe that same reading — not an empty list, which
+		// would read as "nothing was ever graded" over a card full of grades.
+		$graded  = $off ? Gradeability::last_known_post_types() : Gradeability::post_types();
+
+		return array(
+			'graded'    => array_values( array_map( array( Content::class, 'label' ), $graded ) ),
+			'notGraded' => array_values( array_map( array( Content::class, 'label' ), array_diff( $checked, $graded ) ) ),
+			// ⚠️ An explicit flag, not "both lists are empty". Since the lists now
+			// stay populated while checking is off, emptiness no longer implies
+			// anything — and a screen that has to infer this fact would infer it
+			// wrongly the moment either list changes shape again.
+			'off'       => $off,
 		);
 	}
 
@@ -361,67 +407,148 @@ final class Score {
 		return $result;
 	}
 
+	/**
+	 * ⭐ READ FROM THE GRADE STORE, over the WHOLE site — not computed here over
+	 * a sample.
+	 *
+	 * This used to parse the 25 most recently modified posts inside whatever
+	 * request asked for the score, because that was the only affordable shape
+	 * before the grade table existed. The cost of that shape was not speed, it
+	 * was TRUTH: the Readiness card said "every graded post and page is ready
+	 * for AI to quote" about eighteen items, on a site where twelve pages
+	 * carried content flags, directly above a list that said so.
+	 *
+	 * The sweep already runs exactly these checks on every published page and
+	 * stores the result. Reading it back makes the pillar mean "this site"
+	 * rather than "this site's last 25 edits", and costs one indexed query.
+	 *
+	 * ⚠️ `score => null` when the sweep has read nothing yet — N/A, so blend()
+	 * redistributes the weight rather than scoring the site zero for pages
+	 * nobody has looked at. Same answer a commerce-only site gets, and for the
+	 * same reason: no article-like content to grade is not a bad grade.
+	 *
+	 * @return array{score:int|null,posts:int,issues:array<string,array>}
+	 */
 	private function compute_optimize() {
-		$ids = $this->sample_ids();
-		if ( empty( $ids ) ) {
-			// No article-like content to grade (e.g. a commerce-only site) → the Optimize
-			// pillar is N/A (null), so blend() redistributes its weight instead of scoring 0.
-			return array( 'score' => null, 'posts' => 0, 'issues' => array() );
+		// ⭐⭐ The owner has switched every content type off. The pillar must NOT
+		// simply go N/A here: blend() redistributes an N/A pillar's weight, so a
+		// site could RAISE its score by declining to be looked at — the one
+		// incentive this plugin must never create. Instead the store is read back
+		// over everything this site could check, which returns the grades of the
+		// last real sweep: the score neither rises nor is punished for a decision
+		// about what to read NEXT, and the card says it is an older reading.
+		$off   = empty( Content::check_post_types() );
+		$types = $off ? Gradeability::last_known_post_types() : Gradeability::post_types();
+		if ( empty( $types ) ) {
+			return array( 'score' => null, 'posts' => 0, 'issues' => array(), 'grading' => 0 );
 		}
 
-		$sum    = 0.0;
-		$graded = 0;
+		// ⚠️ Read in the SAME breath as the grades themselves, and cached with
+		// them. `grading` used to be taken fresh in report() while `posts` came
+		// from this cached payload, so mid-sweep the card could say "11 graded ·
+		// 0 still to read" when 64 were graded — two true numbers from two
+		// different instants, which is a contradiction on screen and the exact
+		// species of bug this whole change exists to remove.
+		//
+		// ⛔ Zero while checking is off, never the real backlog: "still to read"
+		// is a promise that the sweep is coming, and with every type switched off
+		// it is not. A number that counts work nobody will do is the same lie as
+		// a count that can never reach zero.
+		$outstanding = $off ? 0 : Grades::remaining( $types );
+
+		$read = Grades::optimize( $types, $this->ignored_ids(), self::WORKLIST_POSTS_PER_ISSUE );
+		if ( $read['posts'] < 1 ) {
+			return array( 'score' => null, 'posts' => 0, 'issues' => array(), 'grading' => $outstanding );
+		}
+
 		$issues = array();
-		foreach ( (array) $ids as $id ) {
-			$post = get_post( (int) $id );
-			if ( ! $post || ! Gradeability::is_gradeable( $post, $this->ignored_ids() ) ) {
-				continue;
-			}
-			$rows  = PageCheck::analyze( $post );
-			$pts   = 0.0;
-			$count = 0;
-			foreach ( $rows as $r ) {
-				++$count;
-				$pts += self::points( (string) $r['status'] );
-				if ( 'pass' !== $r['status'] ) {
-					$key = (string) $r['id'];
-					if ( ! isset( $issues[ $key ] ) ) {
-						$issues[ $key ] = array( 'count' => 0, 'label' => (string) $r['label'], 'posts' => array(), 'types' => array() );
-					}
-					++$issues[ $key ]['count'];
-					// Per-type tally, so the worklist can say "3 Posts, 1 Page"
-					// instead of calling every flagged item a "page".
-					$type = (string) $post->post_type;
-					$issues[ $key ]['types'][ $type ] = 1 + ( isset( $issues[ $key ]['types'][ $type ] ) ? (int) $issues[ $key ]['types'][ $type ] : 0 );
-					// Collect the affected posts (capped) so the worklist — and the
-					// action's fix link — can point straight at each post's editor.
-					if ( count( $issues[ $key ]['posts'] ) < self::WORKLIST_POSTS_PER_ISSUE ) {
-						$issues[ $key ]['posts'][] = (int) $id;
-					}
-				}
-			}
-			if ( $count > 0 ) {
-				$sum += $pts / $count;
-				++$graded;
-			}
+		foreach ( $read['issues'] as $id => $issue ) {
+			// The label is resolved HERE, from the id, so a stored grade never
+			// carries translated words it would have to be re-swept to update.
+			$issues[ (string) $id ] = array(
+				'count' => (int) $issue['count'],
+				'label' => PageCheck::issue_label( $id ),
+				'posts' => array_map( 'intval', (array) $issue['posts'] ),
+				// Per-type tally, so the worklist can say "3 Posts, 1 Page"
+				// instead of calling every flagged item a "page". Counted from
+				// the sampled posts, which is all this line is ever used to name.
+				'types' => self::type_tally( (array) $issue['posts'] ),
+			);
 		}
 
 		return array(
-			'score'  => $graded > 0 ? (int) round( $sum / $graded * 100 ) : null,
-			'posts'  => $graded,
-			'issues' => $issues,
+			'score'   => $read['score'],
+			'posts'   => (int) $read['posts'],
+			'issues'  => $issues,
+			'grading' => $outstanding,
 		);
+	}
+
+	/**
+	 * How many of these posts are of each type. Reads the post objects already
+	 * in WordPress's cache from the query above — no rendering, no parsing.
+	 *
+	 * @param array<int,int> $ids Post IDs.
+	 * @return array<string,int>
+	 */
+	private static function type_tally( array $ids ) {
+		$out = array();
+		foreach ( $ids as $id ) {
+			$type = (string) get_post_type( (int) $id );
+			if ( '' === $type ) {
+				continue;
+			}
+			$out[ $type ] = 1 + ( isset( $out[ $type ] ) ? (int) $out[ $type ] : 0 );
+		}
+		return $out;
 	}
 
 	private function optimize_note( array $optimize ) {
 		if ( null === $optimize['score'] ) {
-			return __( 'No published posts to grade yet — publish your first post and this rung starts measuring.', 'agentimus' );
+			return __( 'No published posts read yet — this rung starts measuring as soon as your content has been looked at.', 'agentimus' );
 		}
+		$n = (int) $optimize['posts'];
 		return sprintf(
-			/* translators: %d: number of posts/pages sampled. */
-			_n( 'How easily an AI can read, quote and credit your %d most recently edited post or page.', 'How easily an AI can read, quote and credit your %d most recently edited posts and pages.', (int) $optimize['posts'], 'agentimus' ),
-			(int) $optimize['posts']
+			// ⚠️ "your %1$d" — the whole graded site now, NOT "your %1$d most
+			// recently edited". The words moved with the measurement; a note that
+			// still said "recently edited" over a site-wide average would be the
+			// same lie the old sample told, only quieter.
+			//
+			// ⚠️ And the NOUN is the graded scope, not the words "posts and
+			// pages". That pair was hardcoded, so a site that graded Pages and
+			// Docs — or had switched Posts off — read a sentence naming content
+			// it had not graded.
+			/* translators: 1: number of items graded, 2: the kinds of content graded, e.g. "Pages" or "Posts and Docs". */
+			_n( 'How easily an AI can read, quote and credit your %1$d published %2$s.', 'How easily an AI can read, quote and credit all %1$d of your published %2$s.', $n, 'agentimus' ),
+			$n,
+			self::graded_noun( $n )
 		);
+	}
+
+	/**
+	 * The kinds of content behind the Optimized pillar's numbers, named for a
+	 * sentence. Mirrors {@see \Agentimus\Findings::scope_noun()} — the two
+	 * sentences sit on adjacent screens over the same measurement, so they must
+	 * name it the same way.
+	 *
+	 * @param int $n How many items — decides singular or plural.
+	 * @return string
+	 */
+	private static function graded_noun( $n ) {
+		$types = Gradeability::post_types();
+		if ( ! $types || count( $types ) > 3 ) {
+			return _n( 'piece of content', 'pieces of content', (int) $n, 'agentimus' );
+		}
+		$names = array();
+		foreach ( $types as $type ) {
+			$names[] = 1 === (int) $n ? Content::singular( $type ) : Content::label( $type );
+		}
+		if ( 1 === count( $names ) ) {
+			return $names[0];
+		}
+		$last = array_pop( $names );
+		/* translators: 1: comma-separated list of content types, 2: the last one. */
+		return sprintf( __( '%1$s and %2$s', 'agentimus' ), implode( ', ', $names ), $last );
 	}
 
 	/**
@@ -474,24 +601,25 @@ final class Score {
 
 	/**
 	 * A short, plain imperative for a content check — what to do about it, at the group
-	 * level (the per-post specifics live in each post's AI Readability panel). Pure.
+	 * level (the per-post specifics live in each post's Readability panel). Pure.
 	 *
 	 * @param string $id PageCheck check id.
 	 * @return string
 	 */
 	private static function content_guidance( $id ) {
 		$map = array(
-			'words'          => __( 'Expand it — an agent has little to read or cite.', 'agentimus' ),
+			'words'          => __( 'Expand it — an agent has little to read, and search sees a thin page.', 'agentimus' ),
 			'summary'        => __( 'Open with a line that states what the page is about.', 'agentimus' ),
 			'evidence'       => __( 'Add a figure, a statistic, or a cited source.', 'agentimus' ),
 			'sources'        => __( 'Cite a source — link where its facts come from.', 'agentimus' ),
-			'headings'       => __( 'Add H2/H3 headings so an agent can section it.', 'agentimus' ),
+			'headings'       => __( 'Add H2/H3 headings so agents, readers and search can see its parts.', 'agentimus' ),
 			'heading_order'  => __( 'Fix the heading levels so they don’t skip.', 'agentimus' ),
 			'passages'       => __( 'Break the long block into shorter, quotable paragraphs.', 'agentimus' ),
 			'reading_ease'   => __( 'Simplify the prose — shorter sentences, plainer words.', 'agentimus' ),
 			'link_density'   => __( 'Add prose or trim link lists — it reads as navigation.', 'agentimus' ),
-			'alt_text'       => __( 'Describe images with alt text.', 'agentimus' ),
+			'alt_text'       => __( 'Describe images — for assistants, screen readers and image search.', 'agentimus' ),
 			'featured_image' => __( 'Set a featured image so link previews have a picture.', 'agentimus' ),
+			'featured_alt'   => __( 'Describe the featured image — image search and screen readers use it.', 'agentimus' ),
 			'freshness'      => __( 'Refresh it — engines favour current pages.', 'agentimus' ),
 		);
 		return isset( $map[ $id ] ) ? $map[ $id ] : __( 'Open it in the editor — the Agentimus box shows what to improve.', 'agentimus' );
@@ -530,40 +658,8 @@ final class Score {
 	}
 
 	/**
-	 * The grading sample: the most recently modified article-like posts. One
-	 * definition, used by the score pass and by the set-a-whole-check-aside
-	 * action, so "all pages tripping this check" always means the same pages
-	 * the worklist counted.
-	 *
-	 * @return int[]
-	 */
-	private function sample_ids() {
-		$types = Gradeability::post_types();
-		if ( empty( $types ) ) {
-			return array();
-		}
-		return array_map(
-			'intval',
-			(array) get_posts(
-				array(
-					'post_type'   => $types,
-					'post_status' => 'publish',
-					'numberposts' => self::OPTIMIZE_SAMPLE,
-					'orderby'     => 'modified',
-					'order'       => 'DESC',
-					'fields'      => 'ids',
-					// `suppress_filters` is deliberately NOT set: get_posts() already defaults it to
-					// true (wp-includes/post.php), so naming it here changed nothing and only tripped
-					// the VIP rule that prohibits setting it explicitly.
-				)
-			)
-		);
-	}
-
-	/**
-	 * Every sampled page a given content check flags — the full set, not the
-	 * worklist's capped preview. Feeds the "set all aside" action, and runs at
-	 * click time only, so it takes no cache and adds no serve-path cost.
+	 * Every published, gradeable page a given content check flags — the full set,
+	 * not the worklist's capped preview. Feeds the "set all aside" action.
 	 *
 	 * @param string $issue_id PageCheck check id (e.g. 'featured_image').
 	 * @return int[]
@@ -573,20 +669,11 @@ final class Score {
 		if ( '' === $issue_id ) {
 			return array();
 		}
-		$out = array();
-		foreach ( $this->sample_ids() as $id ) {
-			$post = get_post( $id );
-			if ( ! $post || ! Gradeability::is_gradeable( $post, $this->ignored_ids() ) ) {
-				continue;
-			}
-			foreach ( PageCheck::analyze( $post ) as $r ) {
-				if ( $issue_id === (string) $r['id'] && 'pass' !== (string) $r['status'] ) {
-					$out[] = $id;
-					break;
-				}
-			}
-		}
-		return $out;
+		// ⚠️ The WHOLE set, from the store. It used to walk the 25-post sample —
+		// so "set all aside" under a count of twelve could park only the four of
+		// them that happened to be recent, and report success. A bulk action has
+		// to act on the number the owner read before they pressed it.
+		return Grades::posts_with_flag( Gradeability::post_types(), $this->ignored_ids(), $issue_id );
 	}
 
 	/** Post IDs the owner set aside as "not cited content". */
@@ -602,9 +689,15 @@ final class Score {
 	 * @return array<int,array<string,mixed>>
 	 */
 	private function ignored_list() {
-		$out      = array();
-		$analyzed = 0;
-		foreach ( $this->ignored_ids() as $id ) {
+		$ids = $this->ignored_ids();
+		// ⭐ Read back, not re-analyzed. This used to render up to 25 of these
+		// pages just to name what they were flagged for, and list every one after
+		// that with NO flags — so a long set-aside list quietly changed its own
+		// meaning halfway down. The sweep already knows.
+		$stored = Grades::flag_ids_for( $ids );
+
+		$out = array();
+		foreach ( $ids as $id ) {
 			$post = get_post( $id );
 			if ( ! $post || 'publish' !== $post->post_status ) {
 				continue;
@@ -613,18 +706,12 @@ final class Score {
 			if ( '' === $edit ) {
 				continue;
 			}
-			// What this page was flagged for at the moment it's listed — so "set
-			// aside" rows still say why they were on the worklist. Bounded to the
-			// sample's own size so a huge aside list stays cheap: rows past the
-			// bound simply list without flags rather than re-analyzing without limit.
+			// What this page was flagged for — so "set aside" rows still say why
+			// they were on the worklist. Empty means the sweep has not read this
+			// one yet, which the screens already state elsewhere.
 			$flags = array();
-			if ( $analyzed < self::OPTIMIZE_SAMPLE ) {
-				++$analyzed;
-				foreach ( PageCheck::analyze( $post ) as $r ) {
-					if ( 'pass' !== (string) $r['status'] ) {
-						$flags[] = (string) $r['label'];
-					}
-				}
+			foreach ( ( isset( $stored[ (int) $id ] ) ? $stored[ (int) $id ] : array() ) as $flag_id ) {
+				$flags[] = PageCheck::issue_label( $flag_id );
 			}
 			$out[] = array(
 				'id'    => $id,

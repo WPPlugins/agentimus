@@ -18,9 +18,11 @@ import { confirm } from '../js/confirm.js';
 import { formatDate, formatTime } from '../js/wpDate.js';
 import { copyText } from '../js/clipboard.js';
 import { bindDocEsc } from '../js/docEsc.js';
+import AppLink from './AppLink.vue';
 
 export default {
   name: 'McpServerCard',
+  components: { AppLink },
   props: {
     settings: { type: Object, required: true },
     mcpServer: { type: Object, default: () => ({}) },
@@ -152,7 +154,7 @@ export default {
         rows.push({
           kind: 'token',
           id: 'shared-token',
-          name: 'Shared token',
+          name: 'Shared Token',
           host: 'any assistant holding it',
           when: this.mcpTokenLastUsedText
             ? `Created ${this.mcpTokenCreatedText} · ${this.mcpTokenLastUsedText.replace(/^Last used /, 'last used ')}`
@@ -278,7 +280,7 @@ export default {
         { key: 'claude-desktop', label: 'Claude Desktop' },
         { key: 'codex', label: 'ChatGPT / Codex', keyName: 'Codex' },
         { key: 'claude-code', label: 'Claude Code' },
-        { key: 'other', label: 'Other tools' },
+        { key: 'other', label: 'Other Tools' },
       ];
     },
     mcpAppPw() {
@@ -530,7 +532,7 @@ export default {
     // not in a hint line beside the button.
     async confirmRotateMcpToken() {
       const ok = await confirm({
-        title: 'Rotate the connection token?',
+        title: 'Rotate the Connection Token?',
         message: 'Rotating ends every current connection at once. Assistants can only reconnect with the new token.',
         confirmLabel: 'Rotate Token',
         cancelLabel: 'Cancel',
@@ -542,7 +544,7 @@ export default {
     // confirm proved missable in the very first review walk.
     async confirmRevokeMcpToken() {
       const ok = await confirm({
-        title: 'Disconnect every assistant?',
+        title: 'Disconnect Every Assistant?',
         message: 'The connection token stops working right away. Every assistant using it loses access until you create a new token.',
         confirmLabel: 'Disconnect Everything',
         cancelLabel: 'Cancel',
@@ -769,14 +771,14 @@ export default {
 
 <template>
       <section id="ar-sec-mcp" class="ar-card">
-        <h2 class="ar-card__title">MCP Server <span class="ar-card__tag">experimental</span></h2>
+        <h2 class="ar-card__title">MCP Server <span class="ar-card__tag">Experimental</span></h2>
         <p class="ar-card__lead">
           Lets AI assistants you already use — Claude, Cursor, ChatGPT and others — use this
           site’s tools over the <strong>Model Context Protocol</strong>. Most of them ask you
-          for approval and you say yes; the ones that can’t ask use a token instead. Either
-          way a connected assistant acts as your WordPress user: it can only do what that user
-          could on these screens — reading only, unless you allow writing below. Nothing
-          becomes public.
+          for approval and you say yes. The ones that cannot ask use a token instead. Either
+          way, a connected assistant acts as your WordPress user. It can only do what that user
+          could do on these screens, and it can only read, unless you allow writing below.
+          Nothing becomes public.
         </p>
 
         <p v-if="mcpServer.abilitiesAvailable === false" class="ar-field__hint">
@@ -806,7 +808,7 @@ export default {
             <span class="ar-toggle__track" aria-hidden="true"></span>
             <span class="ar-toggle__text">
               <strong>Let connected agents write</strong>
-              <small>Adds write tools: draft and edit posts and pages — including categories, tags and the featured image — set their AI topics and descriptions, and apply Readiness fixes (a fixed list of safe switches — it can only turn documented features on, never loosen a protection). An assistant still acts as the signed-in user and can never do more than that user could in the editor. Every write lands under <a href="#agent-access">Agent Access</a>.</small>
+              <small>Adds write tools. An assistant can then draft and edit posts and pages, including their categories, tags and featured image, and set their AI topics and descriptions. It can also apply Readiness fixes. Those fixes are a fixed list of safe switches: it can turn documented features on, and never weaken a protection. An assistant still acts as the signed-in user, and can never do more than that user could do in the editor. Every write is listed under <AppLink to="#agent-access">Agent Access</AppLink>.</small>
             </span>
           </label>
           <div :inert="!settings.enable_agent_writes" class="ar-webmcp-tools">
@@ -815,7 +817,7 @@ export default {
               <span class="ar-toggle__track" aria-hidden="true"></span>
               <span class="ar-toggle__text">
                 <strong>Let agents publish without your review</strong>
-                <small>Lets an assistant put content live (and it still needs a user allowed to publish). Off — the safe default — means assistants only create drafts and pending posts for you to review; editing something already published follows that user’s normal edit permission either way.</small>
+                <small>Lets an assistant put content live. It still needs a user who is allowed to publish. Off is the safe default: assistants then only create drafts and pending posts for you to review. Either way, editing something already published follows that user’s normal edit permission.</small>
               </span>
             </label>
           </div>
@@ -825,9 +827,9 @@ export default {
              writing", "approve ChatGPT") strands the reader in front of greyed
              switches and an invisible connect block. -->
         <p v-if="!settings.enable_mcp_server" class="ar-card__note ar-card__note--wide">
-          Everything here is off right now. The order: turn on the server above and save —
-          your connect address and setup steps appear on this card, assistants like ChatGPT
-          and Claude can then ask for your approval, and each one you approve is listed here.
+          Everything here is off right now. The order is: turn on the server above and save.
+          Your connect address and setup steps then appear on this card. Assistants like ChatGPT
+          and Claude can now ask for your approval, and each one you approve is listed here.
           After that, allow writing above if you want them drafting.
         </p>
 
@@ -847,7 +849,7 @@ export default {
             <template v-if="mcpRailCallText">
               <span class="ar-mcp-rail__sep" aria-hidden="true">·</span><span>{{ mcpRailCallText }}</span>
             </template>
-            <a href="#agent-access">See every call in Agent Access →</a>
+            <a class="ar-linkbtn" href="#agent-access">See every call in Agent Access →</a>
           </div>
           <p v-if="mcpStatus === 'unreachable'" class="ar-field__hint">
             The address returned “not found”. Re-save the settings; if it persists, something in
@@ -1100,7 +1102,7 @@ export default {
                   <p class="ar-mcp-key__pathlabel">
                     Create a fresh key
                     <span v-if="mcpKeyWarn" class="ar-mcp-key__taken" role="alert">
-                      That name is taken.
+                      That Name Is Taken.
                       <button
                         type="button"
                         class="ar-mcp-key__whybtn"
@@ -1162,10 +1164,10 @@ export default {
                     </span>
                   </div>
                   <p class="ar-field__hint">
-                    WordPress shows a password only at the moment it’s created — if you kept one
-                    (a password manager, usually), paste it and the setup below completes
-                    instantly. It keeps the name it was created under; the name field on the
-                    left doesn’t apply to it.
+                    WordPress shows a password only at the moment it is created. If you kept one —
+                    in a password manager, usually — paste it here and the setup below completes
+                    at once. It keeps the name it was created under, so the name field on the
+                    left does not apply to it.
                   </p>
                 </div>
               </div>
@@ -1177,9 +1179,9 @@ export default {
               </p>
             </div>
             <p v-else class="ar-field__hint">
-              This site can’t issue <strong>application passwords</strong> (WordPress turns them off
-              without HTTPS, and some security plugins disable them) — and without them AI tools
-              have no way to sign in here, so connecting won’t work until that changes.
+              This site cannot issue <strong>application passwords</strong>. WordPress turns them off
+              on sites without HTTPS, and some security plugins disable them. Without them, AI tools
+              have no way to sign in here, so connecting will not work until that changes.
             </p>
           </div>
 
@@ -1237,7 +1239,7 @@ export default {
             <p v-if="mcpTestChecks.length && !mcpTestRunning" class="ar-field__hint">
               This tests the server and the key from your browser — the same call your AI tool
               makes. What it can’t see is the tool’s own side: the config file and a restart.
-              Every real call lands under <a href="#agent-access">Agent Access</a>, attributed to
+              Every real call lands under <AppLink to="#agent-access">Agent Access</AppLink>, attributed to
               the user and key it signed in with.
             </p>
           </div>
@@ -1271,7 +1273,7 @@ export default {
             tabindex="-1"
           >
             <div class="ar-modal__head">
-              <h2 id="ar-mcp-scope-title" class="ar-modal__title">One key, the whole REST API</h2>
+              <h2 id="ar-mcp-scope-title" class="ar-modal__title">One Key, the Whole REST API</h2>
               <p class="ar-modal__lead">
                 An application password signs in as <strong>{{ mcpUsername }}</strong> everywhere
                 WordPress’s REST API goes — it isn’t scoped to this server. That’s how WordPress
@@ -1305,7 +1307,7 @@ export default {
             tabindex="-1"
           >
             <div class="ar-modal__head">
-              <h2 id="ar-mcp-taken-title" class="ar-modal__title">That name is taken</h2>
+              <h2 id="ar-mcp-taken-title" class="ar-modal__title">That Name Is Taken</h2>
               <p class="ar-modal__lead">{{ mcpKeyWarn }}</p>
             </div>
             <div class="ar-modal__actions">

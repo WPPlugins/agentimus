@@ -14,10 +14,12 @@
 import { confirm } from '../js/confirm.js';
 import { formatDate, formatTime } from '../js/wpDate.js';
 import ConnectionRail from './ConnectionRail.vue';
+import CardSkeleton from './CardSkeleton.vue';
+import AppLink from './AppLink.vue';
 
 export default {
   name: 'CloudflareCard',
-  components: { ConnectionRail },
+  components: { ConnectionRail, CardSkeleton, AppLink },
   props: {
     settings: { type: Object, required: true },
     api: { type: Object, default: null },
@@ -129,19 +131,31 @@ export default {
     <p class="ar-card__lead">
       Cloudflare stands in front of your site. It answers many AI requests from its cache
       and blocks some — your server never sees those. Connect it and the
-      <a href="#log">Request Log</a> screen shows what Cloudflare saw, and warns you
+      <AppLink to="#log">Request Log</AppLink> screen shows what Cloudflare saw, and warns you
       when Cloudflare and your site policy disagree.
     </p>
 
     <!-- Three states, not two: "still asking" must not flash as "Not
          connected" — an untrue word, even for 200ms, reads as a glitch. -->
     <ConnectionRail
+      service="Cloudflare"
       :connected="!!(cf && cf.connected)"
       :checked="cfChecked"
       :label="cf ? 'zone ' + cf.zoneName : ''"
       :polled-text="cfPolledText()"
       :last-error="(cf && cf.lastError) || ''"
       idle-note="Read-only — Agentimus never changes your Cloudflare settings."
+    />
+
+    <!-- The card's body arrives all at once when the status read answers, and
+         a one-line "checking…" card leaping into a wall of settings shoves
+         every card below it down the page. The placeholder holds roughly the
+         room the real body will need, button included (his call, 2026-08-15). -->
+    <CardSkeleton
+      v-if="!cfChecked"
+      lead=""
+      :lines="['92%', '78%', '64%', '86%']"
+      action
     />
 
     <p v-if="cfError" class="ar-field__hint ar-warn">{{ cfError }}</p>
@@ -171,7 +185,7 @@ export default {
         <ol class="ar-mcp-recipe__steps">
           <li>In Cloudflare, open <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener"><code>My Profile → API Tokens</code></a> → Create Token.</li>
           <li>Give it one permission: <code>Zone → Analytics → Read</code>, for this site’s zone only.</li>
-          <li>Optional: also add <code>Zone → Cache Purge → Purge</code>. Then publishing a post clears its stale copies from Cloudflare’s cache, and the edge panel gets a Purge button.</li>
+          <li>Optional: also add <code>Zone → Cache Purge → Purge</code>. Then publishing a post clears its old copies from Cloudflare’s cache, and the Cloudflare panel gets a Purge button.</li>
           <li>Paste it here. Agentimus finds the zone by itself.</li>
         </ol>
       </div>
@@ -179,7 +193,7 @@ export default {
 
     <template v-else-if="cf && cf.connected">
       <p v-if="cfJustConnected" class="ar-field__hint">
-        <strong>First numbers are in.</strong> See them on the <a href="#log">Request Log</a> screen.
+        <strong>First numbers are in.</strong> See them on the <AppLink to="#log">Request Log</AppLink> screen.
       </p>
       <p class="ar-field__hint">
         One scoped token, one hourly poll. Numbers are stored in your own database, so
@@ -193,7 +207,7 @@ export default {
         <span class="ar-toggle__track" aria-hidden="true"></span>
         <span class="ar-toggle__text">
           <strong>Clear Cloudflare’s cache when content changes</strong>
-          <small>When you publish or edit, the changed pages — the post itself, the front page, the AI files — are cleared from Cloudflare’s edge, the one cache no caching plugin can reach. Needs the <code>Cache Purge</code> permission on the token; without it the attempt is refused and Agentimus stops asking until you fix the token and press Purge once. Turn this off to keep the token analytics-only — the Purge button on the Request Log’s edge panel still works either way.</small>
+          <small>When you publish or edit, the changed pages are cleared from Cloudflare: the post itself, the front page and your AI files. This is the one cache no caching plugin can reach. It needs the <code>Cache Purge</code> permission on your token. Without it, the attempt is refused, and Agentimus stops asking until you fix the token and press Purge once. Turn this off to keep the token read-only. Either way, the Purge button on the Request Log’s Cloudflare panel still works.</small>
         </span>
       </label>
       <button type="button" class="ar-btn ar-btn--danger ar-btn--small" :disabled="cfDisconnecting" @click="disconnectCloudflare">
@@ -216,7 +230,7 @@ export default {
             <p class="ar-edge-pin__title">{{ c.title }}</p>
             <p class="ar-edge-pin__body">{{ c.body }}</p>
             <div class="ar-edge-pin__actions">
-              <a class="ar-linkbtn" :href="c.url" target="_blank" rel="noopener">Review in Cloudflare →</a>
+              <a class="ar-linkbtn" :href="c.url" target="_blank" rel="noopener">Review in Cloudflare</a>
               <span v-if="c.hiddenOnLog" class="ar-cf-hiddenmark">hidden on the Request Log</span>
             </div>
           </div>

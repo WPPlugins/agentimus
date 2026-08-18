@@ -35,11 +35,34 @@ final class Worklist {
 	/** Filter tag on the assembled list. */
 	const FILTER = 'agentimus_worklist';
 
-	/** Rows built per request. Each one parses a page, so this is a real cost. */
+	/**
+	 * Rows built per request. Each one parses a page, so this is a real cost.
+	 *
+	 * ⚠️ No longer the ceiling on the LIST — only on one page of it. It used to
+	 * be both, which is why an owner with 340 pages was shown thirty and given no
+	 * way to reach the rest: the ranking itself could not be computed beyond what
+	 * one request could afford to parse. Grades are stored now {@see Grades}, so
+	 * the ranking covers the whole site and this governs one screenful.
+	 */
 	const MAX_ITEMS = 30;
+
+	/** Rows on one page of the list. */
+	const PER_PAGE = 20;
 
 	/** Content flags shown per row before the rest are counted. */
 	const MAX_FLAGS = 3;
+
+	/** @var string Option holding the sweep's run lock (a start time). */
+	const SWEEP_LOCK = 'agentimus_sweep_lock';
+
+	/**
+	 * @var int Seconds before a held sweep lock is treated as abandoned.
+	 *
+	 * Comfortably longer than {@see Grades::SWEEP_SECONDS} so a healthy slow run
+	 * is never robbed mid-chunk, and short enough that a run killed by a host's
+	 * execution limit cannot wedge the sweep until someone notices.
+	 */
+	const SWEEP_LOCK_TTL = 300;
 
 	/** @var Settings */
 	private $settings;
@@ -52,107 +75,77 @@ final class Worklist {
 	}
 
 	/**
-	 * The whole worklist.
+	 * Bind the grading sweep and the two events that make a grade go stale.
 	 *
-	 * @return array{items:array<int,array>,counts:array<string,int>,capped:bool,total:int,searchState:string}
+	 * @return void
 	 */
-	public function all() {
-		$search = $this->search_by_post();
-		$ranked = $this->candidates( $search );
+	public function register() {
+		// ⚠️ A plugin update does not re-run activation, so a table added in a
+		// new version has to be created from a register() or it will never exist
+		// on a site that already had the plugin. It also has to happen BEFORE the
+		// hooks below: deleting a post fires deleted_post, and a write against a
+		// table that is not there is a database error in the owner's log.
+		Grades::maybe_install();
 
-		$total  = count( $ranked );
-		$capped = $total > self::MAX_ITEMS;
-		$ranked = array_slice( $ranked, 0, self::MAX_ITEMS );
+		add_action( Grades::CRON, array( $this, 'sweep_and_continue' ) );
 
-		$aside = $this->set_aside_ids();
-		$items = array();
-		foreach ( $ranked as $id ) {
-			$item = $this->item( (int) $id, isset( $search[ $id ] ) ? $search[ $id ] : array(), in_array( (int) $id, $aside, true ) );
-			if ( $item ) {
-				$items[] = $item;
-			}
-		}
-
-		// Every parked page ships, wherever it ranks. The cap governs the
-		// worth-looking-at list; Set aside is a LEDGER — a page parked from a
-		// finding that ranked below the shortlist used to vanish from this
-		// screen entirely: still excluded from grading, listed on Readiness,
-		// but unfindable and unrestorable HERE, where it was parked. Parked
-		// pages are few by nature (each is a hand decision), so the extra
-		// rows stay bounded.
-		$listed = array();
-		foreach ( $items as $item ) {
-			$listed[ (int) $item['id'] ] = true;
-		}
-		foreach ( $aside as $id ) {
-			if ( isset( $listed[ (int) $id ] ) ) {
-				continue;
-			}
-			$item = $this->item( (int) $id, isset( $search[ $id ] ) ? $search[ $id ] : array(), true );
-			if ( $item ) {
-				$items[] = $item;
-			}
-		}
-
-		// Sorted by what a fix is worth: impressions already being earned on a
-		// search the page answers poorly. A page with no data cannot be ranked
-		// this way and sits below the ones that can.
-		usort(
-			$items,
-			static function ( $a, $b ) {
-				return (int) $b['stake'] <=> (int) $a['stake'];
-			}
-		);
-
-		// Exclusive by construction: every row lands in exactly one bucket, so the
-		// chips add up to the list. Overlapping counts ("9 worth fixing, 16 with
-		// no data" over 30 rows) make an owner distrust the whole screen.
-		$counts = array(
-			'fixable'  => 0,
-			'clear'    => 0,
-			'setAside' => 0,
-		);
-		$no_search = 0;
-		foreach ( $items as $item ) {
-			if ( ! $item['focus'] ) {
-				++$no_search;
-			}
-			if ( $item['setAside'] ) {
-				++$counts['setAside'];
-			} elseif ( $this->needs_work( $item ) ) {
-				++$counts['fixable'];
-			} else {
-				++$counts['clear'];
-			}
-		}
-
-		$payload = array(
-			'items'       => $items,
-			'counts'      => $counts,
-			// Said out loud. A sample that stops silently reads as the whole site.
-			'capped'      => $capped,
-			'total'       => $total,
-			// Not a chip: "no search data yet" is a fact about a row, not a
-			// verdict on it, and a page with no data can still need work.
-			'noSearchData' => $no_search,
-			'searchState' => $this->search_state(),
-			// Whose report every row above was drawn from, and how many pages
-			// that report can speak about. On Bing the answer is the busiest few,
-			// which changes what an empty focus column MEANS: not "no searches
-			// reached this page" but "this source never looked at this page".
-			'engine'      => $this->engine_label(),
-			'pageCap'     => Report::page_cap(),
-		);
-
-		/**
-		 * The assembled content worklist.
-		 *
-		 * @param array    $payload  items/counts/capped/total/searchState.
-		 * @param Settings $settings Plugin settings.
-		 */
-		$payload = apply_filters( self::FILTER, $payload, $this->settings );
-		return is_array( $payload ) ? $payload : array( 'items' => array(), 'counts' => $counts, 'capped' => false, 'total' => 0, 'searchState' => '', 'engine' => '', 'pageCap' => 0 );
+		// Marking only — never grading here. A save is the one moment the owner
+		// is waiting for the editor to come back, and rendering their page again
+		// to re-grade it would be felt every single time.
+		add_action( 'save_post', array( __CLASS__, 'on_save' ), 20, 2 );
+		add_action( 'deleted_post', array( __CLASS__, 'on_delete' ) );
 	}
+
+	/**
+	 * Grade a chunk, and come straight back if there is more to do.
+	 *
+	 * The same shape the index sweep uses: an hourly schedule keeps it alive,
+	 * but a site with three hundred ungraded pages should not take three hundred
+	 * hours to finish, so a full chunk books the next one a minute out.
+	 *
+	 * ⛔ ONLY the initial fill chases itself. The re-grade horizon rides the
+	 * hourly beat and never books a follow-up: a site that has read all of its
+	 * content must not then re-read it at a page a minute for ever. That single
+	 * condition is the difference between a background job and a treadmill.
+	 *
+	 * @return void
+	 */
+	public function sweep_and_continue() {
+		$run = $this->sweep_run();
+		if ( 'fill' === $run['mode'] && $run['more'] ) {
+			wp_schedule_single_event( time() + MINUTE_IN_SECONDS, Grades::CRON );
+		}
+	}
+
+	/**
+	 * A post was saved: its grade is now a statement about an older version.
+	 *
+	 * @param int      $post_id Post ID.
+	 * @param \WP_Post $post    The post.
+	 * @return void
+	 */
+	public static function on_save( $post_id, $post ) {
+		if ( wp_is_post_revision( $post_id ) || wp_is_post_autosave( $post_id ) ) {
+			return;
+		}
+		if ( ! $post || 'publish' !== $post->post_status ) {
+			// Unpublished content has no place in a list of pages to work on.
+			Grades::forget( $post_id );
+			return;
+		}
+		Grades::mark_stale( $post_id );
+	}
+
+	/**
+	 * A post was deleted: nothing about it is true any more.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return void
+	 */
+	public static function on_delete( $post_id ) {
+		Grades::forget( $post_id );
+	}
+
 
 	/**
 	 * The cheap facts, for the state before anyone has asked for the real scan.
@@ -190,9 +183,37 @@ final class Worklist {
 			'searchState' => $this->search_state(),
 			// "12 of your 300 pages have search data" invites one of two very
 			// different conclusions, and only the source can say which: Google
-			// found 12, or Bing was only ever asked about 10.
+			// found 12, or Bing has not finished working through the other 288.
 			'engine'      => $this->engine_label(),
 			'pageCap'     => Report::page_cap(),
+			'waiting'     => Report::waiting_pages(),
+		);
+	}
+
+	/**
+	 * The three bucket counts, what the fixable bucket is asking for, and how
+	 * much of the site has not been read yet. No page is parsed — these are the
+	 * grade store's own numbers, the same ones the chips carry.
+	 *
+	 * ⭐ Public because the FRONT DOOR has to be able to speak for this list.
+	 * It used to count from a sample of its own (Score's 25 most recently
+	 * modified posts, content flags only) and so said "nothing needs your
+	 * attention" on a site whose Worth Fixing chip read 36. Two counts of one
+	 * thing is one count too many; this is the one.
+	 *
+	 * @return array{fixable:int,clear:int,setAside:int,flagged:int,unanswered:int,grading:int}
+	 */
+	public function tally() {
+		$types = $this->post_types();
+		$aside = $this->set_aside_ids();
+
+		return array_merge(
+			Grades::counts( $types, $aside ),
+			Grades::fixable_split( $types, $aside ),
+			// ⚠️ The tally's honesty about itself: until the sweep has finished,
+			// `fixable` is a count over PART of the site. A caller that prints
+			// the number without this one is making the finished claim.
+			array( 'grading' => Grades::remaining( $types ) )
 		);
 	}
 
@@ -219,14 +240,17 @@ final class Worklist {
 	 *
 	 * @return array<int,array<int,array>>
 	 */
-	private function search_by_post() {
-		$state = Report::source_state();
-		if ( '' === (string) $state['source'] ) {
+	private function search_by_post( $source = '' ) {
+		if ( '' === (string) $source ) {
+			$state  = Report::source_state();
+			$source = (string) $state['source'];
+		}
+		if ( '' === (string) $source ) {
 			return array();
 		}
 
 		$out = array();
-		foreach ( (array) Search\Table::snapshot( $state['source'] ) as $row ) {
+		foreach ( (array) Search\Table::snapshot( $source ) as $row ) {
 			$id = (int) ( isset( $row['page_id'] ) ? $row['page_id'] : 0 );
 			if ( $id <= 0 ) {
 				continue;
@@ -266,6 +290,415 @@ final class Worklist {
 			return 'Bing';
 		}
 		return '';
+	}
+
+	/**
+	 * The engine's own top search for a page whose owner chose a different one.
+	 *
+	 * Only speaks when there is something to add: a chosen focus, a reported
+	 * search, and the two not being the same phrase. The engine is named from
+	 * the same source the rest of the row reads, so a Bing-only site is never
+	 * told Google said it.
+	 *
+	 * @param array          $chosen The owner's choice ({ query, chosen }).
+	 * @param array<int,array> $rows  The page's reported searches, best first.
+	 * @param string         $shown  The query the row is already showing.
+	 * @return array|null { query, position, impressions, clicks, engine }
+	 */
+	private function reported_against( array $chosen, array $rows, $shown ) {
+		if ( empty( $chosen['chosen'] ) || ! $rows ) {
+			return null;
+		}
+		$top = $rows[0];
+		if ( (string) $top['query'] === (string) $shown ) {
+			return null;
+		}
+		return array(
+			'query'       => (string) $top['query'],
+			'position'    => round( (float) $top['position'], 1 ),
+			'impressions' => (int) $top['impressions'],
+			'clicks'      => (int) $top['clicks'],
+			'engine'      => $this->engine_label(),
+		);
+	}
+
+	/**
+	 * One page of the list, ranked over the WHOLE site.
+	 *
+	 * ⭐ This is what the grade store bought. The order is unchanged — pages
+	 * needing work first, then by what a fix is worth — but it is now an indexed
+	 * query over every published page rather than a sort of the thirty this
+	 * request could afford to read. Page four costs what page one costs.
+	 *
+	 * Only the rows on this page are parsed. Their detail (which words are
+	 * missing, which passage answers the search) is built live and never cached,
+	 * so a row can never quietly describe a version of the post that no longer
+	 * exists.
+	 *
+	 * @param string $filter 'fixable' | 'clear' | 'setAside'.
+	 * @param int    $page   1-based page number.
+	 * @param int    $per    Rows per page.
+	 * @return array
+	 */
+	public function page( $filter, $page = 1, $per = self::PER_PAGE ) {
+		$filter = in_array( $filter, array( 'fixable', 'clear', 'setAside' ), true ) ? $filter : 'fixable';
+		// ⚠️ A missing or zero size means "use the normal page size", NOT "one
+		// row". Clamping with max(1, …) turned an absent parameter into a
+		// one-row page and an eight-row list into eight pages — which the tests
+		// never saw, because every one of them passed a size explicitly.
+		$per    = (int) $per > 0 ? min( self::MAX_ITEMS, (int) $per ) : self::PER_PAGE;
+		$page   = max( 1, (int) $page );
+
+		$types = $this->post_types();
+		$aside = $this->set_aside_ids();
+		$slice = Grades::page( $filter, $types, $aside, $page, $per );
+
+		$search = $this->search_by_post();
+		// Both engines, read once for the whole page rather than once per row.
+		$maps   = $this->engine_maps();
+		$items  = array();
+		foreach ( $slice['ids'] as $id ) {
+			$item = $this->item( (int) $id, isset( $search[ $id ] ) ? $search[ $id ] : array(), in_array( (int) $id, $aside, true ) );
+			if ( $item ) {
+				$item['engines'] = $this->engine_blocks( (int) $id, (string) $item['url'], $maps );
+				$items[]         = $item;
+			}
+		}
+
+		$payload = array(
+			'items'        => $items,
+			'counts'       => Grades::counts( $types, $aside ),
+			'filter'       => $filter,
+			'page'         => $page,
+			'per'          => $per,
+			'total'        => (int) $slice['total'],
+			// ⚠️ The screen's honesty about ITSELF. Until every page has been
+			// graded, this list is ranked over part of the site — a different
+			// claim from the finished one, and only this number can say which is
+			// on screen.
+			'grading'      => Grades::remaining( $types ),
+			'noSearchData' => Grades::without_search( $types ),
+			'searchState'  => $this->search_state(),
+			'engine'       => $this->engine_label(),
+			'pageCap'      => Report::page_cap(),
+			'waiting'      => Report::waiting_pages(),
+		);
+
+		/** This filter's contract is unchanged; the payload simply carries paging now. */
+		$payload = apply_filters( self::FILTER, $payload, $this->settings );
+		return is_array( $payload ) ? $payload : array( 'items' => array(), 'counts' => array(), 'total' => 0 );
+	}
+
+	/** @var int Searches shown per engine on an opened row before the rest are counted. */
+	const MAX_ENGINE_ROWS = 5;
+
+	/**
+	 * Read both engines once, for a whole page of rows.
+	 *
+	 * ⚠️ Once, not once per row: each call is a full snapshot read, and doing it
+	 * inside the row loop would be twenty of them for twenty rows.
+	 *
+	 * @return array
+	 */
+	private function engine_maps() {
+		$state = Report::source_state();
+		$maps  = array( 'state' => $state['sources'], 'rows' => array(), 'asks' => array(), 'checked' => array() );
+
+		foreach ( array( 'google', 'bing' ) as $source ) {
+			if ( empty( $state['sources'][ $source ]['connected'] ) ) {
+				continue;
+			}
+			$maps['rows'][ $source ] = $this->search_by_post( $source );
+		}
+
+		if ( ! empty( $state['sources']['google']['connected'] ) ) {
+			$maps['checked']['google'] = (int) ( new \Agentimus\Google\Settings() )->get( 'last_poll_at', 0 );
+		}
+		if ( ! empty( $state['sources']['bing']['connected'] ) ) {
+			// Bing is asked page by page, so "when was this checked" is a fact
+			// about the PAGE, not about the connection.
+			$maps['asks'] = Search\Asks::map( 'bing' );
+		}
+
+		return $maps;
+	}
+
+	/**
+	 * What each connected engine can say about ONE page.
+	 *
+	 * ⭐ THE POINT OF THE WHOLE ARC. Every screen before this picked one engine
+	 * and showed it as though it were the answer, so a site with both connected
+	 * saw only Google and never learned the other half. Here each engine gets its
+	 * own block, its own window and its own last-checked stamp, and ⛔ THE TWO ARE
+	 * NEVER SUMMED — an average of two engines' positions is a number neither of
+	 * them reported.
+	 *
+	 * The `state` is what lets an absence name itself, which the queries table
+	 * alone cannot do:
+	 *
+	 *   reported      → these are the searches, here they are
+	 *   none          → asked, and the engine reported nothing for this page
+	 *   unasked       → nobody has asked about this page yet (Bing only)
+	 *   error         → asked, and the engine refused; its own words are kept
+	 *   not_connected → this engine is not connected at all
+	 *
+	 * @param int    $post_id Post ID.
+	 * @param string $url     The page's permalink.
+	 * @param array  $maps    From {@see engine_maps()}.
+	 * @return array<string,array>
+	 */
+	private function engine_blocks( $post_id, $url, array $maps ) {
+		$out = array();
+
+		foreach ( array( 'google', 'bing' ) as $source ) {
+			$connected = ! empty( $maps['state'][ $source ]['connected'] );
+			$block     = array(
+				'name'      => 'google' === $source ? __( 'Google', 'agentimus' ) : __( 'Bing', 'agentimus' ),
+				'state'     => 'not_connected',
+				'rows'      => array(),
+				'more'      => 0,
+				'window'    => array( 'start' => '', 'end' => '' ),
+				'checkedAt' => 0,
+				'error'     => '',
+			);
+
+			if ( ! $connected ) {
+				$out[ $source ] = $block;
+				continue;
+			}
+
+			$rows = isset( $maps['rows'][ $source ][ $post_id ] ) ? $maps['rows'][ $source ][ $post_id ] : array();
+
+			if ( 'bing' === $source ) {
+				$ask = isset( $maps['asks'][ Search\Asks::key( $post_id, $url ) ] )
+					? $maps['asks'][ Search\Asks::key( $post_id, $url ) ]
+					: null;
+				if ( null === $ask ) {
+					// The sentence this arc exists for. Not "no searches reached
+					// this page" — nobody has put the question to Bing yet.
+					$block['state']  = 'unasked';
+					$out[ $source ] = $block;
+					continue;
+				}
+				$block['checkedAt'] = strtotime( $ask['askedAt'] . ' UTC' );
+				$block['error']     = (string) $ask['error'];
+				if ( Search\Asks::STATUS_ERROR === $ask['status'] ) {
+					$block['state'] = 'error';
+					$out[ $source ] = $block;
+					continue;
+				}
+			} else {
+				$block['checkedAt'] = isset( $maps['checked']['google'] ) ? (int) $maps['checked']['google'] : 0;
+			}
+
+			if ( ! $rows ) {
+				$block['state'] = 'none';
+				$out[ $source ] = $block;
+				continue;
+			}
+
+			$block['state'] = 'reported';
+			// Each engine's REAL window, off the rows themselves. Bing's is
+			// anchored at its own newest weekly bucket and can end days before
+			// Google's, so one shared "last 56 days" over both was never true.
+			$block['window'] = array(
+				'start' => (string) ( isset( $rows[0]['range_start'] ) ? $rows[0]['range_start'] : '' ),
+				'end'   => (string) ( isset( $rows[0]['range_end'] ) ? $rows[0]['range_end'] : '' ),
+			);
+			foreach ( array_slice( $rows, 0, self::MAX_ENGINE_ROWS ) as $row ) {
+				$block['rows'][] = array(
+					'query'       => (string) $row['query'],
+					'position'    => round( (float) $row['position'], 1 ),
+					'impressions' => (int) $row['impressions'],
+					'clicks'      => (int) $row['clicks'],
+				);
+			}
+			$block['more']  = max( 0, count( $rows ) - self::MAX_ENGINE_ROWS );
+			$out[ $source ] = $block;
+		}
+
+		return $out;
+	}
+
+	/**
+	 * Grade the next few ungraded pages.
+	 *
+	 * Runs on cron, a bounded chunk at a time, because grading a page means
+	 * rendering and reading it — the same real cost the worklist used to pay
+	 * inside somebody's page load, only now nobody is waiting for it.
+	 *
+	 * @param int|null $limit How many to grade; the sweep's own chunk by default.
+	 * @return int How many were graded.
+	 */
+	public function sweep( $limit = null ) {
+		$run = $this->sweep_run( $limit );
+		return $run['done'];
+	}
+
+	/**
+	 * The sweep, with the two facts {@see sweep_and_continue()} needs back:
+	 * which queue this run drew from, and whether that queue still has more.
+	 *
+	 * ⭐ Two guards stand between this and the shared hosting most of these
+	 * sites live on, because rendering a page is the one genuinely expensive
+	 * thing this plugin does:
+	 *
+	 *  - A run lock, so two cron ticks can never render the same chunk twice
+	 *    over. WP's own cron guard usually prevents it; "usually" is not a
+	 *    guarantee an owner's server should have to rely on.
+	 *  - A time budget. The chunk bounds how many pages are read, this bounds
+	 *    how long that may take, and on a slow host the second one is what
+	 *    actually protects the request.
+	 *
+	 * @param int|null $limit How many; the sweep's own chunk by default.
+	 * @return array{done:int,mode:string,more:bool}
+	 */
+	private function sweep_run( $limit = null ) {
+		$idle = array( 'done' => 0, 'mode' => 'fill', 'more' => false );
+
+		if ( ! self::acquire_sweep_lock() ) {
+			return $idle;
+		}
+
+		try {
+			return $this->sweep_locked( $limit );
+		} finally {
+			self::release_sweep_lock();
+		}
+	}
+
+	/**
+	 * The sweep proper, inside the run lock.
+	 *
+	 * @param int|null $limit How many; the sweep's own chunk by default.
+	 * @return array{done:int,mode:string,more:bool}
+	 */
+	private function sweep_locked( $limit = null ) {
+		// ⭐ Before the queue is chosen, never after. A site whose owner has not
+		// opened the dashboard since installing a shop still gets the size guard
+		// applied here — the cron is what would otherwise have queued twelve
+		// thousand product renders, so this is the path that has to be safe on
+		// its own. Costs an array_diff on every run and a COUNT only in the one
+		// run where a content type is genuinely new.
+		Content::note_new_checkable_types( $this->settings );
+
+		$types = $this->post_types();
+		$chunk = null === $limit ? Grades::SWEEP_CHUNK : max( 0, (int) $limit );
+
+		// Never read for the first time, before anything is read again: content
+		// nobody has looked at is what the "still to read" count is promising.
+		$mode = 'fill';
+		$ids  = Grades::ungraded( $types, $chunk );
+		if ( ! $ids ) {
+			// Nothing waiting. Spend the tick on the oldest verdicts instead —
+			// this is the ONLY place the horizon runs, so a site still filling
+			// never pays for it.
+			$mode = 'refresh';
+			$ids  = Grades::stale_graded( $types, $chunk );
+		}
+		if ( ! $ids ) {
+			return array( 'done' => 0, 'mode' => $mode, 'more' => false );
+		}
+
+		// Read once for the whole chunk: the snapshot is shared by every row, and
+		// re-reading it per post would be the expensive half of this loop.
+		$search = $this->search_by_post();
+		$done   = 0;
+		// ⭐ The budget is the CRON's, not every caller's. An explicit limit is
+		// somebody asking for a known amount of work — a test, a re-check, a
+		// WP-CLI run — and quietly serving them half of it because a shared host
+		// was slow would be the plugin lying about what it did. The unattended
+		// path is the one that has to protect the site.
+		$deadline = null === $limit ? microtime( true ) + Grades::SWEEP_SECONDS : 0.0;
+
+		foreach ( $ids as $id ) {
+			// ⚠️ Checked BEFORE each page, not after: the point is to never
+			// START work that could overrun, and one page can cost a second on
+			// the hosting this exists for. A run that stops early leaves the
+			// rest in the queue, and the next tick picks them up — the only
+			// cost of a slow host is more ticks, never a failed request.
+			if ( $deadline > 0.0 && $done > 0 && microtime( true ) >= $deadline ) {
+				break;
+			}
+			$post = get_post( $id );
+			if ( ! $post || 'publish' !== $post->post_status ) {
+				// Unpublished, deleted, or no longer a type the engines can see.
+				Grades::forget( $id );
+				continue;
+			}
+			$item = $this->item( (int) $id, isset( $search[ $id ] ) ? $search[ $id ] : array(), false, true );
+			if ( ! $item ) {
+				Grades::forget( $id );
+				continue;
+			}
+			$grade = isset( $item['grade'] ) ? (array) $item['grade'] : array();
+			Grades::record( (int) $id, array(
+				'needsWork' => $this->needs_work( $item ),
+				'flags'     => count( (array) $item['flags'] ) + (int) $item['moreFlags'],
+				'stake'     => (int) $item['stake'],
+				'coverage'  => isset( $item['coverage']['state'] ) ? (string) $item['coverage']['state'] : '',
+				'hasFocus'  => ! empty( $item['focus'] ),
+				// The citability half — measured in the same render as the rest.
+				'points'    => isset( $grade['points'] ) ? (int) $grade['points'] : 0,
+				'flagIds'   => isset( $grade['ids'] ) ? (array) $grade['ids'] : array(),
+				'gradeable' => ! empty( $grade['gradeable'] ),
+				'hash'      => Grades::hash( $post, ! empty( $item['focus'] ) ? (string) $item['focus']['query'] : '' ),
+			) );
+			$done++;
+		}
+
+		// ⚠️ The sweep is now an INPUT to the cached Optimized pillar, which it
+		// never was while that pillar parsed its own sample in the request. Left
+		// unbusted, the score and the by-issue list would keep describing
+		// whatever the store held when the cache was warmed — so reading more of
+		// the site would visibly change nothing, and `graded` could sit beside a
+		// freshly-read "0 still to read" contradicting it. Once per run, not once
+		// per row: a chunk is one advance in what this site knows about itself.
+		if ( $done > 0 ) {
+			Cache::forget( Cache::OPTIMIZE );
+		}
+
+		return array(
+			'done' => $done,
+			'mode' => $mode,
+			// The QUEUE handed back a full chunk, so assume there is more of it —
+			// not "we graded a full chunk", which goes false the moment the time
+			// budget cuts in or a few rows turn out to be deleted, and would park
+			// a half-read site on the hourly beat for the rest of the day. Every
+			// path through the loop either records a grade or forgets the row, so
+			// a chase can never repeat the same work.
+			'more' => count( $ids ) >= $chunk,
+		);
+	}
+
+	/**
+	 * Take the sweep's run lock, stealing one whose run has plainly died.
+	 *
+	 * Deliberately NOT the {@see PollLock} trait: that one carries a `poll_now()`
+	 * built around a provider call this has no equivalent of, and inheriting a
+	 * public method that would fatal if anyone called it is a worse trade than
+	 * fifteen lines here. The lock's shape — an option holding a start time,
+	 * stolen once stale — is the same, on purpose.
+	 *
+	 * @return bool Whether this caller now holds the lock.
+	 */
+	private static function acquire_sweep_lock() {
+		$held = (int) get_option( self::SWEEP_LOCK, 0 );
+		if ( $held > 0 && ( time() - $held ) < self::SWEEP_LOCK_TTL ) {
+			return false;
+		}
+		// autoload false: read once an hour by cron, never by a page load.
+		update_option( self::SWEEP_LOCK, time(), false );
+		return true;
+	}
+
+	/**
+	 * Release the sweep's run lock.
+	 *
+	 * @return void
+	 */
+	private static function release_sweep_lock() {
+		delete_option( self::SWEEP_LOCK );
 	}
 
 	/**
@@ -321,48 +754,38 @@ final class Worklist {
 		return $out;
 	}
 
-	/**
-	 * Which posts get a row, in the order they earn one: everything the engines
-	 * reported first (those can be ranked by what a fix is worth), then the most
-	 * recently edited content, so a site with no search data still has a list.
-	 *
-	 * @param array $search Search rows keyed by post ID.
-	 * @return array<int,int> Post IDs.
+	/*
+	 * ⛔ candidates() lived here. It picked which posts got a row — everything
+	 * the engines reported, then the most recently edited content, capped at
+	 * MAX_ITEMS — and its cap was the reason the list could never cover a whole
+	 * site. The stored grades replaced it: every published page is graded by the
+	 * sweep, and the ranked order comes out of an indexed query {@see Grades::page()}.
 	 */
-	private function candidates( array $search ) {
-		$ids = array_keys( $search );
-
-		$recent = get_posts(
-			array(
-				'post_type'        => $this->post_types(),
-				'post_status'      => 'publish',
-				'numberposts'      => self::MAX_ITEMS,
-				'orderby'          => 'modified',
-				'order'            => 'DESC',
-				'fields'           => 'ids',
-				'suppress_filters' => false,
-			)
-		);
-
-		foreach ( (array) $recent as $id ) {
-			if ( ! in_array( (int) $id, $ids, true ) ) {
-				$ids[] = (int) $id;
-			}
-		}
-		return $ids;
-	}
 
 	/**
-	 * The content types this site treats as agent-visible — the same set the
-	 * rest of the plugin describes, so the worklist can never grade something
-	 * that never reaches a machine surface.
+	 * The content types this site checks.
+	 *
+	 * ⚠️ This used to read `apply_filters('agentimus_post_types', array('post',
+	 * 'page'), array())` — a hardcoded pair wearing a filter's clothes. It
+	 * honoured neither the owner's selection nor their veto, and no provider
+	 * could reach it either: the filter's second argument is the list of
+	 * available types, and this passed an EMPTY array, so the one callback that
+	 * folds a plugin's types in ({@see Integrations\Plugins\Provider}) could
+	 * never match. A store could tick Products in Settings, watch the Products
+	 * provider light up on the Integrations screen, and still have every product
+	 * silently absent from this list.
+	 *
+	 * ⭐ It also has to be the SAME set {@see Gradeability::post_types()} builds
+	 * on. The two are asked of one table: this fills it, that reads it, and when
+	 * they disagreed `Grades::remaining()` counted pages the sweep would never
+	 * reach — so "still to read" could never fall to zero and the Readiness card
+	 * carried a permanent apology for work that was never going to happen.
 	 *
 	 * @return array<int,string>
 	 */
 	private function post_types() {
-		$types = (array) apply_filters( 'agentimus_post_types', array( 'post', 'page' ), array() );
-		$types = array_values( array_filter( array_map( 'strval', $types ), 'post_type_exists' ) );
-		return $types ? $types : array( 'post' );
+		$types = Content::check_post_types();
+		return array_values( array_filter( array_map( 'strval', $types ), 'post_type_exists' ) );
 	}
 
 	/**
@@ -403,9 +826,15 @@ final class Worklist {
 	 * @param int   $id     Post ID.
 	 * @param array $rows   That post's search rows, best first.
 	 * @param bool  $aside  Whether it is set aside.
+	 * @param bool  $grade  Also return the `grade` block the STORE keeps —
+	 *                      citability points, flagged check ids, gradeability.
+	 *                      ⛔ Off for every screen: those three are the sweep's
+	 *                      business, and a payload that carries them invites a
+	 *                      surface to read a stored fact it should be asking the
+	 *                      store for. Only {@see sweep()} asks for them.
 	 * @return array|null
 	 */
-	private function item( $id, array $rows, $aside ) {
+	private function item( $id, array $rows, $aside, $grade = false ) {
 		$post = get_post( $id );
 		if ( ! $post || 'publish' !== $post->post_status ) {
 			return null;
@@ -471,6 +900,14 @@ final class Worklist {
 				'clicks'      => (int) $best['clicks'],
 				'others'      => max( 0, count( $rows ) - 1 ),
 				'chosen'      => (bool) $chosen['chosen'],
+				// What the ENGINE actually shows this page for, when the owner
+				// chose something else. Choosing a focus used to hide the
+				// reported search entirely — the row said "You chose X" and the
+				// only trace of reality was a "+3 more searches" count, so a
+				// page aimed at the wrong words looked identical to one aimed
+				// at the right ones. Null when nothing was reported, and null
+				// when the two agree (there is no second thing to say).
+				'reported'    => $this->reported_against( $chosen, $rows, (string) $best['query'] ),
 				// WHICH engine said so. The row already distinguishes the author's
 				// choice from a reported search; naming the reporter is the rest of
 				// that sentence, and it is the difference between "we think this
@@ -483,12 +920,18 @@ final class Worklist {
 			$cov = Focus::coverage( $post, $focus['query'], $html );
 		}
 
-		$flags = PageCheck::flags( $post );
+		// ⚠️ ONE analyze() for the whole row. It renders the page, and three
+		// different consumers want a piece of it — the flag labels shown here,
+		// the citability points the Optimized pillar averages, and the flagged
+		// ids the by-issue list is rebuilt from. Asking twice would double the
+		// only genuinely expensive thing this method does.
+		$summary = PageCheck::summarize( PageCheck::analyze( $post ) );
+		$flags   = $summary['flags'];
 
 		$type  = get_post_type_object( $post->post_type );
 		$title = html_entity_decode( wp_strip_all_tags( get_the_title( $post ) ), ENT_QUOTES, 'UTF-8' );
 
-		return array(
+		$out = array(
 			'id'       => (int) $post->ID,
 			// When this row was true of. A screen holding the list can ask which
 			// posts have been edited since — one indexed query — instead of
@@ -508,6 +951,30 @@ final class Worklist {
 			'setAside' => (bool) $aside,
 			'stake'    => $this->stake( $focus, $cov ),
 		);
+
+		if ( $grade ) {
+			// Not for the screen — for the store. The sweep hands these to Grades
+			// so the Optimized pillar can be scored over the whole site without
+			// re-rendering a single page. ⛔ Gradeability is asked with an EMPTY
+			// set-aside list: whether a page is article-like is a fact about the
+			// page, while set-aside is a decision the owner reverses from a
+			// button, and the two must not be baked into one column.
+			$out['grade'] = array(
+				'points'    => (int) $summary['points'],
+				'ids'       => $summary['ids'],
+				// ⚠️ BOTH halves of the question, because the checking scope is
+				// now wider than the gradeable one. is_gradeable() answers "is
+				// this page article-like" — it never looks at the post type, so
+				// a product with real prose in it came back true and was stored
+				// as gradeable-for-quoting. Nothing read it wrongly (every query
+				// filters by type first), but a stored fact that is not true is
+				// a trap for whoever reads it next.
+				'gradeable' => in_array( (string) $post->post_type, Gradeability::post_types(), true )
+					&& Gradeability::is_gradeable( $post, array() ),
+			);
+		}
+
+		return $out;
 	}
 
 	/**

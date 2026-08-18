@@ -110,6 +110,10 @@
   /* What darkness is made of: scrims and shades mix from this, NOT from ink —
      ink flips to cream in the dark theme, but a scrim must always dim. */
   --ar-shade: #1b1913;
+  /* The loading sheen that sweeps a skeleton. Bright over cream; in the dark
+     theme it drops to a breath — a 45% white band over a night surface reads
+     as a searchlight, not a shimmer. */
+  --ar-skel-sheen: rgba(255, 255, 255, 0.45);
 
   --ar-radius: 4px;
   /* Shared height for the nav bar and the page-head below it, so the two strips
@@ -168,7 +172,13 @@
      blue-charcoal ground, and keeps dark and light one brand. Green stays
      what it means: a good state. (The violet round was tried and retired —
      it read foreign against the charcoal.) */
-  --ar-accent: #57b6a6;
+  /* Sage green at night (his pick, 2026-08-13: #8ab685 over the lighter
+     #95c290 — 4 points darker, so the accent stops weighing exactly what
+     secondary ink does, and the whole night reads calmer). Green also says
+     what the one-accent law already means here: --ar-good IS the accent.
+     Light mode keeps its teal; Coffee keeps the teal at night too (its own
+     dialect below), so the green is Fresh/Midnight/Modern's night voice. */
+  --ar-accent: #8ab685;
   /* ONE accent at night. Green and the brand teal sat 22 degrees apart with
      the same weight — too close to read as a deliberate pair, too far to read
      as one colour — so "good" IS the accent here, and a verdict is carried by
@@ -186,14 +196,14 @@
      card has always worn. Two teal-greens side by side fought; one green
      doesn't. */
   --ar-chrome: var(--ar-accent);
-  --ar-chrome-bright: #6fc7b8;
-  --ar-chrome-line: color-mix(in srgb, #57b6a6 24%, var(--ar-line));
-  --ar-hover: color-mix(in srgb, #57b6a6 16%, transparent);
+  --ar-chrome-bright: #a0c99c;
+  --ar-chrome-line: color-mix(in srgb, #8ab685 24%, var(--ar-line));
+  --ar-hover: color-mix(in srgb, #8ab685 16%, transparent);
 
   --ar-good-wash: color-mix(in srgb, var(--ar-good) 10%, var(--ar-surface));
   --ar-good-tint: color-mix(in srgb, var(--ar-good) 26%, var(--ar-surface));
-  --ar-good-strong: #6fc7b8;
-  --ar-good-deep: #8ad3c6;
+  --ar-good-strong: #a0c99c;
+  --ar-good-deep: #b6d7b2;
   --ar-warn-wash: color-mix(in srgb, var(--ar-warn) 10%, var(--ar-surface));
   --ar-warn-tint: color-mix(in srgb, var(--ar-warn) 26%, var(--ar-surface));
   --ar-warn-deep: #eecd8d;
@@ -221,6 +231,7 @@
   --ar-on-signal: #14120e;
   --ar-ink-hard: #fff;
   --ar-shade: #000;
+  --ar-skel-sheen: rgba(255, 255, 255, 0.05);
 }
 /* ---- Teleported surfaces re-ink themselves -----------------------------
    Every dialog, drawer and toast is <Teleport to="body">, because a modal
@@ -271,23 +282,19 @@
 :root[data-ar-theme="dark"] .ar__tab:hover { color: var(--ar-ink); }
 
 
-:root[data-ar-theme="dark"] .ar-about-priv__cell--head {
-  background: var(--ar-surface-2); border-color: var(--ar-line-strong);
-}
+/* (.ar-about-priv__cell--head needs no dark block any more — it stopped being an
+   inverted panel and now shares its siblings' ground and ink in both themes.) */
 :root[data-ar-theme="dark"] .ar-about-snippet { background: #0d1114; color: var(--ar-ink-soft); }
 /* The rail is where the violet chrome lives: card borders, section labels,
    the score identity. Content cards to the left stay neutral. */
 :root[data-ar-theme="dark"] .ar-rail-card { border-color: var(--ar-chrome-line); }
 :root[data-ar-theme="dark"] .ar-rail-card__label { color: var(--ar-chrome); }
-/* The light card's paper-mix gloss goes invisible on the dark surface — re-key it. */
-:root[data-ar-theme="dark"] .ar-rail-card--readiness .ar-rail-card__gloss { color: var(--ar-ink-soft); }
 :root[data-ar-theme="dark"] .ar-rail-card.ar-rail-card--readiness {
   background: var(--ar-surface); border-color: var(--ar-chrome-line);
 }
-:root[data-ar-theme="dark"] .ar-rail-card--readiness .ar-rail-gauge__track { stroke: var(--ar-line-strong); }
-:root[data-ar-theme="dark"] .ar-rail-card--readiness .ar-rail-gauge__num { color: var(--ar-ink); }
-/* The card's supporting text was paper-tinted for the old ink ground — paper
-   is near-black now, so those lines re-ink from the grays. */
+/* The tier/rung text outside the readiness card is paper-tinted for the old
+   ink ground — paper is near-black now, so those lines re-ink from the grays.
+   (The readiness card itself no longer needs this: it names --rail-face.) */
 :root[data-ar-theme="dark"] .ar-rail-tier__name { color: var(--ar-ink); }
 :root[data-ar-theme="dark"] .ar-rail-tier__sub { color: var(--ar-ink-faint); }
 :root[data-ar-theme="dark"] .ar-rung { color: color-mix(in srgb, var(--ar-ink) 55%, transparent); }
@@ -313,12 +320,8 @@
 /* The brand A drew its legs in paper on the ink tile; on the dark tile they
    re-ink light (the gold crossbar needs no help). */
 :root[data-ar-theme="dark"] .ar__logo-line { stroke: var(--ar-ink); }
-:root[data-ar-theme="dark"] .ar-rail-card--readiness .ar-rail-gauge__fill[data-tone="good"] { stroke: var(--ar-chrome); }
 :root[data-ar-theme="dark"] .ar-rail-tier[data-state="top"] .ar-rail-tier__name,
-:root[data-ar-theme="dark"] .ar-rung[data-state="done"],
-:root[data-ar-theme="dark"] .ar-rail-card--readiness .ar-rail-allgood { color: var(--ar-chrome); }
-:root[data-ar-theme="dark"] .ar-rail-card--readiness .ar-rail-link { color: var(--ar-chrome); }
-:root[data-ar-theme="dark"] .ar-rail-card--readiness .ar-rail-link:hover { color: var(--ar-chrome-bright); }
+:root[data-ar-theme="dark"] .ar-rung[data-state="done"] { color: var(--ar-chrome); }
 /* The app is transparent in light mode (it sits on wp-admin's own gray); in
    dark it must paint its own ground or the admin backdrop shines through. */
 :root[data-ar-theme="dark"] #agentimus-app,
@@ -344,6 +347,34 @@
   :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, select):focus {
   border-color: var(--ar-accent);
 }
+/* The same for the LIGHT theme, which never got the twin: a key file, a doc
+   link, a "view the file" all fell back to wp-admin's blue underline while the
+   dark theme had been painting them in the accent since 1.35 (2026-08-15).
+   :where() again — zero specificity, so the rail's own ink, the .ar-go rule and
+   every other class-styled link still outrank it. Underline on hover only,
+   matching the in-app links; the ↗ is what says this one leaves. */
+/* Class-less only. This was written for prose links — an anchor that carries
+   a class already has a dress, and repainting it here means every styled link
+   in the app has to defend itself against a rule it never asked for (the
+   masthead lost that fight).
+
+   The :not() rides INSIDE :where() so it costs nothing: the selector keeps the
+   plain `a` weight it has always had, which is exactly what it needs to beat
+   wp-admin's own `a { color: #2271b1 }` on source order. Written as
+   :where(a:not([class])) the whole thing falls to zero and core wins — a prose
+   link goes admin-blue. Measured, not guessed. */
+:where(#agentimus-app, .ar-modal, .ar-drawer) a:where(:not([class])) {
+  color: var(--ar-accent);
+  text-decoration: none;
+}
+:where(#agentimus-app, .ar-modal, .ar-drawer) a:where(:not([class])):hover,
+:where(#agentimus-app, .ar-modal, .ar-drawer) a:where(:not([class])):focus-visible {
+  color: color-mix(in srgb, var(--ar-accent) 55%, var(--ar-ink));
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
 /* Bare anchors — prose links that carry no .ar-* class — otherwise inherit
    wp-admin's link blue, a stranger at night. :where() keeps this at element
    specificity so every class-styled link still outranks it. */
@@ -447,6 +478,12 @@
   transition: opacity 0.15s;
 }
 .ar__brand:hover { opacity: 0.82; }
+/* The masthead is a link, but it is not prose: the app-wide bare-anchor hover
+   was drawing a rule under the version line (his catch, 2026-08-15). Its own
+   `text-decoration: none` could not win — a hover selector outranks a plain
+   class — so the hover state says it itself. Fading is the whole feedback. */
+.ar__brand:hover,
+.ar__brand:focus-visible { text-decoration: none; color: inherit; }
 /* As a real <a> the masthead inherits wp-admin's global a:focus blue ring (it
    fires on right-click too); silence that and keep OUR ring for keyboard focus.
    A logo-link isn't prose either — no text selection on click. */
@@ -605,7 +642,7 @@
 .ar-skel { position: relative; overflow: hidden; border-radius: 6px; background: var(--ar-surface-2); }
 .ar-skel::after {
   content: ''; position: absolute; inset: 0;
-  background: linear-gradient(100deg, transparent 32%, rgba(255, 255, 255, 0.45) 50%, transparent 68%);
+  background: linear-gradient(100deg, transparent 32%, var(--ar-skel-sheen) 50%, transparent 68%);
   transform: translateX(-100%);
   animation: ar-skel-sheen 1.7s ease-in-out infinite;
 }
@@ -1210,7 +1247,12 @@
 /* The next-step CTA: always a single centred line — clip with an ellipsis rather
    than wrap, since the check label that fills it varies in length. */
 .ar-rail-next {
-  display: block; width: 100%; text-align: center;
+  /* The box is the words, not the row (his call, 2026-08-15). At width:100%
+     the button spanned the card, so the tooltip fired anywhere along an empty
+     line — and a pointer that far from the text has not asked for anything.
+     max-content + auto margins keeps it centred; max-width:100% keeps the
+     ellipsis below working when the label is long. */
+  display: block; width: max-content; margin-inline: auto; text-align: center;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   /* Belt and braces with `.ar__rail > * { min-width: 0 }`: a button won't shrink past its
      own content unless told to, however roomy the box around it. */
@@ -1218,7 +1260,7 @@
 }
 /* A per-post content gap has no in-app page to jump to, so the next-step reads as a
    plain informational line (no arrow, no link) rather than a click that goes nowhere. */
-.ar-rail-next--info { margin: 11px 0 0; font-family: var(--ar-mono); font-size: 12px; color: color-mix(in srgb, var(--ar-paper) 50%, transparent); }
+.ar-rail-next--info { margin: 11px auto 0; font-family: var(--ar-mono); font-size: 12px; color: color-mix(in srgb, var(--ar-paper) 50%, transparent); }
 
 /* Dark variant of the Readiness rail card. Double class so it outranks the base
    .ar-rail-card background regardless of source order. Scheme-aware: on a
@@ -1226,7 +1268,7 @@
    on this card, the buttons and the editable chips — those dark surfaces take
    the scheme's flavour while the rest of the app keeps the designed palette. */
 .ar-rail-card.ar-rail-card--readiness { background: var(--ar-ink); border-color: var(--ar-ink); }
-.ar-rail-card--readiness .ar-rail-card__label { color: color-mix(in srgb, var(--ar-paper) 50%, transparent); }
+.ar-rail-card--readiness .ar-rail-card__label { color: color-mix(in srgb, var(--rail-face) 50%, transparent); }
 /* The label's gloss — dash-joined to the kicker on ONE line, masthead-and-tagline.
    Upright serif (the card's own title voice, honoured by every platform's stack),
    tracking and caps reset from the mono kicker it sits beside. */
@@ -1235,7 +1277,12 @@
   font-size: 12px; letter-spacing: 0; text-transform: none; white-space: nowrap;
   color: var(--ar-ink-faint);
 }
-.ar-rail-card--readiness .ar-rail-card__gloss { color: color-mix(in srgb, var(--ar-paper) 52%, transparent); }
+/* 78%, not 52% (his call, 2026-08-15): the gloss is the line that says what
+   the card IS, and at half-paper it read as disabled beside a kicker that had
+   just taken the accent. */
+/* 70% (his call, 2026-08-15) — the gloss and the score numeral now share one
+   value, so the card's title line and its headline read as one voice. */
+.ar-rail-card--readiness .ar-rail-card__gloss { color: color-mix(in srgb, var(--rail-face) 70%, transparent); }
 
 /* Folded depth under a toggle's one-line description (Verify bot identities):
    the plain sentence stays; the methods paragraph waits behind the fold. */
@@ -1253,7 +1300,12 @@
 /* The unfolded depth sits in the same quiet inset the readiness fix-notes
    use: the raised tone, a hairline, and a reading measure — a card, not a
    loose paragraph bleeding into the section (his call, 2026-08-12). */
-.ar-toggle__more > small {
+/* ⭐ `.ar-toggle__note` is the same box for a fold whose content is a LIST. ⛔ A
+   <ul> inside <small> is invalid HTML — small is phrasing content — and the
+   longest explanations on this screen are lists written as sentences, so they
+   need an element that can legally hold one. */
+.ar-toggle__more > small,
+.ar-toggle__more > .ar-toggle__note {
   display: block;
   padding: 10px 14px;
   background: var(--ar-surface-2);
@@ -1261,12 +1313,19 @@
   border-radius: 8px;
   font-size: 12.5px; line-height: 1.6; color: var(--ar-ink-soft);
 }
-.ar-toggle__more > small strong { color: var(--ar-ink); }
-.ar-rail-card--readiness .ar-rail-gauge__track { stroke: color-mix(in srgb, var(--ar-paper) 15%, transparent); }
-.ar-rail-card--readiness .ar-rail-gauge__num { color: color-mix(in srgb, var(--ar-paper) 62%, transparent); }
-.ar-rail-card--readiness .ar-rail-allgood { color: var(--ar-good-on-ink); }
+.ar-toggle__more > small strong,
+.ar-toggle__more > .ar-toggle__note strong { color: var(--ar-ink); }
+.ar-toggle__note > p { margin: 0 0 8px; }
+.ar-toggle__note > p:last-child { margin-bottom: 0; }
+/* One line per item, so three ways of checking read as three things. */
+.ar-toggle__note ul { margin: 0 0 8px; padding: 0 0 0 18px; display: grid; gap: 5px; }
+.ar-toggle__note li { margin: 0; }
+.ar-rail-card--readiness .ar-rail-gauge__track { stroke: color-mix(in srgb, var(--rail-face) 15%, transparent); }
+/* (The gauge numeral was veiled to 62% paper here; the palette block below
+   owns it now and gives it the card's full face.) */
+.ar-rail-card--readiness .ar-rail-allgood { color: var(--rail-good); }
 /* Brightened gauge tones for contrast on the dark card. */
-.ar-rail-card--readiness .ar-rail-gauge__fill[data-tone="good"] { stroke: var(--ar-good-on-ink); }
+.ar-rail-card--readiness .ar-rail-gauge__fill[data-tone="good"] { stroke: var(--rail-good); }
 .ar-rail-card--readiness .ar-rail-gauge__fill[data-tone="ok"] { stroke: var(--ar-warn-on-ink); }
 .ar-rail-card--readiness .ar-rail-gauge__fill[data-tone="low"] { stroke: var(--ar-bad-on-ink); }
 .ar-rail-card--readiness .ar-rail-link { color: var(--ar-teal-on-ink); }
@@ -1365,6 +1424,16 @@
    out over the page. The ellipsis on .ar-rail-next never got a chance to do its job.
    Letting the cards shrink to their column is what lets the label clip as intended. */
 .ar__rail > * { min-width: 0; }
+
+/* HOW LOUD THE RAIL READS (his call, 2026-08-15). One dial, inherited by every
+   card in the column. On the light theme's ink card, paper at 88% is right.
+   At night the same 88% of a near-white ink (#dde0e2) put this small mono type
+   at 8.5:1 — technically fine, physically harsh: a column of filenames and
+   rung labels glaring off a dark card. 74% lands at ~6.5:1, still well clear
+   of AA for body text and no longer the brightest thing in the room. */
+.ar__rail { --rail-read: 88%; }
+:root[data-ar-theme="dark"] .ar__rail { --rail-read: 74%; }
+
 .ar-rail-card {
   background: var(--ar-surface);
   border: 1px solid var(--ar-line);
@@ -1380,7 +1449,9 @@
   color: var(--ar-ink-faint);
 }
 .ar-rail-link {
-  appearance: none; background: none; border: 0; padding: 10px 0 0; cursor: pointer;
+  /* Margin, not padding: the 10px above the words is spacing from the rung
+     list, and must not be part of what the pointer can hover. */
+  appearance: none; background: none; border: 0; padding: 0; margin-top: 10px; cursor: pointer;
   font-family: var(--ar-mono); font-size: 12px; color: var(--ar-accent);
 }
 /* No underline-on-hover — feedback is the colour shift (brightened on the dark
@@ -1409,12 +1480,22 @@
 .ar-rail-links { margin: 0; padding: 0; list-style: none; display: grid; gap: 9px; }
 .ar-rail-links a {
   display: inline-flex; align-items: center; gap: 7px;
-  font-family: var(--ar-mono); font-size: 12.5px; color: var(--ar-ink); text-decoration: none;
+  /* 88% ink, the same key the readiness card's rung labels are set at (his
+     catch, 2026-08-15). At full ink these file names were as bright as the
+     score numeral itself — the loudest thing in the rail was a list of
+     filenames. One level for the whole rail. */
+  font-family: var(--ar-mono); font-size: 12.5px; text-decoration: none;
+  color: color-mix(in srgb, var(--ar-ink) var(--rail-read), transparent);
 }
 .ar-rail-links a::before { content: "↳"; color: var(--ar-accent); }
 /* Every link here opens in a new tab — the ↗ answers the ↳ and says so up
    front. \FE0E pins the text glyph so no platform swaps in an emoji. */
-.ar-rail-links a::after { content: "\2197\FE0E"; font-size: 10.5px; color: var(--ar-ink-faint); transition: color 0.15s; }
+/* Higher specificity than the app-wide outbound mark on purpose: this list
+   draws its own ↗, at its own size, in its own ink. */
+/* The doubled class is deliberate: this list draws its own ↗, at its own size
+   and ink, and must outrank the app-wide outbound mark that comes later in
+   this file — same specificity would have let source order decide. */
+#agentimus-app .ar-rail-links.ar-rail-links a::after { content: "\2197\FE0E"; font-size: 10.5px; margin-left: 0; opacity: 1; vertical-align: baseline; color: var(--ar-ink-faint); transition: color 0.15s; }
 .ar-rail-links a:hover { color: var(--ar-accent); }
 .ar-rail-links a:hover::after { color: var(--ar-accent); }
 
@@ -1781,6 +1862,14 @@
   box-shadow: inset 0 2px 0 0 var(--ar-accent);          /* top accent indicator */
   /* No merge trick: the strip's bottom rule runs unbroken under the active tab too —
      Heera's call (2026-07-19); the white fill + top accent already mark selection. */
+}
+/* The separator between tabs is a box-shadow, and the active tab's top accent
+   is a box-shadow too — one property, so the active rule REPLACED the seam and
+   the selected tab lost its own left edge (its neighbour still drew one, which
+   is why only the right side survived). An active tab with a tab before it
+   restates both shadows. */
+.ar-subnav__item + .ar-subnav__item.is-active {
+  box-shadow: inset 0 2px 0 0 var(--ar-accent), inset 1px 0 0 var(--ar-line);
 }
 .ar-subnav__item:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: -2px; }
 /* On a phone, clamp the tabs further so all five labels stay whole on one row:
@@ -2422,6 +2511,26 @@ td.ar-edge__n.is-bad { color: var(--ar-bad); font-weight: 600; }
 /* The engine switch sits at the head's bottom edge — just above the masthead
    rule — rather than floating top-right with dead air under it. */
 .ar-perf__head .ar-srcpick { align-self: flex-end; }
+/* The asking strip — one slim band under the masthead: what the button will do
+   on the left, the button on the right, and the engine's refusal underneath.
+   ⚠️ Search Opportunities shares .ar-perf__head and .ar-srcpick and has no
+   engine to call, so it gets no strip; everything here is scoped to its own
+   classes and adds nothing to that card. */
+.ar-perf__strip {
+  margin: 14px 0 0; padding: 9px 13px;
+  display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+  background: var(--ar-surface-2); border: 1px solid var(--ar-line); border-radius: 8px;
+}
+/* The sentence that used to be a tooltip — and the seat the engine's refusal
+   takes over when there is one. ⚠️ ONE line either way: the calm text and the
+   refusal share this slot precisely so the strip never grows and the tiles
+   below never move. */
+.ar-perf__stripsay { margin: 0; flex: 1 1 320px; min-width: 0; font-size: 12.5px; line-height: 1.45; color: var(--ar-ink-soft); overflow-wrap: anywhere; }
+.ar-perf__ask { flex: 0 0 auto; white-space: nowrap; }
+/* The whole band answers when the news is bad, so the warning is not one lonely
+   red line in an otherwise unchanged box. */
+.ar-perf__strip.is-warn { border-color: var(--ar-warn-tint); background: var(--ar-warn-wash); }
+.ar-perf__strip.is-warn .ar-perf__stripsay { color: var(--ar-warn); }
 /* A readable measure: on a wide admin this lead ran nearly the whole card
    and the eye lost the line ends. ~72ch is the serif's comfortable width. */
 .ar-perf__head .ar-card__lead { max-width: 72ch; }
@@ -3278,7 +3387,9 @@ select.ar-input {
   font: inherit; color: var(--ar-accent); text-decoration: none; border-radius: 8px;
   transition: color 0.15s ease, background-color 0.15s ease;
 }
-.ar-linkbtn:hover { color: var(--ar-ink); background: var(--ar-hover); }
+/* ⛔ The pill is gone (see the one hover rule further down): a background on
+   an inline control has to bleed past its own word to look deliberate, and
+   that bleed paints over the sentence around it. */
 .ar-linkbtn:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; }
 
 /* One hover language across the app: these text buttons used to answer with a
@@ -3404,6 +3515,26 @@ select.ar-input {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
+/* ---- The checking scope (the gear on Your Content) ---------------------- */
+/* Reuses the .ar-type card wholesale — one control language for "pick some
+   content types", whichever panel is asking. Only three things are new: how
+   much of a type there is, why a type cannot be picked at all, and the count
+   in the modal footer. */
+.ar-type__n {
+  font-family: var(--ar-mono); font-size: 10px; color: var(--ar-ink-faint);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+/* Not a control, and it must not look like one: dashed, quiet, no pointer. */
+.ar-type.is-locked {
+  background: var(--ar-surface-2); border-style: dashed; cursor: default;
+  align-items: flex-start;
+}
+.ar-type.is-locked .ar-type__label { color: var(--ar-ink-faint); font-weight: 500; }
+.ar-type__why { font-size: 11px; line-height: 1.4; color: var(--ar-ink-faint); }
+/* The footer count sits opposite the buttons — .ar-modal__actions is flex-end,
+   so this is what holds it to the left rather than a second flex container. */
+.ar-modal__actions .ar-types-count { margin-right: auto; }
+
 /* ---- Tag input ---------------------------------------------------------- */
 /* The field itself is a plain .ar-input and the chips flow BELOW it, so a chip list can
    never change the input's height — it stays row-aligned with the plain inputs next to it
@@ -3436,11 +3567,14 @@ select.ar-input {
   appearance: none; border: 0; background: none; cursor: pointer; padding: 0 5px;
   color: inherit; font-family: inherit; font-size: inherit; line-height: 1.3;
 }
+/* The × follows the chip's own ink (currentColor), not --ar-paper — paper
+   flips near-black in dark, which made every chip's × invisible at night
+   (his catch, 2026-08-13; the danger button fell to the same token). */
 .ar-tags__x {
   appearance: none; border: 0; background: none; cursor: pointer;
-  color: color-mix(in srgb, var(--ar-paper) 60%, transparent); font-size: 15px; line-height: 1; padding: 0;
+  color: color-mix(in srgb, currentColor 55%, transparent); font-size: 15px; line-height: 1; padding: 0;
 }
-.ar-tags__x:hover { color: var(--ar-paper); }
+.ar-tags__x:hover { color: currentColor; }
 
 /* ---- Live endpoints ----------------------------------------------------- */
 .ar-links { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
@@ -3481,8 +3615,18 @@ a.ar-btn--ghost, a.ar-btn--ghost:link, a.ar-btn--ghost:visited, a.ar-btn--ghost:
   color: var(--ar-ink);
 }
 a.ar-btn:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; box-shadow: none; }
+/* His verdict (2026-08-13, after two wrong turns): RED OUTLINE at rest, the
+   FILL arrives on hover — and the fill's ink is literal white, the one color
+   legible on the brick in both worlds (the old hover borrowed --ar-paper:
+   cream in light, near-BLACK in dark). The dark pair below re-states both at
+   the same weight as dark's generic .ar-btn repaint — a single class loses
+   to it, which is how every danger button spent the night in grey. Night's
+   outline speaks --ar-bad-on-ink, the salmon the theme already declared
+   night-legible; the brick itself stays the fill. */
 .ar-btn--danger { background: transparent; color: var(--ar-bad); border-color: var(--ar-bad); }
-.ar-btn--danger:hover:not(:disabled) { background: var(--ar-bad); color: var(--ar-paper); box-shadow: 0 6px 18px -8px color-mix(in srgb, var(--ar-bad) 60%, transparent); }
+.ar-btn--danger:hover:not(:disabled) { background: var(--ar-bad); color: #fff; border-color: var(--ar-bad); box-shadow: 0 6px 18px -8px color-mix(in srgb, var(--ar-bad) 60%, transparent); }
+:root[data-ar-theme="dark"] .ar-btn--danger { background: transparent; color: var(--ar-bad-on-ink); border-color: color-mix(in srgb, var(--ar-bad-on-ink) 65%, var(--ar-line-strong)); }
+:root[data-ar-theme="dark"] .ar-btn--danger:hover:not(:disabled) { background: var(--ar-bad); color: #fff; border-color: var(--ar-bad); box-shadow: none; }
 
 /* ---- Reset to defaults -------------------------------------------------- */
 .ar-card--reset { border-color: var(--ar-line); }
@@ -3798,6 +3942,20 @@ html { scrollbar-gutter: stable; }
 .ar-next__body strong { display: block; font-size: 13.5px; margin-bottom: 2px; }
 .ar-next__body p { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--ar-ink-soft); max-width: 70ch; }
 .ar-next__list .ar-btn { flex: 0 0 auto; }
+/* The three actions share ONE width. Each row is its own flex line, so a button
+   would otherwise be as wide as its own label and "Open Visibility" would draw a
+   narrower box than the two below it. Subgrid lets every <li> share the <ol>'s
+   column tracks, so the action column is sized once — to the longest label — and
+   all three buttons fill it. Sized by the text rather than by a pixel number, so
+   editing a label cannot silently break the alignment. Where subgrid is
+   unsupported the flex layout above still stands. Wide layout only: below 640px
+   the rows stack and there is no column to share. */
+@supports (grid-template-columns: subgrid) {
+  @media (min-width: 641px) {
+    .ar-next__list { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; }
+    .ar-next__list li { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; }
+  }
+}
 @media (max-width: 640px) {
   .ar-next__list li { flex-direction: column; align-items: flex-start; gap: 9px; }
 }
@@ -4256,6 +4414,10 @@ button.ar-wd-stat:focus-visible { outline: 2px solid var(--ar-accent); outline-o
 
 /* Provider groups: Declared (always shown) and Auto-discovered (collapsible). */
 .ar-wd-group { margin-top: 18px; }
+/* The group heading inside a fold's summary takes the summary's own type, the
+   way the Search Opportunities groups do — a heading in the outline, a summary
+   line on screen. Its own uppercase style would fight the box it now sits in. */
+.ar-wd-foldtitle { margin: 0; font: inherit; color: inherit; }
 .ar-wd-group__title {
   margin: 0; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
   color: var(--ar-ink-faint);
@@ -4304,8 +4466,264 @@ button.ar-wd-stat:focus-visible { outline: 2px solid var(--ar-accent); outline-o
 .ar-wd-prov { display: flex; gap: 14px; padding: 16px 4px; border-bottom: 1px solid var(--ar-line); }
 .ar-wd-prov__bar { flex: 0 0 auto; width: 3px; border-radius: 2px; background: var(--ar-accent); }
 .ar-wd-prov__body { flex: 1; min-width: 0; }
-.ar-wd-prov__head { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+/* The head is a row of THREE things and only the first is a button: the toggle
+   takes the free width, the state and the switch keep their own. A control
+   inside a button would be invalid markup, and publishing must never be a click
+   that also unfolds the row.
+   ⭐ THE SWITCH COLUMN IS RESERVED WHETHER OR NOT THE ROW HAS ONE. As a flex row
+   the pills landed at a different x depending on whether a switch followed them,
+   so no two rows' states lined up and the eye could not run down the column that
+   matters most. A fixed last column costs one empty cell on the few rows the
+   owner cannot switch. */
+/* ⚠️⚠️ EVERY CHILD IS PLACED BY HAND, in both layouts. Left to auto-placement,
+   the narrow rule only pinned the switch's ROW — so the switch took column 1 and
+   the name was squeezed into what was left, one word per line, with the toggle
+   floating to the right of its own switch. A grid child whose position matters
+   gets both coordinates or it gets neither. */
+.ar-wd-prov__head {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto 40px;
+  align-items: center; gap: 9px 10px;
+}
 .ar-wd-prov__head strong { font-size: 14.5px; font-weight: 600; }
+.ar-wd-prov__toggle {
+  grid-column: 1; grid-row: 1;
+  min-width: 0; display: block; text-align: left;
+  background: none; border: 0; padding: 0; margin: 0; font: inherit; color: inherit; cursor: pointer;
+}
+.ar-wd-prov__head .ar-wd-state { grid-column: 2; grid-row: 1; }
+.ar-wd-prov__head .ar-wd-switch { grid-column: 3; grid-row: 1; justify-self: end; }
+/* A switch the owner cannot move: the same control, visibly fixed. Muted so it
+   does not invite a click, but still legible as on-or-off — the state is the
+   point; only the ability to change it is missing. */
+.ar-wd-switch.is-fixed { cursor: default; }
+.ar-wd-switch.is-fixed .ar-wd-switch__track { opacity: 0.55; }
+/* Narrow: the state drops to its own line under the name, full width, rather
+   than squeezing the name to nothing. The switch keeps the top-right corner —
+   it is the only control here, and it must stay where a thumb expects it. */
+@container (max-width: 700px) {
+  .ar-wd-prov__head { grid-template-columns: minmax(0, 1fr) auto; }
+  .ar-wd-prov__head .ar-wd-switch { grid-column: 2; grid-row: 1; }
+  .ar-wd-prov__head .ar-wd-state { grid-column: 1 / -1; grid-row: 2; justify-self: start; }
+}
+.ar-wd-prov__toggle:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 3px; border-radius: 3px; }
+.ar-wd-prov__name { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+/* A caret that says the row opens, and turns when it has. Drawn in CSS rather
+   than shipped as a glyph so it inherits the ink of whatever theme it lands in. */
+.ar-wd-prov__caret {
+  flex: 0 0 auto; width: 7px; height: 7px; border-right: 1.5px solid var(--ar-ink-faint);
+  border-bottom: 1.5px solid var(--ar-ink-faint); transform: rotate(-45deg); margin-right: 2px;
+}
+.ar-wd-prov.is-expanded .ar-wd-prov__caret { transform: rotate(45deg); }
+.ar-wd-prov__toggle:hover .ar-wd-prov__caret { border-color: var(--ar-ink); }
+.ar-wd-prov__detail { margin-top: 2px; }
+/* One state per row, in words. ⛔ Colour is never the only carrier — each pill
+   says what it means, so it survives a colour-blind reader and a screenshot. */
+.ar-wd-state {
+  flex: 0 0 auto; font-size: 11.5px; padding: 2px 9px; border-radius: 999px;
+  border: 1px solid var(--ar-line-strong); color: var(--ar-ink-soft); white-space: nowrap;
+}
+.ar-wd-state.is-open { color: var(--ar-good); border-color: var(--ar-good-tint); background: var(--ar-good-wash); }
+.ar-wd-state.is-held, .ar-wd-state.is-off { color: var(--ar-warn); border-color: var(--ar-warn-tint); background: var(--ar-warn-wash); }
+/* The jobs a row offers, listed inside it. Columns where there is room — 23
+   names in one column is a scroll; in three or four it is a block you take in at
+   once. `auto-fill` with a floor means the count follows the width, so nothing
+   here needs a breakpoint of its own. */
+.ar-wd-jobs {
+  margin: 12px 0 2px; padding: 0; list-style: none;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr));
+  gap: 8px; align-content: start;
+}
+/* ⭐ A CARD EACH, and a bordered one — his call, 2026-08-17: bare two-line text
+   in a grid is a list with gaps in it, not a design. ⛔ BORDER ONLY, no fill:
+   every step of separation is paid out of the legibility of what reads on it,
+   and a card that always holds a sentence is exactly where that bill comes due
+   (the same reason .ar-fold drops to the plain surface the moment it opens).
+   The fill is spent on HOVER instead, where it earns something. */
+.ar-wd-jobs li {
+  display: grid; gap: 3px; align-content: start; min-width: 0;
+  padding: 9px 11px; border: 1px solid var(--ar-line); border-radius: var(--ar-radius);
+  font-size: 12.5px;
+}
+.ar-wd-jobs li:hover { border-color: var(--ar-line-strong); background: var(--ar-surface-2); }
+/* ⭐ The one thing worth finding in twenty-three cards, marked in FORM as well as
+   in words: a job that changes the site carries a warn-coloured edge, so "which
+   of these touch my content" is answered by looking rather than by reading every
+   card. The chip still says it in words — colour is never the only carrier. */
+.ar-wd-jobs li.is-write { border-left: 2px solid var(--ar-warn-tint); padding-left: 10px; }
+/* The name and its marker, on the card's own bottom line. */
+.ar-wd-jobs__foot { display: flex; align-items: center; gap: 8px; min-width: 0; }
+/* ⚠️⚠️ wp-admin styles every <code> with its own grey background and padding.
+   Inside a grid or flex parent that box stretches the whole column, so all 23
+   job names rendered as full-width grey bars — a list of machine names read as a
+   column of disabled input fields. The mono face is what says "this is a machine
+   string"; it does not need a box, and a box it did not ask for is worse than
+   none. Reset explicitly rather than hoping specificity holds. */
+/* ⚠️⚠️ THIS LIST GROWS EVERY TIME WE LAY OUT A `code`, and it has caught us
+   twice: wp-admin puts a grey background and padding on every `<code>`, and any
+   `code` that is a flex or grid item stretches that box the full width, so a
+   machine string renders as a disabled-looking input field. ⛔ Adding a new
+   `code` inside a flex row without adding it here is a bug you will see in a
+   screenshot, not in the diff. */
+.ar-wd-jobs code,
+.ar-wd-eps code,
+.ar-wd-addrs__list code {
+  background: none; padding: 0; border-radius: 0;
+  overflow-wrap: anywhere; min-width: 0;
+}
+/* The identifier is the SECOND thing on the card, and it looks like it: mono,
+   small, faint. It is what a developer copies, not what an owner reads. */
+.ar-wd-jobs code { font-size: 11px; color: var(--ar-ink-faint); }
+.ar-wd-eps code { font-size: 12px; color: var(--ar-ink); }
+.ar-wd-jobs__title { color: var(--ar-ink); font-size: 13px; line-height: 1.4; }
+/* Pushed to the right of its own column, so the markers form a readable edge
+   instead of landing wherever the name happens to end. */
+.ar-wd-jobs__changes {
+  flex: 0 0 auto; margin-left: auto;
+  font-family: var(--ar-mono); font-size: 9.5px; letter-spacing: 0.06em;
+  color: var(--ar-warn); border: 1px solid var(--ar-warn-tint); background: var(--ar-warn-wash);
+  padding: 1px 6px; border-radius: 3px;
+}
+.ar-wd-ep__verdict { flex: 1 1 100%; font-size: 12px; color: var(--ar-ink-soft); }
+/* The age sits a step behind the verdict it dates — same line where there is
+   room, its own when there is not. */
+.ar-wd-ep__when { color: var(--ar-ink-faint); }
+/* What the verdict means for the owner — its own line, because it answers a
+   different question from the finding above it. */
+.ar-wd-ep__means { display: block; margin-top: 4px; color: var(--ar-ink-soft); }
+
+/* ⭐ NOT IN YOUR PUBLIC FILES, said in form as well as in words — his call. The
+   row recedes so a glance down the list separates what is live from what is not,
+   without reading a single pill. ⛔ The pill itself is exempt: the row goes quiet,
+   the REASON does not, or the treatment would hide the thing it is flagging.
+   ⚠️ Text drops one tier only (ink → soft), never an `opacity` on the whole row:
+   opacity would fade the pill and the switch with it, and a control you can still
+   press must never look disabled. */
+.ar-wd-prov.is-quiet .ar-wd-prov__head strong,
+.ar-wd-prov.is-quiet .ar-wd-prov__desc { color: var(--ar-ink-soft); }
+.ar-wd-prov.is-quiet .ar-wd-prov__bar { background: var(--ar-line-strong); }
+.ar-wd-prov.is-quiet .ar-wd-type { color: var(--ar-ink-faint); border-color: var(--ar-line); background: transparent; }
+.ar-wd-eps li.is-held code { color: var(--ar-ink-soft); text-decoration: line-through; }
+.ar-wd-prov__doors { color: var(--ar-ink-faint); }
+
+/* The counts ARE the filter — one segmented control, every cell the same kind of
+   thing. ⛔ Never a mixed strip again: a row of identical-looking cells where only
+   some respond is a screen asking a question it has no answer to. */
+/* ⚠️ THE SEAM IS `--ar-line-strong` HERE, NOT `--ar-line` — and that is not a
+   different style from the settings tabs, it is the same apparent contrast on a
+   different ground. Those tabs draw `--ar-line` against the plain surface, where
+   it reads; these cells sit on the RAISED surface, where the very same colour is
+   9 points away and disappears (measured: seam rgb(57,67,74) on cells
+   rgb(48,57,64)). ⭐ Match a separator to the ground it lands on, never to the
+   token another component happened to use. */
+.ar-wd-sum {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 1px;
+  margin: 14px 0 0; background: var(--ar-line-strong); border: 1px solid var(--ar-line-strong);
+  border-radius: var(--ar-radius); overflow: hidden;
+}
+.ar-wd-sum__cell {
+  background: var(--ar-surface-2); padding: 9px 13px; text-align: left;
+  border: 0; font: inherit; color: inherit; cursor: pointer;
+}
+.ar-wd-sum__cell span {
+  display: block; font-family: var(--ar-mono); font-size: 9.5px;
+  letter-spacing: 0.09em; text-transform: uppercase; color: var(--ar-ink-faint);
+}
+.ar-wd-sum__cell strong {
+  display: block; font-size: 15.5px; margin-top: 3px; font-variant-numeric: tabular-nums;
+  color: var(--ar-ink-soft);
+}
+/* The number keeps its meaning in both states — green is published, amber is held
+   back. Selection is carried by the GROUND and the underline, never by recolouring
+   the figure, which would make the colour read as "selected" rather than "these
+   are the ones nobody can see". */
+.ar-wd-sum__cell strong.is-on { color: var(--ar-good); }
+.ar-wd-sum__cell strong.is-held { color: var(--ar-warn); }
+.ar-wd-sum__cell:hover { background: var(--ar-field); }
+.ar-wd-sum__cell:hover span { color: var(--ar-ink-soft); }
+/* ⭐ SELECTION IS MARKED THE WAY THIS PLUGIN MARKS SELECTION: a white fill and an
+   accent along the TOP edge — his call, 2026-07-19, the same pair
+   `.ar-subnav__item.is-active` wears. I had reached for a bottom underline, which
+   belongs to the top-level nav (`.ar__tab`) and to nothing else. A segmented strip
+   inside a card is sub-nav, and a screen with two different ways of saying
+   "this one is selected" makes the reader learn the same idea twice.
+   ⚠️ An inset shadow, not a border: a border would change the cell's height and
+   push every unselected neighbour out of line. */
+.ar-wd-sum__cell[aria-pressed="true"] {
+  background: var(--ar-surface); box-shadow: inset 0 2px 0 0 var(--ar-accent);
+}
+.ar-wd-sum__cell[aria-pressed="true"] span { color: var(--ar-ink); }
+.ar-wd-sum__cell[aria-pressed="true"] strong { color: var(--ar-ink); }
+.ar-wd-sum__cell[aria-pressed="true"] strong.is-on { color: var(--ar-good); }
+.ar-wd-sum__cell[aria-pressed="true"] strong.is-held { color: var(--ar-warn); }
+.ar-wd-sum__cell:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: -2px; }
+/* One panel per group — the panel itself is `.ar-wd-sect`, which already owns the
+   border, radius, padding and top margin. ⛔ This rule sets NONE of those again:
+   two single-class selectors both declaring padding is decided by which one sits
+   later in the file, and a layout that depends on line numbers is a layout that
+   breaks the next time someone reorders a stylesheet.
+   ⭐ What is left is the part `.ar-wd-sect` has no opinion about: the heading is a
+   HEADING — 15px, ink, its own weight — not the 11px faint uppercase label the
+   MCP card's sub-lists wear. Those name a list inside a card; these name half of
+   what the screen is about, and a header quieter than the rows beneath it cannot
+   separate anything. */
+.ar-wd-part__title {
+  display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
+  margin: 0; font-size: 15px; font-weight: 650; color: var(--ar-ink);
+  letter-spacing: -0.005em;
+}
+/* ⚠️⚠️ THE TWO CARETS MUST NOT READ ALIKE, or the screen has one gesture meaning
+   two things. The SECTION's is `.ar-fold`'s own triangle at the far left of a
+   bordered box — shutting it puts half the card away. A ROW's is a small chevron
+   beside a name inside that box, and it only ever reveals detail about that one
+   thing. Outer hides a place, inner opens a thing. */
+.ar-wd-part > summary { padding: 12px 0 11px; }
+/* ⭐ THE COUNT GOES TO THE RIGHT EDGE AND CARRIES THE ACCENT — his call. Sitting
+   against the title it read as punctuation on the end of a sentence; at the far
+   right it becomes a column, so two sections' numbers can be compared without
+   reading either heading. The heading takes the free width for it to be pushed
+   across. */
+.ar-wd-part > summary > .ar-wd-part__title { flex: 1 1 auto; min-width: 0; }
+.ar-wd-part__title .ar-wd-group__count {
+  margin-left: auto; font-size: 11px;
+  color: var(--ar-accent);
+  border-color: color-mix(in srgb, var(--ar-accent) 30%, var(--ar-surface));
+  background: color-mix(in srgb, var(--ar-accent) 9%, var(--ar-surface));
+}
+.ar-wd-part[open] > summary { border-bottom: 1px solid var(--ar-line); }
+.ar-wd-part[open] { padding-bottom: 6px; }
+/* The lead sits between the summary and the list, not hard against either. */
+.ar-wd-part > .ar-card__note { margin: 12px 0 0; }
+/* ⭐ The lead is a NOTICE, full width — his call. It wears `.ar-card__note--wide`,
+   the plugin's own notice block, rather than a bespoke paragraph: one notice
+   style on the screen, and the measure runs the whole card so the definition
+   does not leave a ragged grey column beside a full-width list. */
+/* The list's first row would otherwise draw a rule a hairline under the lead. */
+.ar-wd-part > .ar-wd-list { margin-top: 10px; }
+/* The gathered addresses, above the rows they summarise. Quieter than the rows —
+   it is a recap, not the inventory — and its own rule closes it off so the first
+   provider row does not read as the fifth address. */
+.ar-wd-addrs { margin: 14px 0 4px; padding-bottom: 14px; border-bottom: 1px solid var(--ar-line); }
+.ar-wd-addrs > .ar-wd-lhead { margin: 0 0 6px; }
+/* A recap reads as a LIST, not as cards: no border, no fill, one tight line each.
+   ⭐ The transport label keeps a fixed column so every URL starts at the same x —
+   a ragged left edge is what makes a scannable list unscannable. */
+.ar-wd-addrs__list { margin: 0; padding: 0; list-style: none; display: grid; gap: 1px; }
+.ar-wd-addrs__list li {
+  display: flex; align-items: center; gap: 10px; min-width: 0;
+  padding: 3px 2px; border-radius: 3px;
+}
+.ar-wd-addrs__list li:hover { background: var(--ar-surface-2); }
+.ar-wd-addrs__type {
+  flex: 0 0 auto; width: 34px;
+  font-family: var(--ar-mono); font-size: 9px; letter-spacing: 0.08em; color: var(--ar-ink-faint);
+}
+.ar-wd-addrs__list code { flex: 1 1 auto; min-width: 0; font-size: 11.5px; color: var(--ar-ink); overflow-wrap: anywhere; }
+.ar-wd-addrs__src { flex: 0 0 auto; font-size: 11.5px; color: var(--ar-ink-soft); }
+.ar-wd-addrs__list .ar-wd-auth { flex: 0 0 auto; }
+/* The label that re-announces the rows after the recap interrupts them. Its list
+   follows immediately, so it keeps its own bottom margin tight. */
+.ar-wd-part > .ar-wd-lhead { margin: 16px 0 0; }
+.ar-wd-part > .ar-wd-lhead + .ar-wd-list { margin-top: 6px; }
 .ar-wd-type {
   font-family: var(--ar-mono); font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase;
   color: var(--ar-accent); border: 1px solid color-mix(in srgb, var(--ar-accent) 28%, var(--ar-surface)); background: color-mix(in srgb, var(--ar-accent) 7%, var(--ar-surface)); padding: 2px 7px; border-radius: 3px;
@@ -4322,8 +4740,14 @@ button.ar-wd-stat:focus-visible { outline: 2px solid var(--ar-accent); outline-o
   background: var(--ar-surface-2); border: 1px solid var(--ar-line); padding: 3px 8px; border-radius: 3px;
 }
 
-.ar-wd-eps { margin: 11px 0 0; padding: 0; list-style: none; display: grid; gap: 7px; }
-.ar-wd-eps li { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+/* Addresses wear the same card as the jobs beside them — one open row, one row
+   grammar. They were bare flex lines while the jobs were cards, which read as
+   two different screens stacked. */
+.ar-wd-eps { margin: 12px 0 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.ar-wd-eps li {
+  display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
+  padding: 9px 11px; border: 1px solid var(--ar-line); border-radius: var(--ar-radius);
+}
 .ar-wd-ep__type {
   font-family: var(--ar-mono); font-size: 9.5px; letter-spacing: 0.1em; text-transform: uppercase;
   color: var(--ar-ink-faint); border: 1px solid var(--ar-line-strong); padding: 2px 6px; border-radius: 3px;
@@ -4412,11 +4836,38 @@ button.ar-wd-stat:focus-visible { outline: 2px solid var(--ar-accent); outline-o
 .ar-wd-tool {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: 12px 4px; border-bottom: 1px solid var(--ar-line);
+  /* ⚠️ WRAPS, because the meta side can carry a long line. `.ar-wd-tool__meta` is
+     flex: 0 0 auto, so without this the row keeps ONE line and squeezes the meta
+     text into a sliver — measured on agentimus-site.test, where a capability
+     declared by three shops rendered 427px tall, one word per line, overflowing
+     its box. Wrapping drops the meta to its own line instead: 80px, no overflow. */
+  flex-wrap: wrap;
 }
 /* A provider group: the row, plus the tool names it can reveal. Its own class
    rather than .ar-wd-tool, because that one is a flex ROW and this needs to be
    a column holding a row and a list. */
-.ar-wd-grp { border-bottom: 1px solid var(--ar-line); }
+/* The tool groups wear the shared .ar-fold box, so they read as the same
+   disclosure the provider groups do. ⚠️ This class carries NO border of its own:
+   it used to draw a bottom rule for a stacked list, and leaving that as
+   `border-bottom: 0` here rubbed out the FOLD's own bottom edge — an open group
+   with three sides. The box belongs to .ar-fold; nothing here may touch it. */
+/* A list of folds is a stack of boxes, not a ruled list. */
+.ar-wd-tools--folds { border: 0; }
+.ar-wd-tools--folds > li { border: 0; padding: 0; }
+/* A group with no names to reveal: same box, same line, no caret and no
+   pointer — it is a statement, not a control. */
+.ar-fold.is-static { background: var(--ar-surface-2); }
+.ar-fold__static {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 11px 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ar-ink);
+}
 .ar-wd-grp__row {
   display: flex; align-items: center; gap: 10px; width: 100%;
   padding: 12px 4px; border: 0; background: none; font: inherit;
@@ -4437,13 +4888,24 @@ button.ar-wd-stat:focus-visible { outline: 2px solid var(--ar-accent); outline-o
 .ar-wd-tool__id { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .ar-wd-tool__id code { font-size: 12.5px; color: var(--ar-ink); }
 .ar-wd-tool__title { font-size: 12px; color: var(--ar-ink-soft); }
-.ar-wd-tool__meta { display: flex; align-items: center; gap: 7px; flex: 0 0 auto; }
+.ar-wd-tool__meta { display: flex; align-items: center; gap: 7px; flex: 0 0 auto; min-width: 0; }
 .ar-wd-badge {
   font-family: var(--ar-mono); font-size: 9.5px; letter-spacing: 0.06em; color: var(--ar-ink-soft);
   border: 1px solid var(--ar-line-strong); padding: 2px 7px; border-radius: 3px;
 }
 .ar-wd-badge--schema { color: var(--ar-accent); border-color: color-mix(in srgb, var(--ar-accent) 28%, var(--ar-surface)); background: color-mix(in srgb, var(--ar-accent) 7%, var(--ar-surface)); }
 .ar-wd-cap-src { font-size: 12px; color: var(--ar-ink-soft); }
+
+/* Addresses held back because a real anonymous request could not open them. The
+   list sits UNDER the published ones and is quieter than them: it is an account
+   of an absence, not a fault to alarm anyone. */
+.ar-wd-reach__note { margin: 12px 0 0; font-size: 12.5px; color: var(--ar-ink-soft); }
+.ar-wd-reach { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--ar-line); }
+.ar-wd-reach__title { margin: 0 0 4px; font-size: 14px; font-weight: 600; color: var(--ar-ink); }
+.ar-wd-reach__row { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--ar-line); border-radius: 6px; background: var(--ar-surface-2); }
+.ar-wd-reach__head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ar-wd-reach__why { margin: 6px 0 0; font-size: 12.5px; color: var(--ar-ink-soft); }
+
 .ar-card__count {
   font-family: var(--ar-mono); font-size: 12px; font-weight: 600; color: var(--ar-ink-soft);
   border: 1px solid var(--ar-line-strong); border-radius: 999px; padding: 1px 9px; margin-left: 6px; vertical-align: middle;
@@ -4511,7 +4973,10 @@ a:hover > .ar-wd-ext { color: var(--ar-accent); }
 /* Clickable at-a-glance summary row. Fixed 4-up (not auto-fit) so the four
    tiles always span the full width as one row; auto-fit would orphan the 4th
    tile on its own line at in-between widths. Collapses to a tidy 2×2 below. */
-.ar-dash-sum { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+/* minmax(0, 1fr), not 1fr: a grid track's default min is its CONTENT, so four
+   tiles that each want ~230px simply overflowed the card — the fourth one ran
+   off the right edge instead of the row getting narrower. */
+.ar-dash-sum { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .ar-dash-tile {
   appearance: none; cursor: pointer; text-align: left;
   display: flex; align-items: center; gap: 12px;
@@ -4564,7 +5029,8 @@ a:hover > .ar-wd-ext { color: var(--ar-accent); }
 .ar-act-stats--3 { grid-template-columns: repeat(3, 1fr); }
 /* Narrow: the summary tiles need room, so drop them to a tidy 2×2; the 4-up stat
    strip folds to 2×2 on phones (the 3-up strip stays — three short stats fit). */
-@container (max-width: 720px) { .ar-dash-sum { grid-template-columns: repeat(2, 1fr); } }
+@container (max-width: 720px) { .ar-dash-sum { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container (max-width: 430px) { .ar-dash-sum { grid-template-columns: minmax(0, 1fr); } }
 @container (max-width: 480px) { .ar-act-stats--4 { grid-template-columns: repeat(2, 1fr); } }
 
 /* Daily bars */
@@ -5053,10 +5519,24 @@ button.ar-act-more:hover { color: var(--ar-ink); }
   display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
   margin: 22px 0 0; padding-top: 16px; border-top: 1px solid var(--ar-line);
 }
-.ar-card__more .ar-linkbtn { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
-.ar-card__more .ar-linkbtn svg { transition: transform 0.18s ease; }
-.ar-card__more .ar-linkbtn:hover svg { transform: translateX(2px); }
-@media (prefers-reduced-motion: reduce) { .ar-card__more .ar-linkbtn svg { transition: none; } }
+/* ⭐ ONE definition of "this link opens another screen", shared rather than
+   copied — the Readiness cards point at Findings and at Visibility → Search
+   with exactly this gesture, and a second copy is how two links to two screens
+   start looking like two different kinds of thing. */
+.ar-card__more .ar-linkbtn,
+.ar-optsum .ar-linkbtn { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
+.ar-card__more .ar-linkbtn svg,
+.ar-optsum .ar-linkbtn svg { transition: transform 0.18s ease; }
+.ar-card__more .ar-linkbtn:hover svg,
+.ar-optsum .ar-linkbtn:hover svg { transform: translateX(2px); }
+@media (prefers-reduced-motion: reduce) {
+  .ar-card__more .ar-linkbtn svg,
+  .ar-optsum .ar-linkbtn svg { transition: none; }
+}
+/* The link sits on its own line under the lead, so it starts at the card's own
+   left edge — ar-linkbtn's inline margin is for a link inside a sentence. */
+.ar-optsum .ar-linkbtn { margin-left: 0; padding-left: 0; }
+.ar-optsum .ar-linkbtn:hover { text-decoration: underline; text-underline-offset: 3px; }
 .ar-card__morenote { font-size: 12px; color: var(--ar-ink-faint); }
 
 /* AI traffic screen: the cards stack, and the report card's title carries a refresh. */
@@ -5457,9 +5937,16 @@ button.ar-act-more:hover { color: var(--ar-ink); }
 
 /* ---- Loading skeleton (activity first load) ---------------------------- */
 .ar-skel { display: grid; gap: 14px; margin-top: 16px; }
+/* CardSkeleton's variant: the primitive above paints the container as a
+   visible panel, and a panel whose lead text touches its own edge reads
+   broken — the card form breathes like the cards it stands in for. */
+.ar-skel--card { padding: 18px 20px; }
 .ar-skel__tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
 .ar-skel__box { height: 58px; border-radius: var(--ar-radius); }
 .ar-skel__line { height: 13px; border-radius: 4px; }
+/* The button's ghost: the house height, this screen's width, and the same
+   right edge the real one will land on — so nothing slides when it arrives. */
+.ar-skel__action { height: 40px; width: 150px; justify-self: end; border-radius: var(--ar-radius); }
 /* A ghost the height of one dashboard big-card panel, so those cards hold
    their loaded shape while their poll is in flight instead of leaping from a
    one-line wait to a wall of panels. Heights measured off the loaded cards:
@@ -5563,15 +6050,18 @@ button.ar-act-more:hover { color: var(--ar-ink); }
 }
 .ar-about-priv__cell h3 { margin: 0 0 6px; font-size: 13.5px; color: var(--ar-ink); }
 .ar-about-priv__cell p { margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--ar-ink-soft); }
+/* The lead cell used to be an INVERTED panel — ink ground, paper text — which
+   dark could not follow (it has no darker ground to invert onto) and which cost
+   this cell its legibility there. It is the same reading text as its siblings,
+   so it now sits on the same ground in BOTH themes and takes its rank from the
+   icon, the flex layout and a stronger line. That leaves no colour for a theme
+   block to have to re-state, which is what went wrong before. */
 .ar-about-priv__cell--head {
-  display: flex; gap: 14px; align-items: flex-start; background: var(--ar-ink); border-color: var(--ar-ink);
+  display: flex; gap: 14px; align-items: flex-start; border-color: var(--ar-line-strong);
 }
-.ar-about-priv__cell--head h3 { color: var(--ar-paper); }
-.ar-about-priv__cell--head p { color: color-mix(in srgb, var(--ar-paper) 72%, transparent); }
-.ar-about-priv__cell--head .ar-linkbtn { color: var(--ar-teal-on-ink); }
 .ar-about-priv__icon {
   flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
-  width: 34px; height: 34px; border-radius: 50%; color: var(--ar-good-on-ink); background: color-mix(in srgb, var(--ar-good-on-ink) 14%, transparent);
+  width: 34px; height: 34px; border-radius: 50%; color: var(--ar-good); background: color-mix(in srgb, var(--ar-good) 14%, transparent);
 }
 .ar-about-not { margin: 10px 0 0; padding: 0; list-style: none; display: grid; gap: 5px; }
 .ar-about-not li { position: relative; padding-left: 20px; font-size: 12px; color: var(--ar-ink-soft); }
@@ -6401,8 +6891,15 @@ a.ar-about-proto__v:hover { text-decoration: underline; }
 
 /* "New" on a row the owner has not read. The nav badge sends them here asking "which one?" —
    a faint row tint alone is too easy to lose on a long list, so the answer is spelled out. */
+/* ⚠️ A FLEX ITEM, not an inline badge — .ar-aa__what is display:flex, so this
+   shrinks like any other item, and that parent's `overflow-wrap: anywhere`
+   (there so a long ability name can break) then breaks the single word NEW
+   into "NE / W". Seen on agentimus/read-search-opportunities, 2026-08-18.
+   ⭐ The icon on the other side already carries `flex: 0 0 auto`; the fix is
+   the same one, applied to the child that was missed. `nowrap` states the
+   intent on its own, so a future layout change cannot re-break the word. */
 .ar-aa__new {
-  display: inline-block; margin-left: 6px; vertical-align: 1px;
+  display: inline-block; flex: 0 0 auto; white-space: nowrap; vertical-align: 1px;
   font-family: var(--ar-mono); font-size: 9px; font-weight: 700;
   text-transform: uppercase; letter-spacing: 0.06em;
   padding: 2px 5px; border-radius: 999px;
@@ -6659,6 +7156,42 @@ a.ar-about-proto__v:hover { text-decoration: underline; }
 .ar-work__title { font-family: var(--ar-serif); font-size: 21px; font-weight: 600; margin: 0 0 4px; color: var(--ar-ink); }
 .ar-work__sub { margin: 0; font-size: 13px; color: var(--ar-ink-soft); max-width: 66ch; }
 
+/* "Check again" and the scope gear, as one group. flex:0 0 auto so the pair is
+   never the thing that shrinks when the heading wraps. */
+.ar-work__actions { display: flex; align-items: center; gap: 2px; flex: 0 0 auto; }
+/* Icon button — the same conventions as .ar-modal__fade-btn (28px, faint ink
+   lifting on hover, accent focus ring), so every round icon control in the app
+   behaves identically. */
+.ar-iconbtn {
+  appearance: none; cursor: pointer; display: flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; padding: 0; margin: 0; border: 0; border-radius: 999px;
+  background: transparent; color: var(--ar-ink-faint);
+  transition: color 0.15s ease, background 0.15s ease;
+}
+.ar-iconbtn:hover:not(:disabled) { color: var(--ar-ink); background: var(--ar-surface-2); }
+.ar-iconbtn:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; }
+.ar-iconbtn:disabled { opacity: 0.5; cursor: default; }
+
+/* The scope line STATES what is being checked; the gear changes it. Deliberately
+   not a link: the one thing an owner comes to this card to press is "Check
+   again", and a second action beside it competed with that. */
+.ar-scope {
+  display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;
+  margin: 0; padding: 10px 26px; border-bottom: 1px solid var(--ar-line);
+  background: var(--ar-surface-2); font-size: 12.5px; color: var(--ar-ink-soft);
+}
+.ar-scope__k {
+  font-family: var(--ar-mono); font-size: 10px; letter-spacing: 0.08em;
+  text-transform: uppercase; color: var(--ar-ink-faint);
+}
+.ar-scope__v { color: var(--ar-ink); font-weight: 600; }
+.ar-scope__n { font-family: var(--ar-mono); font-variant-numeric: tabular-nums; color: var(--ar-ink-faint); }
+/* Nothing selected. Amber, not red: the owner chose this, it is not a fault —
+   but it is the reason the card below is empty, so it has to carry more weight
+   than the ordinary state does. */
+.ar-scope.is-off { background: var(--ar-warn-wash); border-bottom-color: var(--ar-warn-tint); }
+.ar-scope.is-off .ar-scope__v { color: var(--ar-warn-deep); }
+
 .ar-work__idle { padding: 22px 26px 26px; display: flex; flex-direction: column; gap: 12px; align-items: flex-start; }
 .ar-work__idle p { margin: 0; font-size: 13px; color: var(--ar-ink-soft); }
 
@@ -6670,20 +7203,235 @@ a.ar-about-proto__v:hover { text-decoration: underline; }
 }
 .ar-work__tab.is-active { border-color: var(--ar-accent); color: var(--ar-accent); background: var(--ar-accent-soft, #e3efec); font-weight: 600; }
 .ar-work__tab-n { font-family: var(--ar-mono); font-variant-numeric: tabular-nums; opacity: 0.75; }
+.ar-work__tab:disabled { opacity: 0.6; cursor: default; }
 
-.ar-work__list { list-style: none; margin: 0; padding: 0; }
-.ar-work__row {
+/* The pager. Tokens only — the scheme dialects re-key these and a literal
+   colour here would be the one thing that did not follow the theme. */
+.ar-work__pager {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  padding: 12px 26px; border-top: 1px solid var(--ar-line);
+}
+.ar-work__pager-count { margin: 0; font-size: 12.5px; color: var(--ar-ink-soft); }
+.ar-work__pager-nav { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; }
+.ar-work__pg {
+  appearance: none; cursor: pointer; font: inherit; font-size: 12.5px;
+  min-width: 28px; height: 28px; padding: 0 9px;
+  border: 1px solid transparent; border-radius: 4px;
+  background: transparent; color: var(--ar-ink-soft);
+}
+.ar-work__pg:hover:not(:disabled) { color: var(--ar-ink); border-color: var(--ar-line); }
+.ar-work__pg.is-here { border-color: var(--ar-line-strong); background: var(--ar-surface-2); color: var(--ar-ink); font-weight: 600; }
+.ar-work__pg:disabled { opacity: 0.45; cursor: default; }
+.ar-work__pg-gap { color: var(--ar-ink-faint); padding: 0 2px; }
+
+/* ── The row that opens ──────────────────────────────────────────────────
+   One silhouette closed; everything known when asked for. Tokens only, so
+   every scheme dialect keeps its own voice. */
+/* One bordered fold per row — the same furniture the index groups wear, so the
+   two screens read as one plugin and the caret is the fold's own drawn
+   triangle rather than a second one of ours. */
+.ar-work__fold { margin: 0 0 10px; }
+/* ⚠️ A GRID, not the wrapping flex the other folds use — and this row cannot go
+   back to flex. A flex line breaks on each item's HYPOTHETICAL size (its
+   max-content), never on the width it would shrink to, so the moment a title
+   plus its search phrase was longer than the free space the whole text block
+   dropped to a second line and left the caret STRANDED ALONE on the first —
+   then pushed the state pill onto a third. On a phone every row did it, because
+   at that width no row's max-content ever fits. Three columns cannot break:
+   `minmax(0, 1fr)` lets the middle one shrink and wrap inside itself, which is
+   where wrapping belongs. (The pill's `justify-self` has always been written
+   for a grid; the flex base was quietly ignoring it.) */
+.ar-work__fold > summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  padding: 12px 0;
+  font-weight: 400;
+}
+/* The caret centres on the TITLE LINE, not on the summary — the summary is two
+   lines tall (title, then the gist), so centring on it would float the caret
+   between them. The sum is pinned rather than guessed: the fold's triangle is
+   8px tall (4px top + 4px bottom border), the title line is held at 21px
+   below, so (21 − 8) / 2 = 6.5px. Change one, change the other. */
+.ar-work__fold > summary::before { margin-top: 6.5px; }
+.ar-work__fold[open] > summary { margin-bottom: 12px; }
+/* ⚠️ `min-width: 0` is the whole reason the middle column can shrink — without
+   it a grid item floors at its min-content width and the row overflows sideways
+   instead of wrapping. */
+.ar-work__summain { min-width: 0; }
+/* Narrow: the pill stops being a column of its own and takes a line under the
+   text, still aligned to it. The caret keeps the title company — it is never
+   alone on a line at any width, which is the whole point of the grid. */
+@media (max-width: 700px) {
+  .ar-work__fold > summary { grid-template-columns: auto minmax(0, 1fr); }
+  .ar-work__fold > summary .ar-work__state { grid-column: 2; justify-self: start; margin-top: 6px; }
+}
+/* One line, aligned with the title above it. ⚠️ The focus label must NOT claim
+   a full row here (as `.ar-work__forlabel` does in the opened body): on its own
+   line it left the separator that follows it stranded at the head of the next
+   one, reading as a dangling bullet. */
+.ar-work__gist { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 9px; margin-top: 5px; }
+.ar-work__nofocus {
+  font-family: var(--ar-mono); font-size: 9.5px; letter-spacing: 0.1em;
+  text-transform: uppercase; color: var(--ar-ink-faint);
+}
+.ar-work__sep { color: var(--ar-line-strong); }
+.ar-work__eng { display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap; }
+.ar-work__eng b { font-weight: 600; color: var(--ar-ink); font-size: 12px; }
+.ar-work__eng-n { font-family: var(--ar-mono); font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--ar-ink-soft); }
+.ar-work__eng.is-quiet b, .ar-work__eng.is-quiet .ar-work__eng-n { color: var(--ar-ink-faint); font-weight: 500; }
+.ar-work__state {
+  justify-self: end; white-space: nowrap; font-size: 11.5px; padding: 2px 9px; border-radius: 3px;
+  border: 1px solid var(--ar-warn-tint); background: var(--ar-warn-wash); color: var(--ar-warn-deep);
+}
+.ar-work__state.is-clear { border-color: var(--ar-line); background: transparent; color: var(--ar-ink-faint); }
+
+.ar-work__body { padding: 0 0 2px 15px; }
+.ar-work__block { padding-top: 15px; margin-top: 15px; border-top: 1px solid var(--ar-line); }
+.ar-work__block:first-child { border-top: 0; margin-top: 0; padding-top: 4px; }
+.ar-work__bhead { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; margin-bottom: 9px; }
+.ar-work__bhead h4 {
+  margin: 0; font-family: var(--ar-mono); font-size: 10px; letter-spacing: .11em;
+  text-transform: uppercase; color: var(--ar-ink-faint); font-weight: 600;
+}
+.ar-work__bhead .ar-work__when { font-size: 11.5px; color: var(--ar-ink-faint); white-space: nowrap; }
+.ar-work__qline--big .ar-work__w { font-size: 14px; }
+.ar-work__verdict { display: flex; flex-wrap: wrap; align-items: baseline; gap: 7px; margin-top: 7px; }
+
+/* The searches sit in a frame of their own: they are the engine's words, not
+   ours, and a box says so without a sentence saying it. */
+.ar-work__srchbox { border: 1px solid var(--ar-line); border-radius: var(--ar-radius); overflow: hidden; }
+.ar-work__srch { width: 100%; border-collapse: collapse; }
+.ar-work__srch td { padding: 9px 14px; font-size: 12.5px; vertical-align: baseline; border-bottom: 1px solid var(--ar-line); }
+.ar-work__srch tr:last-child td { border-bottom: 0; }
+.ar-work__srch-q { color: var(--ar-ink); }
+.ar-work__srch-q.is-top { font-weight: 600; }
+.ar-work__srch-n {
+  text-align: right; width: 92px; white-space: nowrap; color: var(--ar-ink-soft);
+  font-family: var(--ar-mono); font-size: 11.5px; font-variant-numeric: tabular-nums;
+}
+.ar-work__srch-r { width: 62px; color: var(--ar-ink); }
+.ar-work__more { margin: 8px 0 0; font-size: 12px; color: var(--ar-ink-faint); }
+
+/* An absence that names itself, in a frame beside the engine's own — same
+   weight as an answer, because it IS one. The mark says which kind at a
+   glance: a tick for "asked, and the answer is none", a warning for "nobody
+   has asked". Skimming past one word is how the two used to blur. */
+.ar-work__answer {
+  display: flex; gap: 12px; align-items: flex-start;
+  border: 1px solid var(--ar-line); border-radius: var(--ar-radius);
+  padding: 12px 14px; font-size: 12.5px; color: var(--ar-ink-soft);
+}
+.ar-work__answer-mark { flex: none; margin-top: 1px; color: var(--ar-ink-faint); }
+.ar-work__answer.is-none .ar-work__answer-mark { color: var(--ar-good); }
+.ar-work__answer.is-unasked .ar-work__answer-mark { color: var(--ar-warn); }
+.ar-work__answer.is-error .ar-work__answer-mark { color: var(--ar-bad); }
+.ar-work__answer-t { min-width: 0; }
+.ar-work__answer-t b { display: block; color: var(--ar-ink); font-weight: 600; margin-bottom: 3px; }
+.ar-work__answer-t span { display: block; }
+
+/* Gold: a caveat about the data in front of you, and nothing else. */
+.ar-work__note {
+  margin-top: 14px; font-size: 12.5px; color: var(--ar-warn-deep);
+  background: var(--ar-warn-wash); border: 1px solid var(--ar-warn-tint);
+  border-radius: 4px; padding: 9px 13px;
+}
+.ar-work__note b { font-weight: 650; }
+
+/* Doing on the left, undoing on the right. Two verbs that read alike from a
+   distance sat side by side; pushed apart, and each given its own mark, the
+   destructive one can no longer be clicked by muscle memory. */
+.ar-work__body .ar-work__act {
+  margin-top: 16px; padding-top: 13px; border-top: 1px solid var(--ar-line);
+  display: flex; justify-content: space-between; gap: 18px; align-items: center;
+}
+.ar-work__do, .ar-work__undo { display: inline-flex; align-items: center; gap: 7px; }
+.ar-work__undo { margin-left: auto; }
+.ar-work__do svg, .ar-work__undo svg { flex: none; opacity: .75; }
+
+/* Said once, under the list — a screen of closed boxes has to admit there is
+   something inside them. */
+.ar-work__tip {
+  display: flex; align-items: center; justify-content: center; gap: 7px;
+  margin: 0; padding: 12px 26px 16px; font-size: 12px; color: var(--ar-ink-faint);
+}
+.ar-work__tip svg { flex: none; }
+
+@media (max-width: 782px) {
+  .ar-work__rowhead { padding-left: 18px; padding-right: 18px; }
+  .ar-work__body { padding-left: 40px; padding-right: 18px; }
+  .ar-work__bhead { flex-direction: column; gap: 2px; }
+  .ar-work__srch-n { width: auto; }
+}
+
+/* The list's column heads — the row grid restated, so a heading can never
+   drift from the column it names. */
+.ar-work__cols {
   display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.15fr) auto;
-  gap: 20px; align-items: start; padding: 16px 26px; border-bottom: 1px solid var(--ar-line);
+  gap: 20px; padding: 10px 26px 8px;
+  border-bottom: 1px solid var(--ar-line);
+  font-family: var(--ar-mono); font-size: 9.5px; letter-spacing: 0.1em;
+  text-transform: uppercase; color: var(--ar-ink-faint);
+}
+.ar-work__cols span:last-child { text-align: right; }
+@media (max-width: 1080px) { .ar-work__cols { display: none; } }
+
+/* The read button's own busy mark, at the assistant spinner's size. The mark's
+   SLOT is always there — hidden when idle — because the button reserves the
+   busy label's width up front (data-reserve) and a spinner appearing beside it
+   would have widened the button on click, which is exactly the jump that
+   pattern exists to prevent. */
+.ar-work__gotext { display: inline-flex; align-items: center; gap: 9px; }
+.ar-spinner.ar-work__spin {
+  box-sizing: border-box; width: 13px; height: 13px; border-width: 2px; flex: 0 0 auto;
+}
+.ar-work__spin.is-idle { visibility: hidden; animation: none; }
+/* The reserve twin has to hold the mark's room too, or the button still grows
+   the moment the label swaps. */
+.ar-work__go.ar-btn--reserve::after { padding-left: 22px; }
+
+/* The folds are boxes now, so the list needs the breathing room the old
+   full-bleed rows did not: a box flush against the card edge reads as a
+   mistake rather than a card. */
+.ar-work__list { list-style: none; margin: 0; padding: 14px 26px 4px; }
+/* ⚠️ A ROW IS NO LONGER THREE COLUMNS. It was a grid of content / search /
+   actions read across; it is now a FOLD that opens downward. Leaving the old
+   grid here put the summary in column one and the opened body in column two,
+   side by side. No border either: each fold draws its own box, and a rule
+   between boxes is a second separator doing the same job. */
+.ar-work__row {
+  display: block; border-bottom: 0;
 }
 .ar-work__row:last-child { border-bottom: 0; }
 .ar-work__row.is-aside { opacity: 0.62; }
 
 .ar-work__thing { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+/* The kind, as a chip — the same rectangle grammar the edge tags wear. It
+   names what a row IS on a site whose content is Products or Recipes, so it
+   has to be legible at a glance without competing with the title. */
 .ar-work__type {
   font-family: var(--ar-mono); font-size: 9.5px; letter-spacing: 0.09em;
-  text-transform: uppercase; color: var(--ar-ink-faint);
+  text-transform: uppercase; color: var(--ar-ink-soft);
+  /* ⭐ The line colour AS A FILL. It is one step off the surface in the same
+     hue family, which is exactly what a chip wants — and it moves the right way
+     on its own in both themes: lighter than the fold at night, a shade deeper
+     than the near-white card by day. Every scheme dialect re-keys it for free.
+     ⛔ Not surface-2 (that IS the closed fold's ground, so the chip vanished
+     into it) and ⛔ not paper (a plane BELOW the fold — at night that read as a
+     black hole punched in the row). */
+  border: 1px solid var(--ar-line-strong); border-radius: 3px;
+  background: var(--ar-line); padding: 1px 6px; flex: none;
+  /* ⚠️ Its own line-height, or it inherits the title's 21px and the chip grows
+     past the line the caret is centred against, dragging the row out of
+     alignment again. 14 + 2 padding + 2 border = 18, inside the 21px line. */
+  line-height: 14px;
+  align-self: center;
 }
+/* Kind : name, on one line. A two-word label does not earn a row of its own.
+   ⚠️ The line-height is stated, not inherited: the caret beside it is centred
+   against this exact number. */
+.ar-work__rowtitle { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; min-width: 0; line-height: 21px; }
 .ar-work__name { font-size: 14px; font-weight: 600; color: var(--ar-ink); text-decoration: none; overflow-wrap: anywhere; }
 a.ar-work__name { color: var(--ar-accent); }
 .ar-work__name:hover, .ar-work__name:focus-visible { color: var(--ar-accent); text-decoration: underline; text-underline-offset: 2px; }
@@ -6700,24 +7448,64 @@ a.ar-work__name { color: var(--ar-accent); }
    The phrase becomes a badge because it is a QUOTED VALUE — words somebody
    typed into Google — and reading it as running text invited it to be
    mistaken for the plugin's own description of the page. */
+/* ONE shape per row (his call, 2026-08-13: the list read messy): the label
+   takes its own line and the searches sit under it, whether the query is
+   three words or nine. Inline-with-wrap gave a short query one silhouette and
+   a long one another, so no two rows in the list repeated — the single
+   loudest source of the raggedness. */
 .ar-work__forline {
-  display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap;
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 7px;
   margin-top: 8px;
 }
+
 .ar-work__forlabel {
-  flex: 0 0 auto; font-family: var(--ar-mono); font-size: 9.5px;
+  /* The label claims the whole line; the searches wrap across the line below
+     it — one shape whether the query is three words or nine. Inline, a long
+     query dropped below and left the label stranded, so no two rows in the
+     list repeated. */
+  flex: 0 0 100%; font-family: var(--ar-mono); font-size: 9.5px;
   letter-spacing: 0.1em; text-transform: uppercase; color: var(--ar-ink-faint);
 }
-.ar-work__q {
-  font-size: 12.5px; color: var(--ar-ink); overflow-wrap: anywhere;
-  background: var(--ar-surface-2); border: 1px solid var(--ar-line-strong);
-  border-radius: 999px; padding: 2px 10px;
+/* The search, read as a phrase. No pill: the words themselves carry the
+   reading (his call, 2026-08-14 — the filled chips read chaotic), so the row
+   shows one line of language instead of a wall of badges. */
+.ar-work__qline {
+  display: block; font-size: 12.5px; line-height: 1.65;
+  color: var(--ar-ink); overflow-wrap: anywhere;
 }
+.ar-work__qmark { margin-right: 7px; font-size: 9px; color: var(--ar-ink-faint); vertical-align: 1px; }
+.ar-work__qline.is-answered .ar-work__qmark { color: var(--ar-good); }
+.ar-work__qline.is-scattered .ar-work__qmark { color: var(--ar-warn); }
+.ar-work__qline.is-missing .ar-work__qmark { color: var(--ar-bad); }
+/* Three readings, three treatments — colour never alone: weight lifts the
+   words the answering passage holds, and a strike marks the ones that are not
+   on the page at all. */
+.ar-work__w { margin-right: 5px; }
+.ar-work__w.is-passage { color: var(--ar-good); font-weight: 600; }
+.ar-work__w.is-page { color: var(--ar-ink); }
+/* The connective words the grader never weighs — present in the phrase
+   because that is what was typed, quiet because they carry no verdict. */
+.ar-work__w.is-plain { color: var(--ar-ink-soft); }
+.ar-work__w.is-absent {
+  color: var(--ar-ink-faint);
+  text-decoration: line-through; text-decoration-thickness: 1px;
+}
+
+/* The reported-search line: quiet, because it is context for a decision the
+   owner already made — not a correction shouted at them. */
+.ar-work__reported {
+  display: block; margin-top: 5px;
+  font-size: 11.5px; line-height: 1.5; color: var(--ar-ink-faint);
+}
+.ar-work__reported strong { color: var(--ar-ink-soft); font-weight: 600; }
+.ar-work__reported-n { font-family: var(--ar-mono); font-size: 10.5px; }
+
 .ar-work__nums {
   font-family: var(--ar-mono); font-size: 10.5px; color: var(--ar-ink-soft);
   font-variant-numeric: tabular-nums; display: flex; gap: 8px; flex-wrap: wrap;
 }
 .ar-work__rank { color: var(--ar-ink); font-weight: 600; }
+.ar-work__dot { color: var(--ar-ink-faint); }
 .ar-work__cover { display: flex; align-items: baseline; gap: 6px; margin-top: 2px; }
 .ar-work__cover-mark { font-size: 11px; }
 .ar-work__cover-t { font-size: 12px; font-weight: 600; }
@@ -6727,7 +7515,10 @@ a.ar-work__name { color: var(--ar-accent); }
 .ar-work__cover.is-missing .ar-work__cover-mark, .ar-work__cover.is-missing .ar-work__cover-t { color: var(--ar-bad); }
 .ar-work__why { font-size: 11.5px; color: var(--ar-ink-soft); line-height: 1.5; }
 
-.ar-work__act { display: flex; flex-direction: column; gap: 5px; align-items: flex-end; white-space: nowrap; }
+/* ⚠️ Was a stacked column, because it used to be the row's third grid column.
+   Inside the fold it is a footer strip, so the two verbs sit on ONE line with
+   the whole width between them — see .ar-work__body .ar-work__act. */
+.ar-work__act { display: flex; gap: 18px; align-items: center; white-space: nowrap; }
 .ar-linkbtn--mute { color: var(--ar-ink-faint); }
 .ar-linkbtn--mute:hover, .ar-linkbtn--mute:focus-visible { color: var(--ar-ink-soft); }
 
@@ -6753,10 +7544,96 @@ a.ar-work__name { color: var(--ar-accent); }
    A min-width lets the longest label push past it — "Set up AI Visibility"
    outgrew "Open the worklist" and the column went ragged again. Fixing the
    column and filling it means every button matches whatever labels arrive. */
+/* 214px, and MEASURED rather than assumed: every action label the plugin can put
+   here was rendered at this button's exact type (11px mono, 0.08em tracking,
+   uppercase). The widest is "Turn on robots.txt rules" at 181px against the
+   192px content box this leaves — 11px of room, and the rest far more.
+   ⚠️ It was 4px too narrow until 2026-08-18, for one label, in one condition:
+   the button asked for a size class that did not exist (`ar-btn--sm`; the
+   stylesheet has only `--small`), so it rendered at 12px instead of 11px. */
 .ar-today__act { width: 214px; min-width: 0; }
 .ar-today__act .ar-btn { width: 100%; min-width: 0; padding-left: 10px; padding-right: 10px; }
+/* ⚠️ The safety net, because a measured width is only ever true for the labels
+   that exist today IN ENGLISH — a translation of any of them can be half as long
+   again, and no fixed width survives that. A fixed width plus the `nowrap` this
+   inherits from .ar-btn is a promise the next label cannot be asked to keep, and
+   the failure mode is the ugly one: the pill ends and the letters keep going, so
+   it reads as a rendering fault rather than as a long label. Wrapping costs a
+   second line and is correct for a label nobody has written yet. */
+.ar-today__act .ar-btn { white-space: normal; line-height: 1.35; text-wrap: balance; }
 @media (max-width: 782px) {
   .ar-today__act, .ar-today__act .ar-btn { width: auto; }
+}
+
+/* ---- The two doors out: Get Help / Report an Issue ---------------------- */
+/* The facts block is STATED, NOT TYPED. No field border and no caret, because it
+   is something the plugin knows about this site rather than a draft the reporter
+   fills in — a version number somebody edited by hand is worse than none, since
+   it gets believed. */
+.ar-facts {
+  margin: 0; padding: 10px 12px; border-radius: var(--ar-radius);
+  background: var(--ar-surface-2); border: 1px solid var(--ar-line);
+  font-family: var(--ar-mono); font-size: 11.5px; line-height: 1.6;
+  color: var(--ar-ink-soft); overflow-x: auto; white-space: pre;
+}
+/* Amber, not red: needing an account is a condition of the destination, not a
+   fault of the site — but it has to carry more weight than a hint, because
+   meeting it at a sign-in wall AFTER typing is how a report gets abandoned. */
+.ar-warnline {
+  margin: 0; padding: 9px 12px; border-radius: var(--ar-radius);
+  background: var(--ar-warn-wash); color: var(--ar-warn-deep);
+  font-size: 12px; line-height: 1.5;
+}
+.ar-warnline strong { color: inherit; }
+.ar-support { gap: 16px; }
+/* What's New in its on-demand shell. The card next door has its own type scale
+   for a wide grid; a dialog is one column, so the items read as a short list. */
+.ar-wn__ver {
+  margin: 0 0 4px; font-family: var(--ar-mono); font-size: 10.5px;
+  letter-spacing: 0.08em; text-transform: uppercase; color: var(--ar-ink-faint);
+}
+.ar-wn__list { display: flex; flex-direction: column; gap: 16px; }
+.ar-wn__item { display: flex; flex-direction: column; gap: 4px; }
+.ar-wn__itemtitle {
+  margin: 0; font-family: var(--ar-serif); font-size: 15px; font-weight: 600; color: var(--ar-ink);
+}
+.ar-wn__itemtext { margin: 0; font-size: 13px; line-height: 1.6; color: var(--ar-ink-soft); }
+/* The older releases, in the same scroll rather than behind a second modal. The
+   rule above it is the seam between "what this release did", written by hand,
+   and "what every release did", read from the readme. */
+/* The setup block on About. Its own band under the links, because "what am I
+   running" is a different question from "where do I read more". */
+.ar-about-setup {
+  margin: 20px 0 0; padding-top: 18px; border-top: 1px solid var(--ar-line);
+  display: flex; flex-direction: column; gap: 8px; align-items: flex-start;
+}
+.ar-about-setup__title { margin: 0; font-family: var(--ar-serif); font-size: 16px; font-weight: 600; color: var(--ar-ink); }
+.ar-about-setup__lead { margin: 0; font-size: 13px; line-height: 1.55; color: var(--ar-ink-soft); max-width: 62ch; }
+.ar-about-setup .ar-facts { align-self: stretch; }
+
+.ar-wn__older { margin-top: 4px; padding-top: 14px; border-top: 1px solid var(--ar-line); }
+.ar-wn__oldernote { margin: 8px 0 4px; font-size: 12px; line-height: 1.5; color: var(--ar-ink-faint); }
+.ar-wn__older .ar-chlog__entry { margin-top: 14px; }
+.ar-support__foot { margin-right: auto; font-size: 12px; color: var(--ar-ink-faint); }
+
+/* The put-away control. It lives in the row's own grid rather than beside the
+   action button, so a row with no action still has somewhere to put it — and it
+   stays quiet until the row is hovered or it is focused, because a suggestion
+   should not arrive already offering to be dismissed. */
+.ar-today__hide { grid-column: 3; justify-self: end; opacity: 0; transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease; }
+.ar-today__row:hover .ar-today__hide,
+.ar-today__hide:focus-visible { opacity: 1; }
+/* ⚠️ Touch has no hover, so the control would be unreachable on a phone —
+   permanently visible there instead. */
+@media (hover: none) { .ar-today__hide { opacity: 1; } }
+
+/* The ledger. Never a hidden one: the count is always on screen, and every row
+   in it can be brought back. */
+.ar-today__hidden { margin: 4px 26px 16px; }
+.ar-today__hiddenlist { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.ar-today__hiddenlist li {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 14px;
+  font-size: 13px; color: var(--ar-ink-soft);
 }
 
 /* Check again and the score share one line. The "Setup score" caption is gone:
@@ -7372,10 +8249,15 @@ a.ar-work__name { color: var(--ar-accent); }
   color: var(--ar-ink); font-variant-numeric: tabular-nums;
 }
 
+/* The rule divides the CARD; the measure holds the SENTENCE. They were one
+   box, so the dashed line stopped at 82ch and read as a half-drawn border
+   (his catch, 2026-08-15). Two boxes: the <p> spans the card and carries the
+   rule, the <span> inside it keeps the reading width. */
 .ar-rd__note {
   margin: 20px 0 0; padding-top: 12px; border-top: 1px dashed var(--ar-line-strong);
-  font-size: 12px; line-height: 1.55; color: var(--ar-ink-faint); max-width: 82ch;
+  font-size: 12px; line-height: 1.55; color: var(--ar-ink-faint);
 }
+.ar-rd__note > span { display: block; max-width: 82ch; }
 
 @container (max-width: 720px) {
   .ar-rd__hero { font-size: 42px; }
@@ -7501,43 +8383,6 @@ a.ar-work__name { color: var(--ar-accent); }
 .ar-surface .ar-dash-note { margin-top: 12px; }
 .ar-surface { margin-bottom: -8px; }
 
-/* The searched words, one badge each, in the spelling the searcher used.
-   Three states, and they are not a scale: in the answering passage, on the
-   page but elsewhere, or absent. Colour alone never carries it — the shapes
-   differ too (filled, outlined, struck), and each badge has a title. */
-.ar-work__terms { display: inline-flex; flex-wrap: wrap; gap: 5px; margin-right: 2px; }
-.ar-work__term {
-  font-family: var(--ar-mono); font-size: 10.5px; line-height: 1.5;
-  padding: 1px 7px; border-radius: 999px; white-space: nowrap;
-  border: 1px solid transparent;
-}
-.ar-work__term.is-passage {
-  color: var(--ar-paper); background: var(--ar-good, var(--ar-accent));
-  border-color: var(--ar-good, var(--ar-accent));
-}
-.ar-work__term.is-page {
-  color: var(--ar-ink-soft); background: var(--ar-surface);
-  border-color: var(--ar-line-strong);
-}
-.ar-work__term.is-absent {
-  color: var(--ar-ink-faint); background: transparent;
-  border-color: var(--ar-line); border-style: dashed;
-  text-decoration: line-through; text-decoration-thickness: 1px;
-}
-
-/* A search badge carries its own verdict when a page is for several: filled
-   when a passage answers it, plain when the words are around but not together,
-   struck when none of it is there. The row used to show only the first search,
-   which hid the very decisions it was judged on. */
-.ar-work__q.is-answered {
-  color: var(--ar-paper); background: var(--ar-good, var(--ar-accent));
-  border-color: var(--ar-good, var(--ar-accent));
-}
-.ar-work__q.is-missing {
-  color: var(--ar-ink-faint); background: transparent;
-  border-style: dashed; text-decoration: line-through;
-}
-
 /* The worklist, narrowed to one finding's pages. It replaces the tabs rather
    than sitting above them: the tabs count the whole list, and leaving them on
    screen beside a filtered view puts two contradictory counts side by side. */
@@ -7556,4 +8401,522 @@ a.ar-work__name { color: var(--ar-accent); }
   border-bottom: 1px solid color-mix(in srgb, var(--ar-warn-mid) 30%, var(--ar-line));
   font-size: 12.5px; color: var(--ar-ink-soft);
   display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+}
+
+/* ---------------------------------------------------------------------------
+   Brand marks — one vendor glyph, wherever a surface names a service. Filled
+   in the surrounding ink by default; a shape declared stroked (the webhook
+   glyph, which belongs to no vendor) draws as a line instead. Size is the
+   caller's business — each surface sets its own.
+   --------------------------------------------------------------------------- */
+.ar-brandmark {
+  display: inline-block; flex: none; vertical-align: middle;
+  width: 1em; height: 1em; fill: currentColor;
+}
+.ar-brandmark .is-stroked {
+  fill: none; stroke: currentColor; stroke-width: 1.7;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+
+/* ---------------------------------------------------------------------------
+   Search Opportunities: each group folds, in the SAME dress the Google-index
+   groups wear (his call, 2026-08-15) — the shared .ar-fold box, its drawn
+   caret, the label with its count in parentheses. One control per group, not
+   one per card: a group whose banner says "nothing to do here" is a stack of
+   receipts, and twelve folds would be twelve clicks to answer one question.
+   --------------------------------------------------------------------------- */
+.ar-opp__group { margin: 12px 0; }
+/* A heading in the outline, the summary's own type on screen. */
+.ar-opp__foldtitle { margin: 0; font: inherit; color: inherit; }
+/* The group's threshold note lives inside the fold now, so it must not carry
+   the top margin it wore as a section-level aside. */
+.ar-opp__group .ar-card__note { margin-top: 12px; }
+/* The group's own qualifiers ride the summary line: the rank chip it always
+   had, and — when nothing in the group can be acted on — that fact, so the
+   fold is safe to leave closed. */
+.ar-opp__group > summary .ar-opp__pos { font-weight: 400; }
+.ar-opp__groupcount {
+  font-family: var(--ar-mono); font-size: 10.5px; font-weight: 400;
+  color: var(--ar-ink-faint);
+}
+
+/* The split-search finding announces itself as a SECTION, not as one more
+   fold (his call, 2026-08-15): the folds above are a worklist's groups, this
+   is a finding the Findings screen links straight into, and every row in it
+   holds a live decision — it never collapses, so it must never look
+   collapsible. Its head wears the quiet-note dress the rest of the plugin
+   uses for an aside — surface-2 behind a left rule, no second border — so it
+   frames the section without becoming a card inside a card. */
+.ar-clsn { margin-top: 30px; }
+.ar-clsn__intro {
+  padding: 13px 16px 14px;
+  padding-right: max(16px, 100% - 96ch);
+  border-left: 2px solid var(--ar-line-strong);
+  border-radius: 0 var(--ar-radius) var(--ar-radius) 0;
+  background: var(--ar-surface-2);
+}
+.ar-clsn__band { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+/* The mark IS the thing: one search forking to two pages. Amber, like the
+   count beside it — a split is a cost, not a verdict. */
+.ar-clsn__mark {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; border-radius: 8px;
+  color: var(--ar-warn);
+  background: color-mix(in srgb, var(--ar-warn) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ar-warn) 26%, var(--ar-line));
+}
+.ar-clsn__mark svg { width: 17px; height: 17px; display: block; }
+.ar-clsn__title {
+  margin: 0; font-size: 14.5px; font-weight: 700; letter-spacing: -0.01em;
+  color: var(--ar-ink);
+}
+.ar-clsn__why { margin: 8px 0 0; font-size: 12.5px; line-height: 1.55; color: var(--ar-ink-soft); }
+
+/* ---------------------------------------------------------------------------
+   IN-APP NAVIGATION — one rule for every link that keeps you inside the app
+   (his call, 2026-08-15). The plugin already owned two marks: → goes somewhere
+   in here, ↗ leaves. What it did not own was the INLINE case, so those links
+   were bare <a>s wearing wp-admin's blue underline — a local screen dressed as
+   an outward hyperlink.
+
+   The rule a reader learns once: NO MARK = you stay here, ↗ = you leave.
+   In prose, accent + weight carries it (a glyph mid-sentence breaks the
+   reading line); standing alone at the end of a card, the link types its own →.
+   ⛔ No underline, ever — the underline is wp-admin's, not ours.
+   --------------------------------------------------------------------------- */
+.ar-go,
+#agentimus-app a.ar-go,
+#agentimus-app a.ar-go:link,
+#agentimus-app a.ar-go:visited {
+  /* It is a <button> now (AppLink) — an <a href> made the browser advertise an
+     address in its status bar, so an in-app view change looked like a link to
+     somewhere else. The button has to be un-buttoned back to text. */
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+  color: var(--ar-accent);
+  font-weight: 600;
+  text-decoration: none;
+  /* ⛔ NO hover pill on an inline link. A background wide enough to look
+     deliberate has to bleed past the word (its padding handed back as negative
+     margin), and that bleed paints straight over the words on either side —
+     his call, 2026-08-15. The hover cue is the ink alone. */
+  transition: color 0.15s ease;
+}
+/* ONE hover for every in-app navigation in the plugin — the inline kind and
+   the standalone kind alike (his call, 2026-08-15; .ar-linkbtn's own pill is
+   retired below). Colour alone was too quiet to see in the light theme, so the
+   underline arrives WITH it: it is the one cue that cannot paint over the
+   words on either side, and keeping it for hover only means the resting state
+   still never looks like wp-admin's own blue links. */
+.ar-go:hover,
+.ar-go:focus-visible,
+#agentimus-app a.ar-go:hover,
+#agentimus-app a.ar-go:focus-visible,
+.ar-linkbtn:hover,
+.ar-linkbtn:focus-visible {
+  color: color-mix(in srgb, var(--ar-accent) 55%, var(--ar-ink));
+  background: none;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+/* The standalone form shares the ink and the weight; it keeps its own spacing. */
+.ar-linkbtn { font-weight: 600; }
+
+/* ⛔ NO blanket recolour of classless links. There was one here — a "net" so a
+   link added later could not leak wp-admin's blue — and it reached straight
+   into the rail's endpoint list, which already had a considered look of its
+   own, and repainted it (2026-08-15). A net that changes things nobody asked
+   about is not a net. In-app navigation says so explicitly: .ar-go / AppLink.
+   */
+
+/* Data Sources: one button width for the WHOLE screen (his call, 2026-08-15).
+   Every card here offers the same kind of act — connect a source, stop one —
+   so a column of cards should answer with a column of identical buttons; two
+   widths made the wider one read as the heavier act. The padding comes in a
+   step, and the width is set so the longest label ("Disconnecting…") still
+   fits without stretching anything. */
+/* Width is this screen's rule; HEIGHT is the house's. Trimming the padding to
+   slim these buttons dropped them to 28px while every other button in the
+   plugin stands at 40 — measured, 2026-08-15. The width alone does the
+   aligning now, and the house padding is left alone. */
+[data-group="sources"] .ar-btn--small {
+  min-width: 150px;
+}
+/* Every card here ends the same way: the stop sits at the FAR RIGHT of its own
+   line, with room above it (his call, 2026-08-15). It is the card's exit — an
+   exit belongs at the end and apart, not pressed against the last thing it
+   would be mistaken for a part of. */
+[data-group="sources"] .ar-card > .ar-btn--danger,
+[data-group="sources"] .ar-ga4 > .ar-btn--danger {
+  display: block;
+  margin: 20px 0 0 auto;
+}
+
+/* ---------------------------------------------------------------------------
+   OUTBOUND LINKS — the other half of the rule: every link that leaves this
+   app wears ↗, and NONE of them types it by hand any more (34 hand-typed
+   arrows removed on 2026-08-15; two outbound links were even wearing → , the
+   in-app mark). The glyph comes from the one thing that is always true of an
+   outward link — it opens a new tab — so a link added later cannot forget it.
+   --------------------------------------------------------------------------- */
+#agentimus-app a[target="_blank"]::after,
+:is(.ar-modal, .ar-drawer) a[target="_blank"]::after {
+  content: "\2197";
+  margin-left: 0.28em;
+  font-size: 0.85em;
+  line-height: 1;
+  vertical-align: 1px;
+  opacity: 0.75;
+}
+/* No structural exceptions (audited 2026-08-15). The :has(> svg) / :has(> img)
+   pair was written for icon-ONLY links, but CSS cannot see the difference
+   between "an icon" and "an icon and three words" — and the audit found the
+   app has no icon-only outbound link at all, while "Open in editor" (icon +
+   words) was silently losing its mark to the guard. Button-shaped links keep
+   it too: "Get a key ↗" is still a word with a mark beside it.
+
+   The escape hatch is a class, not a shape, so opting out is a decision
+   someone made rather than a side effect of the markup. */
+#agentimus-app a[target="_blank"].ar-nomark::after,
+:is(.ar-modal, .ar-drawer) a[target="_blank"].ar-nomark::after { content: none; }
+
+/* A new tab is a new tab whoever opens it: these controls are <button>s that
+   call window.open, so the attribute selector above can never see them. They
+   name the promise themselves via this class. */
+#agentimus-app .ar-newtab::after,
+:is(.ar-modal, .ar-drawer) .ar-newtab::after {
+  content: "\2197";
+  margin-left: 0.28em;
+  font-size: 0.85em;
+  line-height: 1;
+  vertical-align: 1px;
+  opacity: 0.75;
+}
+
+/* ---------------------------------------------------------------------------
+   THE TOOLTIP — one in the whole plugin (promoted out of the announcements
+   ledger, 2026-08-15, when the data-source cards needed the same thing).
+
+   A mark you can press, and a bubble that says the part the line has no room
+   for: the network's own refusal, the technical original behind a plain
+   sentence. ⛔ Never a native title= (his standing rule) — the sentence lives
+   in aria-label for a screen reader and in the bubble for everyone else.
+   --------------------------------------------------------------------------- */
+.ar-tipwrap { position: relative; display: inline-flex; }
+.ar-tipbtn {
+  appearance: none; cursor: help; display: inline-flex; flex: none;
+  /* A box with no text of its own puts its BOTTOM edge on a baseline row's
+     baseline — which rides it high. Centre it against the line instead. */
+  align-self: center;
+  padding: 0; border: 0; background: transparent;
+  color: var(--ar-ink-faint);
+}
+.ar-tipbtn svg {
+  width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.ar-tip {
+  position: absolute; left: 50%; bottom: calc(100% + 8px); z-index: 5;
+  width: max-content; max-width: 280px; padding: 8px 11px;
+  transform: translateX(-50%);
+  background: var(--ar-ink); color: var(--ar-surface);
+  border: 1px solid var(--ar-line-strong); border-radius: var(--ar-radius);
+  box-shadow: 0 10px 26px -14px color-mix(in srgb, var(--ar-shade) 70%, transparent);
+  font-size: 12px; font-weight: 400; line-height: 1.45; text-align: left;
+  white-space: normal; text-transform: none; letter-spacing: 0;
+  opacity: 0; pointer-events: none; transition: opacity 0.12s ease;
+}
+.ar-tipbtn:hover + .ar-tip,
+.ar-tipbtn:focus-visible + .ar-tip { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .ar-tip { transition: none; } }
+
+/* ---------------------------------------------------------------------------
+   THE READINESS RAIL — his palette, 2026-08-15. Same card, same size, same
+   layout: only the ink and the bullets change.
+
+   What was wrong: the two loudest facts were dimmed and the two quiet ones
+   were shouting. The score itself sat at 62% paper while every rung label and
+   value was full accent green — so four rows that all say "fine" out-shouted
+   the number they roll up into, and "11 to fix", the only thing on the card
+   anyone can act on, was greyer than both.
+   --------------------------------------------------------------------------- */
+/* TWO TOKENS, ONE CARD (2026-08-15). Everything below used to name
+   --ar-paper and --ar-good-on-ink directly, which is right only while this
+   card is the LIGHT theme's ink panel. At night the card becomes --ar-surface
+   and the rail's green becomes --ar-chrome, so paper-keyed text turned
+   near-black ON a dark card and the band word kept a green its own ring had
+   already left (his catch, 2026-08-15). The card now names its own face and
+   its own green once; both themes set them, and nothing here can drift again. */
+.ar-rail-card--readiness {
+  --rail-face: var(--ar-paper);
+  --rail-good: var(--ar-good-on-ink);
+  /* The card reads QUIETER than the rest of the rail by day (his catch,
+     2026-08-15), because by day it is the one inverted surface in the column:
+     cream type on near-black. The pale cards beside it sit at the same 12:1
+     and are fine — dark on light is what the whole admin runs at — but light
+     on dark at that ratio blooms, worst of all on 12.5px mono. Same number,
+     different physics, so it gets its own. */
+  --rail-read: 76%;
+}
+:root[data-ar-theme="dark"] .ar-rail-card--readiness {
+  --rail-face: var(--ar-ink);
+  --rail-good: var(--ar-chrome);
+  /* At night this card is no longer inverted — it is the same surface as its
+     neighbours, so it reads at the rail's own level. */
+  --rail-read: 74%;
+}
+
+/* The kicker names the card; it earns the accent. */
+.ar-rail-card--readiness .ar-rail-card__label { color: var(--rail-good); }
+/* The score is the headline — full paper, no veil. */
+.ar-rail-card--readiness .ar-rail-gauge__num { color: color-mix(in srgb, var(--rail-face) 70%, transparent); }
+/* The rungs read as a list again: plain paper for the words and the numbers,
+   so the only colour left on a row means something. */
+.ar-rail-card--readiness .ar-rung__name,
+.ar-rail-card--readiness .ar-rung__count { color: color-mix(in srgb, var(--rail-face) var(--rail-read), transparent); }
+/* The one actionable mark on the card wears the one warning colour. */
+.ar-rail-card--readiness .ar-rung__todo { color: var(--ar-warn-on-ink); }
+
+/* The bullets are RINGS, never filled discs (his call). The state still shows
+   — it moves into the ring's own colour rather than its fill, so nothing is
+   lost: green ring = done, amber = in progress, faint = not yet. */
+.ar-rail-card--readiness .ar-rung__tick,
+.ar-rail-card--readiness .ar-rung[data-state="done"] .ar-rung__tick {
+  background: transparent;
+  border-width: 2px;
+  border-color: color-mix(in srgb, var(--rail-face) 40%, transparent);
+}
+.ar-rail-card--readiness .ar-rung[data-state="done"] .ar-rung__tick { border-color: var(--rail-good); }
+.ar-rail-card--readiness .ar-rung[data-state="current"] .ar-rung__tick { border-color: var(--ar-warn-on-ink); }
+/* The half-dot the "current" state used to draw inside the ring would fill it
+   again — the ring's colour says it now. */
+.ar-rail-card--readiness .ar-rung[data-state="current"] .ar-rung__tick::after { content: none; }
+
+/* One green for the card: the next step stops being a different teal from
+   everything above it. */
+.ar-rail-card--readiness .ar-rail-link { color: var(--rail-good); }
+.ar-rail-card--readiness .ar-rail-link:hover { color: color-mix(in srgb, var(--rail-good) 70%, var(--rail-face)); }
+
+/* The band word takes the gauge's colour (his call, 2026-08-15). It used to be
+   coloured by the READY/CLIMB state alone, so a 97% site read "Excellent" in
+   plain white beside a green ring — the label and the thing it labels saying
+   two different things. The blocked states keep their own colours below; they
+   are about reachability, not about a score. */
+.ar-rail-card--readiness .ar-rail-tier[data-tone="good"] .ar-rail-tier__name { color: var(--rail-good); }
+.ar-rail-card--readiness .ar-rail-tier[data-tone="ok"] .ar-rail-tier__name { color: var(--ar-warn-on-ink); }
+.ar-rail-card--readiness .ar-rail-tier[data-tone="low"] .ar-rail-tier__name { color: var(--ar-bad-on-ink); }
+/* Blocked outranks tone: "Not reachable" is not a score. */
+.ar-rail-card--readiness .ar-rail-tier[data-state="floor"] .ar-rail-tier__name { color: var(--ar-bad-on-ink); }
+.ar-rail-card--readiness .ar-rail-tier[data-state="local"] .ar-rail-tier__name { color: var(--ar-warn-on-ink); }
+
+/* The rail cards' label mark (his pick, 2026-08-15): the plugin's one mark
+   shape — rounded square, glyph in the accent, its own faint wash and a
+   hairline — a step smaller than the Integrations tile, because the rail is
+   the quietest column on the screen and the label still has to lead. */
+.ar-rail-card__label--mark {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  /* 4px, not the 11px a text-only label carries. The tile is 7px taller than
+     the line it replaced, and the rail is already taller than the sticky
+     viewport it sits in — so the mark pays for itself out of its own margin
+     rather than pushing the footer off the bottom (his catch, 2026-08-15).
+     It also reads right: a gap measured under a 15px line looks wider under a
+     22px tile. */
+  margin-bottom: 4px;
+}
+.ar-rail-card__mark {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  color: var(--ar-accent);
+  background: var(--ar-accent-wash);
+  /* The same accent-tinted hairline the dashboard tiles wear — a plain
+     --ar-line is warm sand against this cool wash, and the two tile families
+     sit on the same screen. */
+  border: 1px solid color-mix(in srgb, var(--ar-accent) 22%, var(--ar-line));
+}
+/* 12px, not 13 — the same glyph size .ar-sys__mark uses beside DOORS and
+   SIGNALS on this very screen. Both are section labels in the same
+   uppercase-mono dress, so they are one object, measured alike. */
+.ar-rail-card__mark svg { width: 12px; height: 12px; display: block; }
+
+/* The registrations row wears its whole state (his call, 2026-08-15).
+   The alert state already coloured the entire row amber; the valid state
+   coloured only the tick and left the words in plain ink — so "all good" and
+   "something's wrong" were not the same kind of sentence. Now both say it the
+   same way: ring, words and arrow together. */
+.ar-rail-regcard.is-ok { color: var(--ar-good); }
+.ar-rail-regcard.is-ok .ar-rail-regcard__go { color: var(--ar-good); }
+.ar-rail-regcard__text { font-weight: 500; }
+/* The ring is drawn, so the icon box is a box, not a line of text — centre it
+   on the row rather than on a baseline it no longer has. */
+.ar-rail-regcard__icon { display: inline-flex; align-items: center; }
+.ar-rail-regcard__icon svg { width: 15px; height: 15px; display: block; }
+
+/* The publish card's two parts: a quiet heading over each half, so "read" and
+   "run" are told apart before anyone reaches for a switch. */
+.ar-prov-part {
+  margin: 18px 0 8px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ar-ink-faint);
+}
+.ar-prov-part:first-of-type { margin-top: 10px; }
+/* A group whose plugin published nothing: the row stays so the owner sees
+   everything their site holds, without a switch that could change nothing. */
+.ar-prov-none {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin: 0;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--ar-line);
+  color: var(--ar-ink-faint);
+}
+.ar-prov-none strong { color: var(--ar-ink-soft); font-weight: 600; }
+.ar-prov-none span { font-size: 12px; }
+
+/* The publish switch, ON the row it governs (his call, 2026-08-15: the control
+   belongs where the thing is read, not on a second screen). Small, at the end
+   of the row's head line, so it never competes with the name. */
+.ar-wd-switch { margin-left: auto; flex: 0 0 auto; display: inline-flex; align-items: center; cursor: pointer; }
+/* ⚠️⚠️ THE ATTRIBUTE SELECTOR IS LOAD-BEARING, and the `:disabled` twin doubly so.
+   wp-admin ships `input[type=checkbox]:disabled { opacity: .7 }` at specificity
+   (0,2,1); our old `.ar-wd-switch input` was (0,1,1) and lost, so a DISABLED
+   switch un-hid its native checkbox — dashicon tick and all — sitting inside our
+   own track. Measured: live inputs computed opacity 0, disabled ones 0.7, and the
+   width came back as 16px. ⛔ Never hide a form control with a single-class
+   selector: wp-admin's element+state rules outrank it. */
+.ar-wd-switch input[type="checkbox"],
+.ar-wd-switch input[type="checkbox"]:disabled {
+  position: absolute; opacity: 0; width: 0; height: 0; min-width: 0; margin: 0; border: 0;
+}
+.ar-wd-switch__track {
+  position: relative; display: block; width: 34px; height: 19px;
+  background: var(--ar-line-strong); border-radius: 999px; transition: background 0.18s;
+}
+.ar-wd-switch__track::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 15px; height: 15px;
+  background: #fff; border-radius: 50%; transition: transform 0.18s;
+}
+.ar-wd-switch input:checked + .ar-wd-switch__track { background: var(--ar-good); }
+.ar-wd-switch input:checked + .ar-wd-switch__track::after { transform: translateX(15px); }
+.ar-wd-switch input:focus-visible + .ar-wd-switch__track { outline: 2px solid var(--ar-accent); outline-offset: 2px; }
+/* The one rule under all the groups: a switch and two lines, set apart from the
+   folds above it by its own top rule. */
+.ar-wd-rule {
+  display: flex; align-items: flex-start; gap: 12px;
+  margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--ar-line);
+  cursor: pointer;
+}
+.ar-wd-rule input { position: absolute; opacity: 0; width: 0; height: 0; }
+.ar-wd-rule .ar-wd-switch__track { margin-top: 1px; flex: 0 0 auto; }
+.ar-wd-rule input:checked + .ar-wd-switch__track { background: var(--ar-good); }
+.ar-wd-rule input:checked + .ar-wd-switch__track::after { transform: translateX(15px); }
+.ar-wd-rule__text { display: flex; flex-direction: column; gap: 2px; }
+.ar-wd-rule__text strong { font-size: 13.5px; font-weight: 600; color: var(--ar-ink); }
+.ar-wd-rule__text small { font-size: 12px; color: var(--ar-ink-soft); }
+/* The second line is the live count — the consequence, so it reads apart from
+   the sentence that explains whose decision this is. */
+.ar-wd-rule__text small + small { color: var(--ar-ink-faint); }
+
+/* ⭐ Agentimus is never one of the plugins it describes (his call, 2026-08-15) —
+   its row still leads its group and still wears the accent bar. ⛔ The "Agentimus"
+   CHIP is gone (his call, 2026-08-17): the row is titled "Jobs from Agentimus", so
+   the chip said the same word twice, and we cannot badge any other vendor
+   honestly — badging only ourselves was special pleading. Being set apart is now
+   the bar and the order, not a label. */
+.ar-wd-prov.is-ours .ar-wd-prov__bar { background: var(--ar-accent); }
+
+/* A group the owner switched off, said in colour as well as in words (his call,
+   2026-08-15): recessed ground, muted edge, quieter title. Not opacity — that
+   would fade the very chip explaining WHY it looks different. The jobs are still
+   listed because they still work; only the announcing stopped. */
+.ar-fold.ar-wd-grp.is-off {
+  border-color: var(--ar-line);
+  background: var(--ar-surface-2);
+}
+.ar-fold.ar-wd-grp.is-off > summary,
+.ar-fold.ar-wd-grp.is-off .ar-wd-foldtitle { color: var(--ar-ink-faint); }
+.ar-fold.ar-wd-grp.is-off > summary::before { border-left-color: var(--ar-ink-faint); }
+.ar-fold.ar-wd-grp.is-off .ar-wd-grp__names code,
+.ar-fold.ar-wd-grp.is-off .ar-wd-grp__names span { color: var(--ar-ink-faint); }
+
+/* THE NUMBER RAIL (his design, picked 2026-08-15). Order given by a hairline
+   and a counter, not by furniture: the alternative put a bordered pill round
+   every row, and twenty-three boxes compete with the names they are counting.
+   Pills in this admin mean something — a count, a state — so spending one on an
+   ordinal is the wrong currency.
+
+   Zero-padded so 01 and 23 are the same width and the rail stays straight, mono
+   so they line up by construction, in the accent so the eye can run the column
+   without reading it. A tick per row ties each name to the rail; the rail alone
+   left the numbers floating beside a list. */
+.ar-wd-grp__names { counter-reset: ar-joblist; position: relative; }
+/* The rail itself: inset top and bottom so it starts and ends WITH the list
+   rather than running past the first and last tick. */
+.ar-wd-grp__names::before {
+  content: "";
+  position: absolute;
+  top: 7px;
+  bottom: 7px;
+  /* 26 (the list's padding) + 22 (the number) + 8 (half the gap) — measured
+     against the number's right edge and the name's left edge, not guessed. */
+  left: 56px;
+  width: 1px;
+  background: var(--ar-line);
+}
+.ar-wd-grp__names li {
+  counter-increment: ar-joblist;
+  position: relative;
+  gap: 16px; /* the rail lives in this gap, between the number and the name. */
+}
+.ar-wd-grp__names li::before {
+  content: counter(ar-joblist, decimal-leading-zero);
+  flex: 0 0 22px;
+  text-align: right;
+  font-family: var(--ar-mono);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  color: var(--ar-accent);
+}
+/* ⛔ NO tick per row. There was one, and it sat on top of the second digit —
+   every number read "0". The rail and the numbers already carry the order
+   between them; a mark on each row was decoration fighting the thing it marked,
+   and the simplest fix for a decoration that breaks the content is to not have
+   it. (It also could not be placed safely: the rail is positioned against the
+   list and a row's mark against the row, two spaces 26px apart.) */
+/* Switched off: the rail and its numbers go quiet with the rest of the group. */
+.ar-fold.ar-wd-grp.is-off .ar-wd-grp__names li::before { color: var(--ar-ink-faint); }
+
+/* Inline code chips, readable in BOTH themes (his catch, 2026-08-15: "I don't
+   see the highlight/bg in the dark mode").
+
+   The chips inherited a global `code, kbd` rule painting rgba(0,0,0,0.07) — 7%
+   BLACK. On the light canvas that is the grey box he expects; on the dark one it
+   is black on near-black, so every inline path, token and ability name lost its
+   chip. It was never our rule, but it is our screen.
+
+   currentColor rather than a surface token, so the chip is always a tint of the
+   text it wraps: dark ink on light ground, light ink on dark. And wrapped in
+   :where() so this weighs NOTHING — it lands at the same specificity as the
+   global rule it replaces, and every component that sets its own chip (or
+   deliberately sets none, like the well-known paths and the code samples) still
+   wins without needing to know this exists. */
+:where(#agentimus-app) code,
+:where(#agentimus-app) kbd {
+  background: color-mix(in srgb, currentColor 11%, transparent);
 }
