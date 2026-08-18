@@ -86,6 +86,19 @@ final class Worklist {
 		// hooks below: deleting a post fires deleted_post, and a write against a
 		// table that is not there is a database error in the owner's log.
 		Grades::maybe_install();
+		// ⭐⭐ SELF-HEALING, and it has to be. The hourly sweep was scheduled in
+		// activate() alone — and an UPDATE never activates anything, so every
+		// site that upgraded into the grade store (rather than installing fresh)
+		// has been running without the beat that reads its content. The backlog
+		// then only moves when somebody opens Your Content, which is exactly the
+		// screen that reports the backlog: it can say "75 still to be read" for
+		// days and be describing a queue nothing was draining. Seen on heera.it,
+		// 2026-08-19, 75 pages pending and the number barely moving.
+		//
+		// Idempotent by construction — {@see Grades::schedule()} books nothing
+		// when the event already exists — and one wp_next_scheduled() is an
+		// autoloaded-option read. Same shape as BotRanges and RouteProbe.
+		Grades::schedule();
 
 		add_action( Grades::CRON, array( $this, 'sweep_and_continue' ) );
 
@@ -120,6 +133,19 @@ final class Worklist {
 	/**
 	 * A post was saved: its grade is now a statement about an older version.
 	 *
+	 * ⭐ And book a reading, rather than leaving it to the hourly beat. The
+	 * moment somebody edits a page is the moment they come back to the screen
+	 * that sent them there, and "your verdict will refresh within the hour" is
+	 * not an answer to "did I fix it?". The verdict stays visible and marked
+	 * while it waits {@see Grades::mark_stale()}; this is what keeps that wait
+	 * to about a minute.
+	 *
+	 * ⚠️ Self-throttling, and it has to be: an import saving four hundred posts
+	 * calls this four hundred times. WordPress refuses a single event whose hook
+	 * already has one scheduled within ten minutes of it — including the next
+	 * turn of the hourly sweep — so a storm books one run, and a save just after
+	 * a run was already due books nothing at all.
+	 *
 	 * @param int      $post_id Post ID.
 	 * @param \WP_Post $post    The post.
 	 * @return void
@@ -133,7 +159,25 @@ final class Worklist {
 			Grades::forget( $post_id );
 			return;
 		}
+		self::regrade_soon( $post_id );
+	}
+
+	/**
+	 * This page's verdict is out of date — keep it on screen, and book the
+	 * reading that replaces it.
+	 *
+	 * ⭐ Public because SAVING IS NOT THE ONLY WAY. An agent writing the focus
+	 * keyword or the SEO title through the abilities changes what the page is
+	 * measured against without touching a word of it — and a meta-only write
+	 * never fires `save_post`, so nothing here would have noticed. Every path
+	 * that invalidates a verdict says so through this one method.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return void
+	 */
+	public static function regrade_soon( $post_id ) {
 		Grades::mark_stale( $post_id );
+		wp_schedule_single_event( time() + MINUTE_IN_SECONDS, Grades::CRON );
 	}
 
 	/**
@@ -377,6 +421,11 @@ final class Worklist {
 			// claim from the finished one, and only this number can say which is
 			// on screen.
 			'grading'      => Grades::remaining( $types ),
+			// …and the other half of it. Each ROW below is re-read to build this
+			// payload, so its verdict is current; the RANK and the tab counts are
+			// read from the store, which for a page edited since it was swept
+			// still describes the earlier draft.
+			'rechecking'   => Grades::rechecking( $types ),
 			'noSearchData' => Grades::without_search( $types ),
 			'searchState'  => $this->search_state(),
 			'engine'       => $this->engine_label(),
@@ -387,6 +436,139 @@ final class Worklist {
 		/** This filter's contract is unchanged; the payload simply carries paging now. */
 		$payload = apply_filters( self::FILTER, $payload, $this->settings );
 		return is_array( $payload ) ? $payload : array( 'items' => array(), 'counts' => array(), 'total' => 0 );
+	}
+
+	/**
+	 * The same list, for something that cannot look at a screen.
+	 *
+	 * ⭐⭐ WHY THIS EXISTS. An agent connected over MCP could change a page but
+	 * never find out which page needed changing: the findings tool said "36
+	 * Posts and Pages are worth fixing" and handed back a UI anchor — no ids —
+	 * while check-page needed a post id there was no way to obtain. This is the
+	 * missing half. Same ranking, same three buckets, same counts as the screen
+	 * {@see page()}, because a list that disagreed with the owner's would make
+	 * the agent and the owner argue about a site neither could see whole.
+	 *
+	 * ⭐ It reads NO page. Every verdict here is one the sweep already measured
+	 * and stored, so an agent can walk three hundred pages of content for the
+	 * price of two indexed queries a page — where the screen renders its rows
+	 * because it shows live detail (which words are missing, which passage
+	 * answers the search). The detail hand-off is check-page, one page at a
+	 * time, which is exactly the tool that had no way to be aimed.
+	 *
+	 * ⚠️ Because the verdicts are stored, each row says HOW OLD it is: `stale`
+	 * marks a page saved since it was read. ⛔ Never present a stale row's
+	 * issues as today's truth — re-read that one page instead.
+	 *
+	 * @param string $filter 'fixable' | 'clear' | 'setAside'.
+	 * @param int    $page   1-based page number.
+	 * @param int    $per    Rows per page.
+	 * @return array
+	 */
+	public function issues( $filter, $page = 1, $per = self::PER_PAGE ) {
+		$filter = in_array( $filter, array( 'fixable', 'clear', 'setAside' ), true ) ? $filter : 'fixable';
+		// Same clamp as the screen: absent means "the normal page size", never one row.
+		$per    = (int) $per > 0 ? min( self::MAX_ITEMS, (int) $per ) : self::PER_PAGE;
+		$page   = max( 1, (int) $page );
+
+		$types  = $this->post_types();
+		$aside  = $this->set_aside_ids();
+		$slice  = Grades::page( $filter, $types, $aside, $page, $per );
+		$stored = Grades::stored( $slice['ids'] );
+		$search = $this->search_by_post();
+		$engine = $this->engine_label();
+
+		// One query for the posts and one for their meta, rather than a pair per
+		// row — the focus lives in post meta, so priming it is the difference
+		// between two queries and forty.
+		if ( $slice['ids'] && function_exists( '_prime_post_caches' ) ) {
+			_prime_post_caches( $slice['ids'], false, true );
+		}
+
+		$items = array();
+		foreach ( $slice['ids'] as $id ) {
+			$post = get_post( $id );
+			if ( ! $post || 'publish' !== $post->post_status ) {
+				continue; // Unpublished under us; the sweep will forget it.
+			}
+			// ⚠️ Missing means the store has no row at all for a page its own
+			// ranking just handed back — impossible today (page() joins this
+			// table) and treated as "unread" rather than "fine" if it ever
+			// happens. An empty verdict must never print as a clean one.
+			$g = isset( $stored[ $id ] ) ? $stored[ $id ] : array( 'stale' => true );
+			list( $chosen, $best ) = $this->focus_choice( $post, isset( $search[ $id ] ) ? $search[ $id ] : array() );
+
+			$type  = get_post_type_object( $post->post_type );
+			$title = html_entity_decode( wp_strip_all_tags( get_the_title( $post ) ), ENT_QUOTES, 'UTF-8' );
+
+			$items[] = array(
+				'id'        => (int) $post->ID,
+				'title'     => '' !== trim( $title ) ? $title : __( '(untitled)', 'agentimus' ),
+				'postType'  => (string) $post->post_type,
+				'typeLabel' => $type ? (string) $type->labels->singular_name : (string) $post->post_type,
+				'url'       => (string) get_permalink( $post ),
+				'editUrl'   => (string) get_edit_post_link( $post->ID, 'raw' ),
+				'modified'  => (string) $post->post_modified_gmt,
+				'needsWork' => ! empty( $g['needsWork'] ),
+				// ⭐ ALL of them, never the screen's first three. A row that says
+				// "and 2 more" is readable to a person who can click it open and
+				// useless to something that has to act on the list it was given.
+				'issues'    => self::issue_rows( isset( $g['flagIds'] ) ? (array) $g['flagIds'] : array() ),
+				'points'    => isset( $g['points'] ) ? (int) $g['points'] : 0,
+				'coverage'  => isset( $g['coverage'] ) ? (string) $g['coverage'] : '',
+				'search'    => $best ? array(
+					'query'       => (string) $best['query'],
+					// Whether the AUTHOR chose this search or the engine reported it.
+					'chosen'      => (bool) $chosen['chosen'],
+					'engine'      => (bool) $chosen['chosen'] ? '' : $engine,
+					'position'    => isset( $best['position'] ) ? round( (float) $best['position'], 1 ) : 0.0,
+					'impressions' => isset( $best['impressions'] ) ? (int) $best['impressions'] : 0,
+					'clicks'      => isset( $best['clicks'] ) ? (int) $best['clicks'] : 0,
+				) : null,
+				'stake'     => isset( $g['stake'] ) ? (int) $g['stake'] : 0,
+				'setAside'  => in_array( (int) $post->ID, $aside, true ),
+				'stale'     => ! empty( $g['stale'] ),
+				'readAt'    => isset( $g['gradedAt'] ) ? (string) $g['gradedAt'] : '',
+			);
+		}
+
+		return array(
+			'items'        => $items,
+			'filter'       => $filter,
+			'page'         => $page,
+			'per'          => $per,
+			'total'        => (int) $slice['total'],
+			'counts'       => Grades::counts( $types, $aside ),
+			'grading'      => Grades::remaining( $types ),
+			'rechecking'   => Grades::rechecking( $types ),
+			'noSearchData' => Grades::without_search( $types ),
+			'engine'       => $engine,
+			'types'        => array_values( $types ),
+		);
+	}
+
+	/**
+	 * Flagged check ids, each with the name of the problem it stands for.
+	 *
+	 * The id is what a caller acts on and the label is what it can say out loud;
+	 * handing over one without the other makes something invent the other half.
+	 *
+	 * @param array<int,string> $ids Check ids.
+	 * @return array<int,array{id:string,label:string}>
+	 */
+	private static function issue_rows( array $ids ) {
+		$out = array();
+		foreach ( $ids as $id ) {
+			$id = (string) $id;
+			if ( '' === $id ) {
+				continue;
+			}
+			$out[] = array(
+				'id'    => $id,
+				'label' => PageCheck::issue_label( $id ),
+			);
+		}
+		return $out;
 	}
 
 	/** @var int Searches shown per engine on an opened row before the rest are counted. */
@@ -581,6 +763,12 @@ final class Worklist {
 		// its own. Costs an array_diff on every run and a COUNT only in the one
 		// run where a content type is genuinely new.
 		Content::note_new_checkable_types( $this->settings );
+
+		// Keep the served-page answer current, from the one place that is allowed
+		// to want an HTTP request. ⛔ It only QUEUES one — this run grades with
+		// whatever is already stored, and a probe that has never run means the
+		// featured-image check falls back to the claim needing no fetch.
+		ThemeImageProbe::maybe_schedule();
 
 		$types = $this->post_types();
 		$chunk = null === $limit ? Grades::SWEEP_CHUNK : max( 0, (int) $limit );
@@ -834,26 +1022,30 @@ final class Worklist {
 	 *                      store for. Only {@see sweep()} asks for them.
 	 * @return array|null
 	 */
-	private function item( $id, array $rows, $aside, $grade = false ) {
-		$post = get_post( $id );
-		if ( ! $post || 'publish' !== $post->post_status ) {
-			return null;
-		}
-
-		$html  = $this->rendered( $post );
-		$focus = null;
-		$cov   = null;
-
-		// The author's own choice wins, so this row and the editor's panel can
-		// never disagree about what the page is for. Without a choice, the search
-		// that brings the most people stands in.
-		// A page may now be for SEVERAL searches. This screen judges one, so it
-		// takes the first — the one the author put first. The editor is where
-		// the rest are measured. {@see Focus::primary()}
+	/**
+	 * WHICH search this page is judged on, and the numbers reported against it.
+	 *
+	 * The author's own choice wins, so a row and the editor's panel can never
+	 * disagree about what the page is for. Without a choice, the search that
+	 * brings the most people stands in. A page may be for SEVERAL searches; a
+	 * row judges one — the one the author put first {@see Focus::primary()} —
+	 * and the editor is where the rest are measured.
+	 *
+	 * ⭐ Extracted so the rendered row and the render-free one the MCP
+	 * content-issues tool builds cannot drift apart. Two surfaces naming
+	 * different searches for one page would be the same species of fault as two
+	 * surfaces counting the same work differently.
+	 *
+	 * @param \WP_Post $post The post.
+	 * @param array    $rows That post's search rows, best first.
+	 * @return array{0:array,1:array|null} The focus meta, and the winning row (null when there is none).
+	 */
+	private function focus_choice( $post, array $rows ) {
 		$chosen          = Focus::for_post( $post );
 		$chosen['all']   = $chosen['query'];
 		$chosen['query'] = Focus::primary( $post );
-		$best            = null;
+
+		$best = null;
 		if ( $chosen['chosen'] && '' !== $chosen['query'] ) {
 			foreach ( $rows as $row ) {
 				if ( $row['query'] === $chosen['query'] ) {
@@ -874,6 +1066,21 @@ final class Worklist {
 		} elseif ( $rows ) {
 			$best = $rows[0];
 		}
+
+		return array( $chosen, $best );
+	}
+
+	private function item( $id, array $rows, $aside, $grade = false ) {
+		$post = get_post( $id );
+		if ( ! $post || 'publish' !== $post->post_status ) {
+			return null;
+		}
+
+		$html  = $this->rendered( $post );
+		$focus = null;
+		$cov   = null;
+
+		list( $chosen, $best ) = $this->focus_choice( $post, $rows );
 
 		// Every search the author chose, each with its own verdict — the editor
 		// measures them all, and a row that showed only the first was quietly

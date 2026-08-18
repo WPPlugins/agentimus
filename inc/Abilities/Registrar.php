@@ -70,6 +70,8 @@ use Agentimus\Bing\Settings as BingSettings;
 use Agentimus\Bing\Summary as BingSummary;
 use Agentimus\Google\Settings as GoogleSettings;
 use Agentimus\Google\Index as GoogleIndex;
+use Agentimus\Worklist;
+use Agentimus\Seo;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -85,7 +87,7 @@ final class Registrar {
 	 * so renaming one here still fails a test instead of silently changing the
 	 * public tool name.
 	 */
-	const WRITE_SLUGS = array( 'create-content', 'update-content', 'write-description', 'write-topics', 'apply-fix' );
+	const WRITE_SLUGS = array( 'create-content', 'update-content', 'write-description', 'write-topics', 'write-search-fields', 'apply-fix' );
 
 	/** @var Settings */
 	private $settings;
@@ -1254,7 +1256,265 @@ final class Registrar {
 			$manage
 		);
 
+		$this->add(
+			'read-terms',
+			__( 'List the site’s categories and tags', 'agentimus' ),
+			'Returns the categories and tags THIS site already uses, with the exact names create-content and '
+				. 'update-content expect. Those tools take terms by NAME, and a name typed from memory does not '
+				. 'match one that exists — "New Features" and "New features" are two different categories, and '
+				. 'the second one gets created. Read this first and reuse what is here. '
+				. '`field` on each group is the input field it maps to (`categories`, `tags`), `count` is how '
+				. 'many published items already carry the term, and `total` says how many exist when the list '
+				. 'is capped — narrow it with `search` rather than assuming you have seen them all. '
+				. '`notSettable` names public taxonomies this content type has that the write tools do NOT '
+				. 'touch: they exist on the site, and nothing here can put a page in one.',
+			array(
+				'type'                 => 'object',
+				'properties'           => array(
+					'post_type' => self::s( 'Which content type’s taxonomies to list. Defaults to "post".' ),
+					'search'    => self::s( 'Only terms whose name contains this. Use it on a site with hundreds.' ),
+					'per'       => self::i( 'Terms per group (default 100, capped at 200).' ),
+				),
+				'additionalProperties' => false,
+				// Every argument is optional, so "no input at all" is the natural
+				// ask — and without this default a bare call is refused at the
+				// input gate {@see no_input()}.
+				'default'              => new \stdClass(),
+			),
+			self::obj(
+				array(
+					'postType'    => self::s( 'The content type these groups belong to.' ),
+					'taxonomies'  => self::arr(
+						array(
+							'field'        => self::s( 'The create-content / update-content input field for this group: "categories" or "tags".' ),
+							'taxonomy'     => self::s( 'WordPress’s own name for it.' ),
+							'label'        => self::s( 'What this site calls it.' ),
+							'hierarchical' => self::b( 'TRUE when terms can have parents (categories do; tags do not).' ),
+							'total'        => self::i( 'How many terms exist. Larger than the list below means the list was capped.' ),
+							'canCreate'    => self::b( 'Whether the connected user may create a NEW term here. FALSE means an unknown name will be REFUSED, not quietly added — send names from this list.' ),
+							'terms'        => self::arr(
+								array(
+									'id'     => self::i(),
+									'name'   => self::s( 'Send this string, exactly as it appears here.' ),
+									'slug'   => self::s(),
+									'count'  => self::i( 'Published items already carrying it.' ),
+									'parent' => self::i( '0 when top-level; only meaningful on a hierarchical group.' ),
+								)
+							),
+						)
+					),
+					'notSettable' => self::arr(
+						array(
+							'taxonomy' => self::s(),
+							'label'    => self::s(),
+						),
+						'Public taxonomies this content type has that the write tools cannot set. ⛔ Never tell an owner a page was filed in one of these.'
+					),
+				)
+			),
+			function ( $input ) {
+				$in   = is_array( $input ) ? $input : array();
+				$type = isset( $in['post_type'] ) ? sanitize_key( (string) $in['post_type'] ) : 'post';
+				if ( ! post_type_exists( $type ) ) {
+					return new \WP_Error( 'agentimus_bad_type', __( 'That content type does not exist on this site.', 'agentimus' ), array( 'status' => 400 ) );
+				}
+				$search = isset( $in['search'] ) ? trim( (string) $in['search'] ) : '';
+				$per    = isset( $in['per'] ) ? (int) $in['per'] : 0;
+				$per    = $per > 0 ? min( 200, $per ) : 100;
+
+				$groups   = array();
+				$settable = array();
+				foreach ( ContentWriter::TAXONOMY_FIELDS as $field => $taxonomy ) {
+					if ( ! is_object_in_taxonomy( $type, $taxonomy ) ) {
+						continue; // This type does not use it — say nothing rather than an empty group.
+					}
+					$settable[] = $taxonomy;
+					$tax        = get_taxonomy( $taxonomy );
+					$args       = array( 'taxonomy' => $taxonomy, 'hide_empty' => false, 'number' => $per, 'orderby' => 'count', 'order' => 'DESC' );
+					if ( '' !== $search ) {
+						$args['search'] = $search;
+					}
+					$terms = get_terms( $args );
+					$total = (int) wp_count_terms( array( 'taxonomy' => $taxonomy, 'hide_empty' => false ) );
+
+					$rows = array();
+					foreach ( is_wp_error( $terms ) ? array() : $terms as $term ) {
+						$rows[] = array(
+							'id'     => (int) $term->term_id,
+							'name'   => (string) $term->name,
+							'slug'   => (string) $term->slug,
+							'count'  => (int) $term->count,
+							'parent' => (int) $term->parent,
+						);
+					}
+					$groups[] = array(
+						'field'        => (string) $field,
+						'taxonomy'     => (string) $taxonomy,
+						'label'        => $tax ? (string) $tax->labels->name : (string) $taxonomy,
+						'hierarchical' => (bool) ( $tax && $tax->hierarchical ),
+						'total'        => '' !== $search ? count( $rows ) : $total,
+						// ⭐ Said out loud, because it changes what an agent should
+						// DO: without the create cap an unknown name comes back as
+						// an error from the write tools, not as a new term.
+						'canCreate'    => (bool) ( $tax && current_user_can( $tax->cap->edit_terms ) ),
+						'terms'        => $rows,
+					);
+				}
+
+				$others = array();
+				foreach ( get_object_taxonomies( $type, 'objects' ) as $tax ) {
+					if ( empty( $tax->public ) || in_array( (string) $tax->name, $settable, true ) ) {
+						continue;
+					}
+					$others[] = array(
+						'taxonomy' => (string) $tax->name,
+						'label'    => (string) $tax->labels->name,
+					);
+				}
+
+				return array(
+					'postType'    => $type,
+					'taxonomies'  => $groups,
+					'notSettable' => $others,
+				);
+			},
+			$manage
+		);
+
 		/* -- Per-page authoring aids ----------------------------------------- */
+
+		$this->add(
+			'read-content-issues',
+			__( 'Find the pages worth fixing', 'agentimus' ),
+			'Returns the site’s content worklist — WHICH pages need work, and what is wrong with each — ranked '
+				. 'over the whole site (pages needing work first, then by what a fix is worth) and paginated. This '
+				. 'is the list read-findings summarises when it says "N Posts and Pages are worth fixing": start '
+				. 'there for what to do next, come here for the pages themselves. Every row carries the post id, '
+				. 'so it is also how you aim the other tools — check-page for a full fresh reading of one page, '
+				. 'update-content / write-description / write-topics to fix it. '
+				. 'Three exclusive buckets, chosen with `filter`: "fixable" (the default — pages asking for '
+				. 'something), "clear" (read, nothing to fix), "setAside" (pages the owner excused; ⛔ never '
+				. 'suggest editing these, the exclusion is a decision, not an oversight). `counts` tallies all '
+				. 'three over the whole site and is the SAME count the owner’s screen shows. '
+				. 'A row asks for one of two different things, and both must be read: `issues` lists the content '
+				. 'checks it fails (each with the id check-page uses), while `coverage` says whether it answers '
+				. 'the search it is found for — a row with an EMPTY `issues` list and coverage "barely" or '
+				. '"missing" is not a clean page, it is a page whose words never answer its search. '
+				. 'No page is rendered to build this: every verdict is one the background sweep already measured, '
+				. 'which is what makes paging through a whole site affordable. The cost is that a verdict has an '
+				. 'age — `stale` is TRUE when the owner saved that page after it was read, so its issues describe '
+				. 'the earlier draft. ⛔ Never report a stale row as broken or as fixed; re-read that one page '
+				. 'with check-page and say what THAT found. `grading` (never read) and `rechecking` (read, then '
+				. 'edited) say how much of the site these numbers cannot speak for — above zero, this is a list '
+				. 'over part of the site and must be described as one.',
+			array(
+				'type'                 => 'object',
+				'properties'           => array(
+					'filter' => array(
+						'type'        => 'string',
+						'enum'        => array( 'fixable', 'clear', 'setAside' ),
+						'description' => 'Which bucket to list. Defaults to "fixable" — the pages asking for something.',
+						'default'     => 'fixable',
+					),
+					'page'   => self::i( '1-based page number. Defaults to 1; `total` and `per` say how many pages exist.' ),
+					'per'    => self::i( 'Rows per page (default 20, capped at 30).' ),
+				),
+				'additionalProperties' => false,
+				// ⚠️ EVERY parameter here is optional, which makes "no input at all"
+				// the most natural way to ask — and without this default that call
+				// is refused at the input gate ("input is not of type object"),
+				// because a read ability runs over REST as a GET and a query string
+				// cannot express an empty object. The same trap {@see no_input()}
+				// documents for the no-argument abilities; an ability with only
+				// optional arguments walks into it too.
+				'default'              => new \stdClass(),
+			),
+			self::obj(
+				array(
+					'items'        => self::arr(
+						array(
+							'id'        => self::i( 'Post ID — feed this to check-page, update-content, write-description, write-topics.' ),
+							'title'     => self::s(),
+							'postType'  => self::s( 'The post type SLUG, for the write tools.' ),
+							'typeLabel' => self::s( 'What this site calls one of these ("Post", "Product", "Doc").' ),
+							'url'       => self::s( 'The public permalink.' ),
+							'editUrl'   => self::s( 'The owner’s edit screen, for handing back a link a person can open.' ),
+							'modified'  => self::s( 'When the post was last saved (GMT). Compare with `readAt` to see how far behind the verdict is.' ),
+							'needsWork' => self::b( 'Whether this row is asking for something at all — true for every row of the "fixable" bucket.' ),
+							'issues'    => self::arr(
+								array(
+									'id'    => self::s( 'The content check id ("summary", "headings", "reading_ease"…), as check-page reports it.' ),
+									'label' => self::s( 'The problem in the site’s own words.' ),
+								),
+								'EVERY content check this page fails — not a preview. An empty list with needsWork true means the content is fine and the SEARCH half is what is wrong; read `coverage`.'
+							),
+							'points'    => self::i( 'Citability score 0–100 for this page: the share of content checks it passes. Only meaningful for article-like content.' ),
+							'coverage'  => array(
+								'type'        => 'string',
+								'enum'        => array( 'answered', 'scattered', 'barely', 'missing', '' ),
+								'description' => 'How well the page answers the search in `search`. answered = one passage carries the whole search; scattered = the words are all on the page but never together; barely = some of them; missing = none. Empty string when there is no search to judge it against — which is not a verdict, and must never be reported as a bad one.',
+							),
+							'search'    => array(
+								'type'                 => array( 'object', 'null' ),
+								'description'          => 'The search this page is judged on, or null when neither the author chose one nor a search engine reported one. `chosen` true = the AUTHOR named it (then `engine` is empty and the numbers are zero unless that search is also reported); false = the search engine named it, and `engine` says which. position/impressions/clicks are that engine’s own figures.',
+								'properties'           => array(
+									'query'       => self::s(),
+									'chosen'      => self::b(),
+									'engine'      => self::s(),
+									'position'    => self::n(),
+									'impressions' => self::i(),
+									'clicks'      => self::i(),
+								),
+								'additionalProperties' => false,
+							),
+							'stake'     => self::i( 'What fixing this page is worth: impressions already being earned, scaled by how far the page is from answering the search that earns them. The ranking’s tie-breaker — a page that already answers has nothing at stake however busy it is.' ),
+							'setAside'  => self::b( 'The owner excused this page from the worklist. ⛔ Never propose editing it unless they ask.' ),
+							'stale'     => self::b( 'TRUE when this verdict must not be repeated: the owner saved the page after it was read, the page has not been read yet, or the verdict was written by an older version of these checks. In all three cases `issues`, `coverage` and `points` describe something other than the page as it stands. ⛔ Re-read it with check-page and report what THAT found. The background sweep repairs these by itself, usually within a minute.' ),
+							'readAt'    => self::s( 'When the sweep last read this page (GMT), or empty when it never has — in which case this row is a place in the ranking, not a verdict.' ),
+						),
+						'One row per page, in the site’s own ranked order — the same order the owner sees.'
+					),
+					'filter'       => self::s( 'The bucket these rows came from.' ),
+					'page'         => self::i(),
+					'per'          => self::i(),
+					'total'        => self::i( 'Rows in THIS bucket across the whole site — not the number returned.' ),
+					'counts'       => self::obj(
+						array(
+							'fixable'  => self::i( 'Pages asking for something.' ),
+							'clear'    => self::i( 'Pages read with nothing to fix.' ),
+							'setAside' => self::i( 'Pages the owner excused.' ),
+						)
+					),
+					'grading'      => self::i( 'Published pages the sweep has NEVER read. Above zero means this ranking covers part of the site — say so rather than presenting it as the whole.' ),
+					'rechecking'   => self::i( 'Pages read, then edited by the owner. They keep their place with `stale` true; the sweep re-reads them within about a minute.' ),
+					'noSearchData' => self::i( 'How many pages no search engine has reported yet. Their `coverage` is empty for want of a search, not for want of quality — normal for recent posts, and normal for a whole site while a source is still working through it.' ),
+					'engine'       => self::s( 'Whose search figures these are ("Google", "Bing"), or empty when no search source is connected — in which case every `search` here is one the AUTHOR chose.' ),
+					'types'        => array(
+						'type'        => 'array',
+						'items'       => self::s(),
+						'description' => 'The post-type slugs this list covers — what the owner has chosen to check. A type absent from here is not being checked at all, so its pages are missing from every count above by decision.',
+					),
+				)
+			),
+			function ( $input ) {
+				// A bare call arrives as the empty object the schema defaults to,
+				// never as an array — read it as "no arguments", not as a shape to
+				// index into.
+				$in       = is_array( $input ) ? $input : array();
+				$worklist = new Worklist( $this->settings );
+				// One chunk before answering, exactly as the owner's screen does:
+				// on a site whose sweep has not run, an empty list would otherwise
+				// read as "nothing needs fixing" — the most expensive lie this
+				// tool could tell. Time-bounded by the sweep's own budget.
+				$worklist->sweep();
+				return $worklist->issues(
+					isset( $in['filter'] ) ? (string) $in['filter'] : 'fixable',
+					isset( $in['page'] ) ? (int) $in['page'] : 1,
+					isset( $in['per'] ) ? (int) $in['per'] : 0
+				);
+			},
+			$manage
+		);
 
 		$this->add(
 			'check-page',
@@ -1752,6 +2012,11 @@ final class Registrar {
 						'type'        => 'boolean',
 						'description' => 'Whether this page should ALSO derive topics from its tags & categories.',
 					),
+					// The two search fields, so one call can finish a page rather
+					// than leaving the last step to a tool nobody thinks to look
+					// for {@see write-search-fields, which is these two alone}.
+					'focus'         => self::s( 'The search this page should answer — what every worklist row measures it against. Comma-separate several; the first is the one it is judged on. Empty string clears the choice. ⚠️ Changing it marks the page’s stored verdict out of date until the sweep reads it again.' ),
+					'seo_title'     => self::s( 'The title a search result shows, instead of the post title. Empty string clears it. ⛔ On a site where an SEO plugin owns titles the WHOLE call is refused rather than storing a value nothing serves — omit this field there; every other one still works.' ),
 				),
 				array( 'post_id' )
 			),
@@ -1827,6 +2092,52 @@ final class Registrar {
 		);
 
 		$this->add(
+			'write-search-fields',
+			__( 'Set the search a page answers', 'agentimus' ),
+			'Sets the two fields that decide how ONE post/page appears in a search result, neither of which '
+				. 'lives in its content: the FOCUS — the search the page should answer, which every worklist '
+				. 'row and the editor’s own panel measure it against — and the SEO TITLE, the words a result '
+				. 'shows instead of the post title. An agent could write, dress and grade a page to full marks '
+				. 'and reach neither. '
+				. 'Pass either field alone; an empty string clears it (the focus falls back to whatever search '
+				. 'engines report for the page, the title falls back to the post title). Several searches go in '
+				. 'one comma-separated string, and the FIRST is the one a row is judged on. '
+				. '⛔ `seo_title` is refused outright when an SEO plugin owns titles on this site — writing it '
+				. 'would store a value nothing serves. '
+				. '⚠️ Both change what the page is MEASURED against without changing a word of it, so the '
+				. 'stored verdict is marked out of date and the page is read again within about a minute: '
+				. 'read-content-issues will show it as `stale` until then.',
+			self::obj(
+				array(
+					'post_id'   => self::i( 'The post/page ID.' ),
+					'focus'     => self::s( 'The search this page should answer. Comma-separate several — the first is the one it is judged on. Empty string clears the choice.' ),
+					'seo_title' => self::s( 'The title a search result shows. Empty string clears it, falling back to the post title.' ),
+				),
+				array( 'post_id' )
+			),
+			$summary,
+			function ( $input ) {
+				$input = is_array( $input ) ? $input : array();
+				if ( isset( $input['seo_title'] ) && ! Seo::title_ui_enabled() ) {
+					return new \WP_Error(
+						'agentimus_seo_titles_elsewhere',
+						__( 'An SEO plugin owns titles on this site, so Agentimus does not set them — writing this field would store a value nothing serves. Set the title in that plugin instead. The focus keyword still works here.', 'agentimus' ),
+						array( 'status' => 409 )
+					);
+				}
+				$args = array( 'post_id' => isset( $input['post_id'] ) ? (int) $input['post_id'] : 0 );
+				foreach ( array( 'focus', 'seo_title' ) as $field ) {
+					if ( isset( $input[ $field ] ) ) {
+						$args[ $field ] = (string) $input[ $field ];
+					}
+				}
+				return ( new ContentWriter( $this->settings ) )->update( $args );
+			},
+			array( $this, 'can_edit_post' ),
+			false
+		);
+
+		$this->add(
 			'apply-fix',
 			__( 'Apply a readiness fix', 'agentimus' ),
 			'Enacts ONE readiness check’s own remediation, by the check id read-readiness returned — a '
@@ -1890,6 +2201,16 @@ final class Registrar {
 			self::CATEGORY . '/read-search-performance',
 			self::CATEGORY . '/read-search-opportunities',
 			self::CATEGORY . '/identify-bot',
+			// ⭐ The finder, listed BEFORE the per-page reading it aims. Until it
+			// existed an agent could change a page but never learn which page
+			// needed changing: the findings tool named a number and handed back a
+			// screen anchor, and check-page wanted an id nothing would give it.
+			self::CATEGORY . '/read-content-issues',
+			// Read-only, and it exists FOR the write tier — the same reason
+			// search-media is here. The write tools take categories and tags by
+			// NAME, so an agent without this list types one from memory and mints
+			// a duplicate of a term the site already has.
+			self::CATEGORY . '/read-terms',
 			self::CATEGORY . '/check-page',
 			self::CATEGORY . '/preview-schema',
 			self::CATEGORY . '/preview-markdown',
@@ -2394,6 +2715,8 @@ final class Registrar {
 					'type'  => 'array',
 					'items' => self::s(),
 				),
+				'focus'         => self::s( 'The search this page is measured against — the author’s own choice, empty when none is set and the reported search stands in.' ),
+				'seoTitle'      => self::s( 'The title search results show for this page. Empty when none is set, and ALWAYS empty when an SEO plugin owns titles on this site — in which case this field is not the one that decides them.' ),
 				'categories'    => array(
 					'type'  => 'array',
 					'items' => self::s(),
@@ -2415,12 +2738,12 @@ final class Registrar {
 	private static function score_schema() {
 		return self::obj(
 			array(
-				'score'    => self::i(),
-				'band'     => self::s(),
-				'blocked'  => self::b(),
-				'ready'    => self::b(),
-				'measured' => self::b(),
-				'rungs'    => self::arr(
+				'score'      => self::i(),
+				'band'       => self::s(),
+				'blocked'    => self::b(),
+				'ready'      => self::b(),
+				'measured'   => self::b(),
+				'rungs'      => self::arr(
 					array(
 						'key'    => self::s(),
 						'label'  => self::s(),
@@ -2434,7 +2757,7 @@ final class Registrar {
 						'view'   => self::s( 'On a signal rung only: which sub-view of the destination tab to open.' ),
 					)
 				),
-				'actions'  => self::arr(
+				'actions'    => self::arr(
 					array(
 						'id'       => self::s(),
 						'pillar'   => self::s(),
@@ -2444,9 +2767,10 @@ final class Registrar {
 						'action'   => array( 'type' => array( 'object', 'null' ), 'additionalProperties' => true ),
 					)
 				),
-				'graded'   => self::i( 'How many published items the citability grade covers. Which CONTENT TYPES those are is in `scope.graded` — never assume posts and pages; a site can grade Pages and Docs, or have switched Posts off entirely. The WHOLE site, not a sample — it was the 25 most recently edited until 1.37.0.' ),
-				'grading'  => self::i( 'How many published pages have not been read yet. Above zero means `graded` and `content` describe part of the site, not all of it.' ),
-				'scope'    => self::obj(
+				'graded'     => self::i( 'How many published items the citability grade covers. Which CONTENT TYPES those are is in `scope.graded` — never assume posts and pages; a site can grade Pages and Docs, or have switched Posts off entirely. The WHOLE site, not a sample — it was the 25 most recently edited until 1.37.0.' ),
+				'grading'    => self::i( 'How many published pages have NEVER been read. Above zero means `graded` and `content` describe part of the site, not all of it.' ),
+				'rechecking' => self::i( 'How many of the `graded` pages were edited after they were read. Their rows stay in `content`, each marked `stale`, and the sweep re-reads them within about a minute. ⛔ Never report a page here as fixed: its verdict describes the draft before the owner’s last save, which is exactly the edit they are asking about.' ),
+				'scope'      => self::obj(
 					array(
 						'graded'    => array(
 							'type'        => 'array',
@@ -2467,7 +2791,7 @@ final class Registrar {
 				// The report shipped these two from the start; the schema did not,
 				// and additionalProperties:true let the gap hide — declared keys
 				// are the only ones a schema-trusting client knows exist.
-				'content'  => self::arr(
+				'content'    => self::arr(
 					array(
 						'id'         => self::s( 'The content check id (e.g. "summary", "freshness").' ),
 						'label'      => self::s(),
@@ -2479,13 +2803,17 @@ final class Registrar {
 								'id'    => self::i(),
 								'title' => self::s(),
 								'url'   => self::s( 'The page’s EDIT link.' ),
+								'stale' => array(
+									'type'        => 'boolean',
+									'description' => 'TRUE when this page was saved after the verdict was measured — the flag describes the draft BEFORE that edit, and the sweep has not read it again yet. Re-read the page (agentimus-check-page) before telling anyone it still has this problem.',
+								),
 							),
 							'The affected pages, capped per issue.'
 						),
 					),
 					'The per-page content worklist behind the Optimized rung, most common issue first.'
 				),
-				'ignored'  => self::arr(
+				'ignored'    => self::arr(
 					array(
 						'id'    => self::i(),
 						'title' => self::s(),

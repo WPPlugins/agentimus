@@ -40,11 +40,36 @@ final class Grades {
 	 *    the WHOLE site from this table instead of over a 25-post sample taken
 	 *    fresh in a page load. The sweep already ran every one of those checks
 	 *    and threw the result away.
+	 * 3: ruleset — WHICH checks produced each verdict {@see \Agentimus\PageCheck::ruleset()}.
+	 *    A grade is an answer, and the store kept it while forgetting the
+	 *    question: adding a check or moving a threshold changed what every
+	 *    stored verdict meant, and nothing re-read a page.
 	 */
-	const VERSION = '2';
+	const VERSION = '3';
 
 	/** @var string Option recording the installed schema version. */
 	const VERSION_OPTION = 'agentimus_grades_db_version';
+
+	/**
+	 * A verdict THIS schema cannot read — SQL, because three queries must agree.
+	 *
+	 * ⭐⭐ Found by driving the content-issues tool against a real site: seventeen
+	 * pages ranked as "worth fixing" while recording no reason at all — no
+	 * flagged check ids, no citability points, not even gradeable. Verdicts
+	 * written before the store learned to keep those three, left behind when the
+	 * migration that was meant to clear them did not reach this site. The screens
+	 * never showed it because they re-render every row they print; anything
+	 * reading the STORE gets a row that says a page needs work and cannot say
+	 * what for.
+	 *
+	 * ⛔ Not a general "looks inconsistent" test — it is a CONTRADICTION, and a
+	 * narrow one. The flag count and the flagged ids come from a single reading
+	 * of the page, so "two things wrong, and not one of them named" cannot
+	 * describe a row this code wrote. `points = 0` is the third guard: a real
+	 * page carrying flags still passes other checks, so a row a re-read repairs
+	 * leaves this set for good and no page can be queued for ever.
+	 */
+	const UNREADABLE_SQL = "(g.flags > 0 AND g.flag_ids = '' AND g.points = 0)";
 
 	/** @var string The sweep's cron hook. */
 	const CRON = 'agentimus_grade_sweep';
@@ -123,6 +148,7 @@ final class Grades {
 			gradeable tinyint(1) NOT NULL DEFAULT 0,
 			points smallint(5) unsigned NOT NULL DEFAULT 0,
 			flag_ids varchar(191) NOT NULL DEFAULT '',
+			ruleset varchar(32) NOT NULL DEFAULT '',
 			content_hash char(32) NOT NULL DEFAULT '',
 			graded_at datetime DEFAULT NULL,
 			PRIMARY KEY  (post_id),
@@ -131,7 +157,7 @@ final class Grades {
 			KEY scoring (gradeable, points)
 		) $collate;" );
 
-		foreach ( array( 'post_id', 'needs_work', 'flags', 'stake', 'coverage', 'has_focus', 'gradeable', 'points', 'flag_ids', 'content_hash', 'graded_at' ) as $column ) {
+		foreach ( array( 'post_id', 'needs_work', 'flags', 'stake', 'coverage', 'has_focus', 'gradeable', 'points', 'flag_ids', 'ruleset', 'content_hash', 'graded_at' ) as $column ) {
 			$found = $wpdb->get_var( $wpdb->prepare( "SHOW COLUMNS FROM $table LIKE %s", $column ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from our own prefix helper.
 			if ( null === $found ) {
 				return;
@@ -139,19 +165,33 @@ final class Grades {
 		}
 
 		// ⚠️⚠️ EVERY EXISTING ROW IS NOW A LIE ABOUT THE NEW COLUMNS — dbDelta
-		// fills them with defaults, so an upgraded site would report `points = 0`
-		// for pages that were never scored and hand the Optimized pillar a site
-		// full of zeroes. Clearing `graded_at` puts every row back in the sweep's
-		// queue: `remaining()` counts them, every screen already says "still
-		// reading your content", and the pillar reports NO DATA rather than a
-		// wrong number until the sweep has actually looked.
+		// fills them with defaults, so an upgraded site holds verdicts whose
+		// `ruleset` is empty and whose `points` may be a zero nobody measured.
 		//
-		// ⛔ Never replace this with a default that merely looks plausible.
-		if ( '' !== (string) get_option( self::VERSION_OPTION, '' ) ) {
-			$wpdb->query( "UPDATE $table SET graded_at = NULL" ); // phpcs:ignore WordPress.DB -- our own table, no user input.
-		}
-
+		// ⭐ It no longer needs a migration to say so. An empty `ruleset` cannot
+		// match the current one, so every such row is already in the sweep's
+		// queue {@see ungraded()}, already counted as owed {@see rechecking()},
+		// and already marked for anything reading it {@see stored()}.
+		//
+		// ⛔ AND ITS VERDICT STAYS ON SCREEN while it waits. v2 cleared
+		// `graded_at` across the table here, which emptied every list on the site
+		// the moment somebody upgraded — an owner who had 36 pages to fix saw
+		// none, and "still reading your content" underneath. Ageing a verdict and
+		// deleting it are not the same act: the first is a fact about our
+		// reading, the second is a claim about their site. The pillar is safe
+		// either way — it only averages `gradeable = 1` rows, which a row from
+		// before that column never is.
 		update_option( self::VERSION_OPTION, self::VERSION );
+
+		// ⚠️⚠️ EVERY READ IN THIS FILE ANSWERS "nothing known" UNTIL THE LINE
+		// ABOVE RUNS — installed() compares that option — so anything that asked
+		// the store earlier in this same request got an empty answer, and the
+		// Optimized pillar CACHES its answer for an hour. Seen live on the first
+		// upgrade to v3: the worklist was healthy (39 pages to fix) while
+		// Readiness read "0 graded" beside it, and would have for the rest of the
+		// hour. A migration changes what every read returns; a cache holding an
+		// answer from before it is a different subsystem's stale opinion.
+		Cache::forget( Cache::OPTIMIZE );
 	}
 
 	/**
@@ -233,12 +273,12 @@ final class Grades {
 		$table = self::name();
 
 		$wpdb->query( $wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- our own table.
-			"INSERT INTO $table (post_id, needs_work, flags, stake, coverage, has_focus, gradeable, points, flag_ids, content_hash, graded_at)
-			VALUES (%d, %d, %d, %d, %s, %d, %d, %d, %s, %s, %s)
+			"INSERT INTO $table (post_id, needs_work, flags, stake, coverage, has_focus, gradeable, points, flag_ids, ruleset, content_hash, graded_at)
+			VALUES (%d, %d, %d, %d, %s, %d, %d, %d, %s, %s, %s, %s)
 			ON DUPLICATE KEY UPDATE needs_work = VALUES(needs_work), flags = VALUES(flags), stake = VALUES(stake),
 				coverage = VALUES(coverage), has_focus = VALUES(has_focus), gradeable = VALUES(gradeable),
-				points = VALUES(points), flag_ids = VALUES(flag_ids), content_hash = VALUES(content_hash),
-				graded_at = VALUES(graded_at)",
+				points = VALUES(points), flag_ids = VALUES(flag_ids), ruleset = VALUES(ruleset),
+				content_hash = VALUES(content_hash), graded_at = VALUES(graded_at)",
 			$post_id,
 			empty( $grade['needsWork'] ) ? 0 : 1,
 			max( 0, (int) ( isset( $grade['flags'] ) ? $grade['flags'] : 0 ) ),
@@ -252,6 +292,11 @@ final class Grades {
 			empty( $grade['gradeable'] ) ? 0 : 1,
 			min( 100, max( 0, (int) ( isset( $grade['points'] ) ? $grade['points'] : 0 ) ) ),
 			substr( self::pack_ids( isset( $grade['flagIds'] ) ? (array) $grade['flagIds'] : array() ), 0, 191 ),
+			// ⭐ WHICH checks said this. Written here rather than passed in: every
+			// caller is recording the result of a reading that just happened, so
+			// the answer is always "the checks as they are right now", and asking
+			// callers to state it would only create a way to state it wrongly.
+			PageCheck::ruleset(),
 			(string) ( isset( $grade['hash'] ) ? $grade['hash'] : '' ),
 			gmdate( 'Y-m-d H:i:s' )
 		) );
@@ -278,6 +323,23 @@ final class Grades {
 	 * Called on save, where the owner is waiting for the editor to come back and
 	 * rendering their page again would be felt. The sweep picks it up.
 	 *
+	 * ⭐⭐ THE LAST READING IS KEPT. Only the fingerprint is cleared, which is
+	 * what puts the page back in {@see ungraded()}'s queue.
+	 *
+	 * This used to clear `graded_at` as well, and that one NULL was read by every
+	 * query in this file as "nothing is known about this page" — so saving a post
+	 * DELETED its verdict rather than ageing it. Fix one of the four things a
+	 * page is flagged for, come back to Readiness → Optimize Your Content, and
+	 * the whole page had vanished from the card: a success nobody had verified,
+	 * announced about three issues still sitting in the editor. It reappeared
+	 * whenever the sweep next ran, with those three intact.
+	 *
+	 * It cost the pillar too. A page leaving the average moves the score for a
+	 * reason that has nothing to do with the site getting better or worse.
+	 *
+	 * An out-of-date verdict is a state a screen can NAME ({@see rechecking()}).
+	 * A missing one can only be mistaken for good news.
+	 *
 	 * @param int $post_id Post ID.
 	 * @return void
 	 */
@@ -288,21 +350,29 @@ final class Grades {
 		}
 		$table = self::name();
 		$wpdb->query( $wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- our own table.
-			"UPDATE $table SET graded_at = NULL, content_hash = '' WHERE post_id = %d",
+			"UPDATE $table SET content_hash = '' WHERE post_id = %d",
 			(int) $post_id
 		) );
 	}
 
 	/**
-	 * Published posts with no usable grade yet — never-graded ones FIRST.
+	 * Published posts the sweep owes a reading — never-graded ones FIRST.
 	 *
-	 * "No usable grade" is a missing row OR one whose graded_at was cleared by a
-	 * save. The hash is checked by the caller, which is the only place that knows
-	 * what the post says now.
+	 * Five kinds of row qualify: no row at all, one whose `graded_at` was cleared
+	 * by a schema migration (its columns are defaults, not measurements), one
+	 * whose fingerprint a save emptied ({@see mark_stale()}), one judged by a
+	 * different set of checks than the ones this site runs now
+	 * ({@see \Agentimus\PageCheck::ruleset()}), and one whose verdict this schema
+	 * cannot read ({@see UNREADABLE_SQL}) — the last two being how a store
+	 * repairs itself instead of quietly ranking pages by a question nobody asks
+	 * any more. The last three still HAVE a
+	 * verdict and every reader still shows it: being in this queue is a
+	 * statement about what the sweep must do next, never about what the screens
+	 * may say meanwhile.
 	 *
-	 * ⚠️ `g.post_id IS NULL DESC` is the whole fairness of the sweep, and it was
-	 * missing. Saving a post clears its grade, so an edit puts an ALREADY-KNOWN
-	 * page back in this queue — and the order used to be `post_modified DESC`,
+	 * ⚠️ The never-graded-first ordering is the whole fairness of the sweep, and
+	 * it was missing. Saving a post re-queues it, so an edit puts an
+	 * ALREADY-KNOWN page back here — and the order used to be `post_modified DESC`,
 	 * which put it at the FRONT, ahead of everything never read. On a site that
 	 * edits all day (a store touching product rows, a busy newsroom) the
 	 * re-grades can arrive faster than a 20-a-minute chunk drains them, and the
@@ -332,10 +402,10 @@ final class Grades {
 			"SELECT p.ID FROM {$wpdb->posts} p
 			LEFT JOIN $table g ON g.post_id = p.ID
 			WHERE p.post_status = 'publish' AND p.post_type IN ($holders)
-				AND (g.post_id IS NULL OR g.graded_at IS NULL)
-			ORDER BY (g.post_id IS NULL) DESC, p.post_modified DESC
+				AND (g.post_id IS NULL OR g.graded_at IS NULL OR g.content_hash = '' OR g.ruleset <> %s OR " . self::UNREADABLE_SQL . ")
+			ORDER BY (g.post_id IS NULL OR g.graded_at IS NULL) DESC, p.post_modified DESC
 			LIMIT %d",
-			array_merge( $types, array( $limit ) )
+			array_merge( $types, array( PageCheck::ruleset(), $limit ) )
 		) );
 
 		return array_map( 'intval', (array) $ids );
@@ -390,11 +460,16 @@ final class Grades {
 	}
 
 	/**
-	 * How many published posts are still waiting for a grade.
+	 * How many published posts have never been read.
 	 *
 	 * The screen's honesty about itself: a list ranked over 40 of 300 pages is
 	 * not the same claim as one ranked over all of them, and only this number
 	 * lets it say which it is.
+	 *
+	 * ⚠️ NEVER read, not "not currently up to date". A page whose verdict
+	 * predates an edit is counted by {@see rechecking()} and by no other number
+	 * here — it is already inside `graded`, and counting it twice would print
+	 * "88 graded · 1 still to read" on a site with 88 published pages.
 	 *
 	 * @param array<int,string> $types Post types to consider.
 	 * @return int
@@ -414,6 +489,66 @@ final class Grades {
 			WHERE p.post_status = 'publish' AND p.post_type IN ($holders)
 				AND (g.post_id IS NULL OR g.graded_at IS NULL)",
 			$types
+		) );
+	}
+
+	/**
+	 * How many published pages carry a verdict older than the owner's last edit.
+	 *
+	 * The other half of {@see remaining()}, and the one the screens were missing.
+	 * These pages keep their place in every list — their reading is simply a
+	 * reading of an earlier draft, which a card can say and must not imply is
+	 * current.
+	 *
+	 * ⚠️ Measured in the same breath as `graded` and cached in the same payload
+	 * {@see \Agentimus\Score::compute_optimize()}. Two numbers printed side by
+	 * side and taken at different instants can contradict each other on screen.
+	 *
+	 * ⚠️⚠️ …AND THEY MUST COUNT THE SAME POPULATION. Caught on heera.it minutes
+	 * after 1.38.0 went up: the card read "75 graded · 88 being read again",
+	 * because `graded` counts only what is GRADEABLE for quoting while this
+	 * counted every checked page. Both numbers were true of what they measured
+	 * and the pair was nonsense — more pages being re-read than exist. Same
+	 * instant is half the law; same set is the other half.
+	 *
+	 * ⚠️⚠️ AND THE SET-ASIDE LEDGER IS PART OF THE POPULATION. Caught twice on
+	 * heera.it, an hour apart, because the first fix only did half of it: his
+	 * card read "75 graded · 86 being read again" and 86 was exactly 75 + the 11
+	 * pages he had set aside. `graded` is gradeable AND not-set-aside; a count
+	 * standing beside it has to be both, or the pair is arithmetic nobody can
+	 * follow. ⛔ Excusing a page from the score excuses it from every number the
+	 * score prints.
+	 *
+	 * @param array<int,string> $types     Post types to consider.
+	 * @param bool              $gradeable Only pages the citability grade covers
+	 *                                     — what the Optimize card's `graded`
+	 *                                     counts. The content worklist wants the
+	 *                                     wider set, because its own totals do.
+	 * @param array<int,int>    $aside     Post IDs the owner set aside, excluded
+	 *                                     the same way {@see optimize()} excludes
+	 *                                     them from `posts`.
+	 * @return int
+	 */
+	public static function rechecking( array $types, $gradeable = false, array $aside = array() ) {
+		global $wpdb;
+
+		if ( empty( $types ) || ! self::installed() ) {
+			return 0;
+		}
+		$table   = self::name();
+		$holders = implode( ',', array_fill( 0, count( $types ), '%s' ) );
+		$only    = $gradeable ? ' AND g.gradeable = 1' : '';
+		$aside   = array_values( array_unique( array_filter( array_map( 'intval', $aside ) ) ) );
+		if ( $aside ) {
+			$only .= ' AND g.post_id NOT IN (' . implode( ',', $aside ) . ')'; // Ints only, cast above.
+		}
+
+		return (int) $wpdb->get_var( $wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- our own table; every value bound.
+			"SELECT COUNT(*) FROM {$wpdb->posts} p
+			INNER JOIN $table g ON g.post_id = p.ID
+			WHERE p.post_status = 'publish' AND p.post_type IN ($holders)
+				AND g.graded_at IS NOT NULL $only AND (g.content_hash = '' OR g.ruleset <> %s OR " . self::UNREADABLE_SQL . ')',
+			array_merge( $types, array( PageCheck::ruleset() ) )
 		) );
 	}
 
@@ -558,15 +693,21 @@ final class Grades {
 	 * screen says the reading is unfinished, and `score => null` is how this says
 	 * it has nothing to claim yet.
 	 *
+	 * ⭐ It is NEVER-read that this excludes, which is not the same as out of
+	 * date. A page the owner edited a minute ago is answered for out of the last
+	 * reading and listed in `pending`, so the card can mark the verdict as older
+	 * than the edit. Dropping it instead is how a fixed-one-issue page used to
+	 * leave the card looking mended {@see mark_stale()}.
+	 *
 	 * @param array<int,string> $types Post types to consider.
 	 * @param array<int,int>    $aside Post IDs the owner set aside.
 	 * @param int               $per   Most affected posts kept per issue.
-	 * @return array{score:int|null,posts:int,issues:array<string,array{count:int,posts:array<int,int>}>}
+	 * @return array{score:int|null,posts:int,issues:array<string,array{count:int,posts:array<int,int>}>,pending:array<int,int>}
 	 */
 	public static function optimize( array $types, array $aside, $per = 6 ) {
 		global $wpdb;
 
-		$out = array( 'score' => null, 'posts' => 0, 'issues' => array() );
+		$out = array( 'score' => null, 'posts' => 0, 'issues' => array(), 'pending' => array() );
 		if ( empty( $types ) || ! self::installed() ) {
 			return $out;
 		}
@@ -598,28 +739,49 @@ final class Grades {
 		// only the FLAGGED ones, which is the minority by design and the whole
 		// point of the column being empty when a page is clean.
 		$rows = $wpdb->get_results( $wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- our own table; ids cast to int, everything else bound.
-			"SELECT g.post_id, g.flag_ids
+			"SELECT g.post_id, g.flags, g.points, g.flag_ids, g.ruleset, g.content_hash, g.graded_at, p.post_type
 			FROM $table g INNER JOIN {$wpdb->posts} p ON p.ID = g.post_id
 			WHERE $where AND g.flag_ids <> ''
 			ORDER BY g.stake DESC, g.post_id DESC",
 			$types
 		), ARRAY_A );
 
-		$per = max( 1, (int) $per );
+		$per     = max( 1, (int) $per );
+		$pending = array();
 		foreach ( (array) $rows as $r ) {
+			// ⚠️ THE SAME question the row-level reader asks, through the same
+			// method. This used to test the fingerprint alone, so a release that
+			// changed the checks re-read seventy-seven pages while every row on
+			// the card still presented its verdict as today's.
+			$stale = self::is_stale_row( $r );
 			foreach ( self::unpack_ids( isset( $r['flag_ids'] ) ? $r['flag_ids'] : '' ) as $id ) {
 				if ( ! isset( $out['issues'][ $id ] ) ) {
-					$out['issues'][ $id ] = array( 'count' => 0, 'posts' => array() );
+					$out['issues'][ $id ] = array( 'count' => 0, 'posts' => array(), 'types' => array() );
 				}
 				++$out['issues'][ $id ]['count'];
+				// ⚠️ Tallied over EVERY flagged row, not the sample kept below. The
+				// card names this count in the site's own nouns ("22 Posts"), and
+				// naming it from the six rows it happens to show said "6 Posts"
+				// directly above "Showing 6 of 22" — two numbers for one thing,
+				// the smaller one first. Seen on heera.it, 2026-08-19.
+				$type = (string) ( isset( $r['post_type'] ) ? $r['post_type'] : '' );
+				if ( '' !== $type ) {
+					$out['issues'][ $id ]['types'][ $type ] = 1 + ( isset( $out['issues'][ $id ]['types'][ $type ] ) ? (int) $out['issues'][ $id ]['types'][ $type ] : 0 );
+				}
 				// ⚠️ The COUNT is the whole truth; the post list is a sample of it,
 				// ordered by what a fix is worth. A caller printing the list must
 				// not print its length as the count.
 				if ( count( $out['issues'][ $id ]['posts'] ) < $per ) {
 					$out['issues'][ $id ]['posts'][] = (int) $r['post_id'];
+					if ( $stale ) {
+						$pending[ (int) $r['post_id'] ] = true;
+					}
 				}
 			}
 		}
+		// Only the pages actually named above: a caller marks rows with this, and
+		// a list of ids it never printed would be a count it cannot show.
+		$out['pending'] = array_map( 'intval', array_keys( $pending ) );
 
 		return $out;
 	}
@@ -697,6 +859,101 @@ final class Grades {
 		$out = array();
 		foreach ( (array) $rows as $r ) {
 			$out[ (int) $r['post_id'] ] = self::unpack_ids( isset( $r['flag_ids'] ) ? $r['flag_ids'] : '' );
+		}
+		return $out;
+	}
+
+	/**
+	 * Whether a stored row must not be repeated — ONE definition, in PHP.
+	 *
+	 * ⭐⭐ Because there were two for an afternoon, and they disagreed. The card's
+	 * rows knew about a save and knew nothing about a release that changed the
+	 * checks, so seventy-seven pages were being re-read while not one row said
+	 * so. Two answers to "can I trust this?" is the same fault as two counts of
+	 * one thing: whichever a screen happens to ask is the one it believes.
+	 *
+	 * ⚠️ The SQL twin is {@see UNREADABLE_SQL} plus the ruleset and hash tests
+	 * the queues apply — SQL cannot call this, so the two are written next to
+	 * each other and changed together.
+	 *
+	 * @param array<string,mixed> $r One raw stored row.
+	 * @return bool
+	 */
+	private static function is_stale_row( array $r ) {
+		$read = isset( $r['graded_at'] ) && null !== $r['graded_at'] && '' !== (string) $r['graded_at'];
+		if ( ! $read ) {
+			return true; // Never looked at — a place in the ranking, not a verdict.
+		}
+		if ( '' === (string) ( isset( $r['content_hash'] ) ? $r['content_hash'] : '' ) ) {
+			return true; // Saved since it was read {@see mark_stale()}.
+		}
+		if ( PageCheck::ruleset() !== (string) ( isset( $r['ruleset'] ) ? $r['ruleset'] : '' ) ) {
+			return true; // Judged by a different set of checks than this site runs.
+		}
+		// Written by an older schema: flags counted, and not one of them named.
+		return (int) ( isset( $r['flags'] ) ? $r['flags'] : 0 ) > 0
+			&& '' === (string) ( isset( $r['flag_ids'] ) ? $r['flag_ids'] : '' )
+			&& 0 === (int) ( isset( $r['points'] ) ? $r['points'] : 0 );
+	}
+
+	/**
+	 * Everything the store holds about these pages — no page is read.
+	 *
+	 * ⭐ What the by-issue card, the tab counts and the ranking are all built
+	 * from, handed over whole so a caller can describe a row without paying for
+	 * a render. The screen renders its rows because it shows live detail (which
+	 * words are missing, which passage answers the search); a caller that only
+	 * needs "what is wrong with this page, and is that still true?" — the MCP
+	 * content-issues tool — must not have to render thirty pages to be told.
+	 *
+	 * ⚠️ `stale` is the honesty of every row built from this, and it means ONE
+	 * thing to whoever reads it: do not repeat this verdict, read the page
+	 * again. Three states earn it — the owner saved the page since it was read
+	 * {@see mark_stale()}, the page has never been read (a migration cleared the
+	 * stamp), or the verdict was written by an older schema and cannot be read
+	 * now {@see UNREADABLE_SQL}. ⛔ Never drop those rows to hide it: a page
+	 * missing from a list reads as a page with nothing wrong.
+	 *
+	 * @param array<int,int> $post_ids Post IDs.
+	 * @return array<int,array<string,mixed>> post_id => stored verdict.
+	 */
+	public static function stored( array $post_ids ) {
+		global $wpdb;
+
+		$post_ids = array_values( array_unique( array_filter( array_map( 'intval', $post_ids ) ) ) );
+		if ( ! $post_ids || ! self::installed() ) {
+			return array();
+		}
+
+		$table = self::name();
+		$in    = implode( ',', $post_ids );
+
+		// ⚠️ Every row asked for, graded or not. A caller ranking rows out of this
+		// table has ALREADY been handed these ids by page(); answering "no such
+		// row" for the never-read ones would make it print a page with no verdict
+		// as a page with no problems.
+		$rows = $wpdb->get_results( // phpcs:ignore WordPress.DB -- our own table; every id cast to int above.
+			"SELECT post_id, needs_work, flags, stake, coverage, has_focus, gradeable, points, flag_ids, ruleset, content_hash, graded_at
+			FROM $table WHERE post_id IN ($in)",
+			ARRAY_A
+		);
+
+		$out = array();
+		foreach ( (array) $rows as $r ) {
+			$read = null !== $r['graded_at'] && '' !== (string) $r['graded_at'];
+
+			$out[ (int) $r['post_id'] ] = array(
+				'needsWork' => ! empty( $r['needs_work'] ),
+				'flags'     => (int) $r['flags'],
+				'stake'     => (int) $r['stake'],
+				'coverage'  => (string) $r['coverage'],
+				'hasFocus'  => ! empty( $r['has_focus'] ),
+				'gradeable' => ! empty( $r['gradeable'] ),
+				'points'    => (int) $r['points'],
+				'flagIds'   => self::unpack_ids( isset( $r['flag_ids'] ) ? $r['flag_ids'] : '' ),
+				'stale'     => self::is_stale_row( $r ),
+				'gradedAt'  => $read ? (string) $r['graded_at'] : '',
+			);
 		}
 		return $out;
 	}

@@ -29,6 +29,16 @@ export default {
     // finished one — and the only thing that separates an honest all-clear from
     // an early one.
     optimizeGrading: { type: Number, default: 0 },
+    // How many graded pages were edited after they were read. Their rows STAY
+    // on this card — a verdict that predates an edit is still the last thing
+    // anybody measured — and each one is marked where it stands.
+    //
+    // ⚠️ This card used to lose the page instead. Fix one of the four things a
+    // page is flagged for, come back, and the whole page had gone: an all-clear
+    // about three issues still open in the editor, which came back the moment
+    // the sweep next ran. Out of date is a state a screen can say; missing
+    // only ever reads as good news.
+    optimizeRechecking: { type: Number, default: 0 },
     refreshing: { type: Boolean, default: false },
     liveConfig: { type: Object, default: () => ({}) },
     isLocal: { type: Boolean, default: false },
@@ -122,16 +132,39 @@ export default {
         const n = left.toLocaleString();
         return `Nothing flagged in the ${graded.toLocaleString()} read so far — still reading your content, ${n} ${left === 1 ? 'page has' : 'pages have'} not been looked at yet.`;
       }
+      // Everything has been read, but some of it was read before the owner's
+      // last edit. ⛔ Not an all-clear: the pages they just worked on are the
+      // ones this card has the least right to speak for.
+      const again = Number(this.optimizeRechecking || 0);
+      if (again > 0) {
+        const n = again.toLocaleString();
+        return `Nothing flagged in ${this.gradedScope} as ${graded === 1 ? 'it was' : 'they were'} last read. ${again === 1 ? 'One page you edited since is' : `${n} pages you edited since are`} being read again.`;
+      }
       // ⚠️ "post and page" was hardcoded, and stopped being true the moment a
       // site graded anything else: an all-clear that names two kinds of content
       // on a site with four is a claim about less than it measured. The scope
       // says what was actually read.
-      return `Everything published in ${this.gradedScope} is ready for AI to quote. Anything set aside is listed below.`;
+      // ⚠️ Not "ready for AI" alone. Most of these checks are what a search
+      // engine and a screen reader need as well, and a card that names one
+      // audience invites an owner to weigh the work against their opinion of
+      // that audience rather than against what it actually buys.
+      return `Everything published in ${this.gradedScope} reads well for an assistant, a search engine and a screen reader alike. Anything set aside is listed below.`;
     },
     // The owner has switched every content type off — checking is off, which is
     // not the same as clean. Only ever true when the server actually said so.
     checkingOff() {
       return !!(this.optimizeScope && this.optimizeScope.off);
+    },
+    // ⭐ When EVERY graded page is being read again there is nothing for a
+    // per-row mark to distinguish — and a mark on every row is not a signal, it
+    // is wallpaper. That is exactly the state after an upgrade that changes a
+    // check: the whole site is re-read at once. The header already says so in
+    // one place; the rows go quiet and get their marks back when only SOME of
+    // them are waiting, which is the case the mark exists for.
+    allBeingReadAgain() {
+      const again = Number(this.optimizeRechecking || 0);
+      const graded = Number(this.optimizeGraded || 0);
+      return again > 0 && graded > 0 && again >= graded;
     },
     // The kinds of content behind this card's numbers, written the way a person
     // would say them. Falls back to the old wording when the server has not sent
@@ -513,7 +546,8 @@ export default {
         <div class="ar-checkgroup__text">
           <h3 class="ar-checkgroup__name">Optimize Your Content</h3>
           <p class="ar-checkgroup__blurb">
-            Pages an answer engine would find harder to read or quote. Open one to fix it in the editor,
+            Pages that are harder to read, quote or credit — for an answer engine, and for the search
+            engine and screen reader that want the same things. Open one to fix it in the editor,
             or set aside anything that isn’t meant to be cited.
           </p>
         </div>
@@ -524,7 +558,7 @@ export default {
              not only in the all-clear line, which is invisible whenever there
              are issues to show. -->
         <span class="ar-checkgroup__count">
-          {{ optimizeGraded }} graded<template v-if="optimizeGrading > 0"> · {{ optimizeGrading }} still to read</template><template v-if="optimizeIgnored.length"> · {{ optimizeIgnored.length }} set aside</template>
+          {{ optimizeGraded }} graded<template v-if="optimizeRechecking > 0"> · {{ optimizeRechecking }} being read again</template><template v-if="optimizeGrading > 0"> · {{ optimizeGrading }} still to read</template><template v-if="optimizeIgnored.length"> · {{ optimizeIgnored.length }} set aside</template>
         </span>
       </div>
 
@@ -609,6 +643,24 @@ export default {
             <ul class="ar-optcheck__pages">
               <li v-for="p in issue.pages" :key="p.id" class="ar-optcheck__row">
                 <a :href="p.url" target="_blank" rel="noopener" class="ar-optcheck__page">{{ p.title }}</a>
+                <!-- ⭐ The mark that stops this row lying in either direction.
+                     You edited the page; this verdict was measured before that
+                     edit, and the sweep has not read it again yet. Dropping the
+                     row instead (what this card used to do) announced a fix
+                     nobody had checked; showing it unmarked would claim the
+                     complaint still stands.
+                     ⚠️ It said "RE-READING", which his eye caught immediately:
+                     beside a page title that reads as an instruction to the
+                     READER, and it never says who is doing the reading. The
+                     verb is ours, in the card's own vocabulary ("still to
+                     read", "graded"), and the tip carries the whole sentence
+                     for anyone who wants it — a two-word tag cannot hold a
+                     because-clause, and should not try. -->
+                <span
+                  v-if="p.stale && !allBeingReadAgain"
+                  class="ar-optcheck__pending"
+                  v-tip="'You edited this page after Agentimus last read it. What this row says was true of the earlier version — it is being read again now, usually within a minute.'"
+                >reading again</span>
                 <button
                   type="button"
                   class="ar-optcheck__aside"

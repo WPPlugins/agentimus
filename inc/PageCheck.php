@@ -56,6 +56,21 @@ final class PageCheck {
 	/** Flesch Reading Ease bands: at/above OK reads general-audience; below HARD
 	 *  is university-level prose. (English-only — the formula fits no other
 	 *  language, and the check says so instead of mis-grading.) */
+	/**
+	 * @var int Average words per sentence at or below which the sentences are
+	 *          NOT what is holding a page's reading ease down.
+	 *
+	 * ⭐ His catch, 2026-08-19, on a 798-word piece about Composer supply-chain
+	 * security: the row said "shorter sentences and plainer words" over prose
+	 * averaging 11 words a sentence. Half that advice could not be followed —
+	 * there was nothing to shorten — and advice you cannot act on teaches an
+	 * owner to skim the row. Measured on that page: sentences cost the score 11
+	 * points and the vocabulary cost it 180. Fifteen is where plain-English
+	 * guidance puts a normal sentence, and the Flesch term itself charges barely
+	 * a point per word — so at or under it, the sentences are not the story.
+	 */
+	const SENTENCE_PLAIN = 15;
+
 	const READING_EASE_OK   = 50;
 	const READING_EASE_HARD = 30;
 
@@ -108,6 +123,14 @@ final class PageCheck {
 		// description OF ITS OWN. That is true whatever the theme does — and a
 		// theme falling back to the post title describes the article, not the
 		// picture, so the advice holds there too.
+		// ⭐ …and what the THEME does with that description is read from the probe
+		// {@see ThemeImageProbe}, which asked the served page once, in cron, on
+		// this site's own theme. One option read here, no HTTP: the claim gets to
+		// be about the page a reader receives without any check ever fetching one.
+		$theme                   = ThemeImageProbe::data();
+		$stats['served_alt']     = null === $theme ? '' : (string) $theme['described'];
+		$stats['served_alt_bare'] = null === $theme ? '' : (string) $theme['bare'];
+
 		$stats['featured_alt']  = '';
 		$stats['featured_file'] = '';
 		if ( ! empty( $stats['featured'] ) ) {
@@ -253,7 +276,23 @@ final class PageCheck {
 	 * @return string
 	 */
 	public static function issue_label( $id ) {
-		$map = array(
+		$map = self::issue_labels();
+		$id  = (string) $id;
+		return isset( $map[ $id ] ) ? $map[ $id ] : $id;
+	}
+
+	/**
+	 * Every built-in check id, with the name of the problem it stands for.
+	 *
+	 * One map, two readers: the label lookup above, and {@see ruleset()}, which
+	 * needs the ID LIST and must not keep a second copy of it — a fingerprint
+	 * that can fall out of step with the checks it fingerprints is worse than
+	 * none, because it fails silently and in the safe-looking direction.
+	 *
+	 * @return array<string,string> id => problem name.
+	 */
+	public static function issue_labels() {
+		return array(
 			'words'          => __( 'Not enough substance yet', 'agentimus' ),
 			'summary'        => __( 'No opening summary', 'agentimus' ),
 			'evidence'       => __( 'Short on specifics', 'agentimus' ),
@@ -269,8 +308,87 @@ final class PageCheck {
 			'featured_alt'   => __( 'Featured image not described', 'agentimus' ),
 			'freshness'      => __( 'Getting stale', 'agentimus' ),
 		);
-		$id = (string) $id;
-		return isset( $map[ $id ] ) ? $map[ $id ] : $id;
+	}
+
+	/**
+	 * A fingerprint of WHAT THESE CHECKS ARE — the missing half of a stored grade.
+	 *
+	 * ⭐⭐ A grade is an answer to a question, and the store kept the answer while
+	 * forgetting the question. Adding a check, or moving a threshold, changed
+	 * what "worth fixing" means on every page — and nothing re-read anything,
+	 * because only a schema change or a content edit ever invalidated a verdict.
+	 * 1.37.0 escaped it by accident: the grade table was NEW in that release, so
+	 * every site was swept from empty. The next release to touch a check would
+	 * have shipped a site full of verdicts from the previous one, with no sign
+	 * that anything was out of date.
+	 *
+	 * ⭐ DERIVED, never hand-bumped. It is built from the two things that decide
+	 * what a check says — the set of check ids and the thresholds they judge
+	 * against — so adding, removing or re-tuning a check moves it by itself.
+	 * "Remember to bump the constant" is exactly the step that gets forgotten,
+	 * and forgetting it here is invisible: every screen keeps answering, in the
+	 * old checks' words.
+	 *
+	 * ⚠️ The class constants are read whole, on purpose. A new one is far more
+	 * likely to be a threshold than not, and the cost of being wrong is one
+	 * background re-read of content that keeps its verdicts on screen the entire
+	 * time — while the cost of missing a real change is a site quietly graded by
+	 * checks it no longer runs.
+	 *
+	 * ⛔ Never store the labels. Words are translated at read time; a site that
+	 * switches language must not need re-grading to be legible.
+	 *
+	 * @return string 12 hex characters — short enough for a column, wide enough
+	 *                that no two check sets meet by accident.
+	 */
+	public static function ruleset() {
+		// ⚠️ Keyed on the filter's answer rather than memoised outright: an
+		// add-on registering its checks late would otherwise be told the
+		// fingerprint it changed, from before it changed it. The reflection and
+		// the hash — the only parts worth caching — still run once per answer.
+		static $cache = array();
+		static $own   = null;
+
+		if ( null === $own ) {
+			$ids = array_keys( self::issue_labels() );
+			sort( $ids );
+
+			// Every threshold this class judges by, name and value, in a stable order.
+			$constants = ( new \ReflectionClass( __CLASS__ ) )->getConstants();
+			ksort( $constants );
+			$scalars = array();
+			foreach ( $constants as $name => $value ) {
+				if ( is_scalar( $value ) ) {
+					$scalars[] = $name . '=' . ( is_bool( $value ) ? (int) $value : (string) $value );
+				}
+			}
+			$own = implode( ',', $ids ) . '|' . implode( ',', $scalars );
+		}
+
+		/**
+		 * Add to the fingerprint of the check set.
+		 *
+		 * An add-on appending checks through `agentimus_page_checks` changes what
+		 * a grade MEANS, and this is how it says so — returning a new string
+		 * re-reads the site under the new checks. ⛔ It must be stable between
+		 * requests: a value that changes on every call would re-grade for ever.
+		 *
+		 * @param string $extra Anything else that decides what the checks say.
+		 */
+		// ⭐ WHAT THE THEME DOES IS PART OF THE RULE. The featured-image check
+		// judges the served page through {@see ThemeImageProbe}, so a theme
+		// switch — or an accessibility plugin that starts supplying alt text —
+		// changes what that check says about every page on the site. Folding the
+		// probe's answer in here is what sends those pages back to be read: fix
+		// your theme and the old complaints clear themselves, instead of standing
+		// until somebody edits each post.
+		$extra = ThemeImageProbe::signature() . '|' . (string) apply_filters( 'agentimus_page_ruleset', '' );
+		if ( isset( $cache[ $extra ] ) ) {
+			return $cache[ $extra ];
+		}
+
+		$cache[ $extra ] = substr( md5( $own . '|' . $extra ), 0, 12 );
+		return $cache[ $extra ];
 	}
 
 	/**
@@ -822,7 +940,27 @@ final class PageCheck {
 			: __( 'college-level prose', 'agentimus' );
 		// floor, not round: a 49.5 must never display as "score 50" on a warn row
 		// — the number shown should stay below the pass bar the row failed.
-		$detail = sprintf( /* translators: 1: Flesch score, 2: difficulty band. */ __( 'Reading-ease score %1$d — %2$s. Shorter sentences and plainer words make passages easier for AI assistants to lift and for readers to trust.', 'agentimus' ), (int) floor( $familiar ), $band );
+		// ⭐ WHICH HALF is holding the score down. Flesch has two terms — sentence
+		// length and word length — and telling an author to shorten sentences
+		// that already average eleven words is advice with nothing behind it.
+		$sentences = (int) ( isset( $s['sentences'] ) ? $s['sentences'] : 0 );
+		$prose     = (int) ( isset( $s['prose_words'] ) ? $s['prose_words'] : 0 );
+		$per       = $sentences > 0 ? (int) round( $prose / $sentences ) : 0;
+
+		$detail = ( $per > 0 && $per <= self::SENTENCE_PLAIN )
+			? sprintf(
+				/* translators: 1: Flesch score, 2: difficulty band, 3: average words per sentence. */
+				__( 'Reading-ease score %1$d — %2$s. Your sentences are already short (%3$d words on average), so it is the vocabulary carrying this: plainer words, where the subject allows them, make passages easier for AI assistants to lift and for readers to trust.', 'agentimus' ),
+				(int) floor( $familiar ),
+				$band,
+				$per
+			)
+			: sprintf(
+				/* translators: 1: Flesch score, 2: difficulty band. */
+				__( 'Reading-ease score %1$d — %2$s. Shorter sentences and plainer words make passages easier for AI assistants to lift and for readers to trust.', 'agentimus' ),
+				(int) floor( $familiar ),
+				$band
+			);
 		$heavy  = isset( $s['heavy_words'] ) ? array_slice( array_keys( (array) $s['heavy_words'] ), 0, 3 ) : array();
 		if ( $heavy ) {
 			$detail .= ' ' . sprintf(
@@ -1596,7 +1734,58 @@ final class PageCheck {
 		$file = (string) ( isset( $s['featured_file'] ) ? $s['featured_file'] : '' );
 		$name = '' !== $file ? self::quoted( $file ) : __( 'the featured image', 'agentimus' );
 
+		// What the SERVED page does with a description — for pages that have one,
+		// and for pages that don't. Empty means nobody has looked, and every
+		// branch below falls back to the claim that needs no fetch.
+		$served_described = (string) ( isset( $s['served_alt'] ) ? $s['served_alt'] : '' );
+		$served_bare      = (string) ( isset( $s['served_alt_bare'] ) ? $s['served_alt_bare'] : '' );
+
+		// ⭐⭐ THE FALSE PASS. The owner wrote a description, and their theme
+		// serves the article's title instead — so the picture reaches every
+		// assistant and screen reader undescribed while the media library looks
+		// perfect. Nothing could see this until the page itself was read.
+		if ( '' !== $alt && ThemeImageProbe::USES_TITLE === $served_described ) {
+			return self::row(
+				'featured_alt',
+				__( 'Featured image not described', 'agentimus' ),
+				'warn',
+				sprintf(
+					/* translators: %s: the image file name, quoted. */
+					__( 'You described %s, but your theme serves the post title as the description instead — it does not use the media library’s alt text at all. The description you wrote never reaches a reader. This is a theme fix, not a content one.', 'agentimus' ),
+					$name
+				)
+			);
+		}
+
 		if ( '' === $alt ) {
+			// The picture has no description of its own. What that MEANS on the
+			// page depends on the theme, and now we know which case this is.
+			if ( ThemeImageProbe::USES_NOTHING === $served_bare ) {
+				return self::row(
+					'featured_alt',
+					__( 'Featured image not described', 'agentimus' ),
+					'fail',
+					sprintf(
+						/* translators: %s: the image file name, quoted. */
+						__( '%s reaches readers with no description at all: your theme was checked on one of this site’s own pages and it prints an empty alt where a picture has none of its own. Add alt text in the media library; assistants, screen readers and image search all rely on it.', 'agentimus' ),
+						$name
+					)
+				);
+			}
+			if ( ThemeImageProbe::USES_TITLE === $served_bare ) {
+				return self::row(
+					'featured_alt',
+					__( 'Featured image not described', 'agentimus' ),
+					'warn',
+					sprintf(
+						/* translators: %s: the image file name, quoted. */
+						__( '%s has no description of its own, so your theme stands the post title in its place — which describes the article, not the picture. Add alt text in the media library and the theme will use it.', 'agentimus' ),
+						$name
+					)
+				);
+			}
+			// Nobody has read the served page yet: the narrowed claim, which is
+			// true whatever the theme turns out to do.
 			return self::row(
 				'featured_alt',
 				__( 'Featured image not described', 'agentimus' ),
@@ -1622,7 +1811,18 @@ final class PageCheck {
 			);
 		}
 
-		return self::row( 'featured_alt', $label, 'pass', __( 'The featured image carries its own description.', 'agentimus' ) );
+		// Described, and — where the page has been read — described where it
+		// counts. The second sentence is only added when it was actually checked;
+		// a pass that claims more than was measured is the fault this whole probe
+		// exists to end.
+		return self::row(
+			'featured_alt',
+			$label,
+			'pass',
+			ThemeImageProbe::USES_LIBRARY === $served_described
+				? __( 'The featured image carries its own description, and this site’s pages serve it.', 'agentimus' )
+				: __( 'The featured image carries its own description.', 'agentimus' )
+		);
 	}
 
 	private static function check_featured_image( array $s ) {
