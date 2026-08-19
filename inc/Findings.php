@@ -529,7 +529,11 @@ final class Findings {
 					__( '%d pages are splitting one search', 'agentimus' ),
 					$n
 				),
-				__( 'They all appear for the same search — none of them wins the click.', 'agentimus' ),
+				// ⛔ NOT "none of them wins the click" — the card this row opens
+				// crowns a winner, by clicks then position, and states the rule.
+				// A front door contradicting the screen behind it teaches an
+				// owner to trust neither.
+				__( 'The engine shows one of them at a time, so they take turns — and the weaker turns cost clicks.', 'agentimus' ),
 				array(
 					sprintf(
 						/* translators: 1: the search query, 2: formatted impression count, 3: formatted click count. */
@@ -1043,6 +1047,23 @@ final class Findings {
 					'agentimus'
 				),
 				number_format_i18n( (int) $tally['grading'] )
+			);
+		}
+		// ⚠️ THE OTHER HALF OF THE SAME HONESTY, and the one that was missing.
+		// `grading` is content nobody has read; this is content read under an
+		// older set of checks and queued to be read again — on his site the
+		// evening this shipped, 49 of 89. Both make the number above a moving
+		// one, and only one of them was saying so.
+		if ( $tally['rechecking'] > 0 ) {
+			$points[] = sprintf(
+				/* translators: %s: how many pages are being read again. */
+				_n(
+					'Reading %s page again after a change, so this number may move.',
+					'Reading %s pages again after a change, so this number may move.',
+					(int) $tally['rechecking'],
+					'agentimus'
+				),
+				number_format_i18n( (int) $tally['rechecking'] )
 			);
 		}
 

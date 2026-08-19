@@ -1418,6 +1418,7 @@ final class Registrar {
 					),
 					'page'   => self::i( '1-based page number. Defaults to 1; `total` and `per` say how many pages exist.' ),
 					'per'    => self::i( 'Rows per page (default 20, capped at 30).' ),
+					'issue'  => self::s( 'Only pages flagging ONE check — the id from a row’s `issues[].id`, or from read-readiness’s `content[].id` (e.g. "featured_alt"). This is how you walk the pages behind "60 items flag Featured image not described" instead of paging the whole list and re-deriving which sixty. `total` then counts the narrowed set while `counts` still describes the whole bucket — the two disagree on purpose, and `issueLabel` names what the narrowing is. ⛔ An id no check owns matches nothing and returns an empty list; it never silently widens back to everything.' ),
 				),
 				'additionalProperties' => false,
 				// ⚠️ EVERY parameter here is optional, which makes "no input at all"
@@ -1485,6 +1486,8 @@ final class Registrar {
 							'setAside' => self::i( 'Pages the owner excused.' ),
 						)
 					),
+					'issue'        => self::s( 'The check id this list was narrowed to, or empty for the whole bucket. Echoed back so a caller paging through can be sure it is still walking the same set.' ),
+					'issueLabel'   => self::s( 'That check’s problem name in the site’s language ("Featured image not described"), or empty. ⭐ It is why `total` can be smaller than `counts.fixable` without the two contradicting each other.' ),
 					'grading'      => self::i( 'Published pages the sweep has NEVER read. Above zero means this ranking covers part of the site — say so rather than presenting it as the whole.' ),
 					'rechecking'   => self::i( 'Pages read, then edited by the owner. They keep their place with `stale` true; the sweep re-reads them within about a minute.' ),
 					'noSearchData' => self::i( 'How many pages no search engine has reported yet. Their `coverage` is empty for want of a search, not for want of quality — normal for recent posts, and normal for a whole site while a source is still working through it.' ),
@@ -1510,7 +1513,8 @@ final class Registrar {
 				return $worklist->issues(
 					isset( $in['filter'] ) ? (string) $in['filter'] : 'fixable',
 					isset( $in['page'] ) ? (int) $in['page'] : 1,
-					isset( $in['per'] ) ? (int) $in['per'] : 0
+					isset( $in['per'] ) ? (int) $in['per'] : 0,
+					isset( $in['issue'] ) ? (string) $in['issue'] : ''
 				);
 			},
 			$manage
@@ -2768,6 +2772,15 @@ final class Registrar {
 					)
 				),
 				'graded'     => self::i( 'How many published items the citability grade covers. Which CONTENT TYPES those are is in `scope.graded` — never assume posts and pages; a site can grade Pages and Docs, or have switched Posts off entirely. The WHOLE site, not a sample — it was the 25 most recently edited until 1.37.0.' ),
+				'unanswered' => self::i( 'How many published pages are worth fixing for a reason `content` CANNOT show — their words do not answer the search they are found for, which is not a content check and so appears in no group above. ⛔ Never add this to `flagged`: different measurements over different populations. read-content-issues lists these rows (an empty `issues` with a `coverage` of "barely" or "missing").' ),
+				'cron'       => self::obj(
+					array(
+						'lastRun' => self::i( 'Unix time when WordPress’s own scheduled-job pass last reached this plugin. 0 = never seen.' ),
+						'due'     => self::i( 'How many of this plugin’s scheduled jobs are past their time right now.' ),
+						'overdue' => array( 'type' => 'boolean', 'description' => self::s( 'TRUE when jobs are due AND the pass has not been seen for hours — this site’s background work is not running, usually a host blocking the loopback request to /wp-cron.php. ⛔ Never read a stalled count (`grading`, `rechecking`) as a promise on such a site: nothing is coming to move it unless somebody opens wp-admin.' ) ),
+					)
+				),
+				'flagged'    => self::i( 'How many of the `graded` pages carry at least one content issue — PAGES, one each, however many issues a page has. ⛔ Never add up the `content` group counts to get this: the groups overlap, so a page failing three checks is counted three times; and never take the largest group either, which is this number’s FLOOR. `graded` minus this is how many were read and found clean.' ),
 				'grading'    => self::i( 'How many published pages have NEVER been read. Above zero means `graded` and `content` describe part of the site, not all of it.' ),
 				'rechecking' => self::i( 'How many of the `graded` pages were edited after they were read. Their rows stay in `content`, each marked `stale`, and the sweep re-reads them within about a minute. ⛔ Never report a page here as fixed: its verdict describes the draft before the owner’s last save, which is exactly the edit they are asking about.' ),
 				'scope'      => self::obj(

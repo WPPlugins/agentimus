@@ -14,6 +14,16 @@ export default {
     optimize: { type: Array, default: () => [] }, // Content worklist behind the Optimized rung.
     optimizeIgnored: { type: Array, default: () => [] }, // Pages set aside as "not cited content".
     optimizeGraded: { type: Number, default: 0 }, // How many pages were actually graded.
+    // How many of those actually carry an issue. ⛔ NOT derivable from the issue
+    // groups on this card: they overlap, so their sum counts a page once per
+    // issue and their largest counts it once. The store knows; this is it.
+    optimizeFlagged: { type: Number, default: 0 },
+    // Pages worth fixing for something this card does not measure — their words
+    // do not answer the search they are found for.
+    optimizeUnanswered: { type: Number, default: 0 },
+    // Whether this site's scheduled work is actually running. Every count on
+    // this card is a promise that something in the background will move it.
+    cron: { type: Object, default: null },
     // { graded: [...labels], notGraded: [...labels] } — what this card's numbers
     // cover, and what the site checks without grading.
     //
@@ -70,36 +80,74 @@ export default {
       const status = ['fail', 'warn'].find((s) => this.groups.some((g) => g.status === s)) || 'pass';
       return { pass, total, status };
     },
-    // Total page-fixes across the content worklist (a page with two issues is two fixes).
-    optimizeTotal() {
-      return this.optimize.reduce((n, i) => n + Number(i.count || 0), 0);
-    },
     // The issue affecting the most pages — the one worth naming in a summary.
     optimizeTopIssue() {
       return this.optimize.reduce((top, i) => (!top || Number(i.count || 0) > Number(top.count || 0) ? i : top), null);
     },
-    // "Up to N", not a sum: one page can carry several issues, so adding the
-    // counts would claim more pages than the site has. The largest single count
-    // is the only figure that is certainly true of real pages.
+    // ⚠️ HIS SCREEN, 2026-08-19: this read "up to 65 of your 103 graded pieces"
+    // while 84 of them carried a flag. Summing the issue groups was rightly
+    // rejected — one page can carry three — but the largest group was then
+    // printed as a CEILING, and it is the floor: every page in the second group
+    // that is not in the first is one more page with something wrong. The store
+    // counts the pages; this prints that count and nothing derived.
     optimizeSummary() {
       const top = this.optimizeTopIssue;
       if (!top) return '';
       const kinds = this.optimize.length;
-      const pages = Number(top.count || 0);
       const graded = Number(this.optimizeGraded || 0);
+      const flagged = Number(this.optimizeFlagged || 0);
+      // The fallback is a FLOOR and says so — a payload built before this number
+      // existed must not go back to claiming a ceiling it never measured.
+      const pages = flagged || Number(top.count || 0);
+      const floor = flagged ? '' : 'at least ';
       // "Pieces", not "pages" — the graded sample is posts, pages and anything
       // else published (same wording as the finding this mirrors).
-      const scope = graded ? `up to ${pages} of your ${graded} graded pieces` : `${pages} ${pages === 1 ? 'piece' : 'pieces'}`;
+      const scope = graded ? `${floor}${pages} of your ${graded} graded pieces` : `${floor}${pages} ${pages === 1 ? 'piece' : 'pieces'}`;
       const verb = pages === 1 ? 'has' : 'have';
       // ⚠️ "There's 8 kinds of issue" — the verb has to agree with the count,
       // not sit fixed in the template. Caught in a screenshot, which is where
       // copy bugs finally become visible.
       const kindsPart = kinds === 1 ? `There's one kind of issue` : `There are ${kinds} kinds of issue`;
+      // ⛔ NOT "have something worth fixing". Those are the front door's words
+      // for a bigger number — every page needing an edit AND every page whose
+      // words do not answer its search — and this card counts only the first.
+      // One phrase over two different counts on two screens is how somebody
+      // fixes the thing this card asked for, watches the page leave, and finds
+      // it still listed as worth fixing next door. {@see notCountedHere}
       // ⚠️ "across your content", not "across your recent posts and pages". The
       // grade is read from the store now and covers every published article-like
       // page; the old wording described a 25-post recency sample and stayed on
       // screen after the measurement underneath it had stopped being one.
-      return `${kindsPart} across your content — ${scope} ${verb} something worth fixing. The most common is “${top.label}”.`;
+      return `${kindsPart} across your content — ${scope} ${verb} one of them. The most common is “${top.label}”.`;
+    },
+    // Said plainly, and only when it is true of this site.
+    //
+    // ⭐ It names what is happening INSTEAD, because something is: the reading
+    // now happens while the owner is in the admin. A warning with no "and so"
+    // reads as a dead end, and this one has an answer — it is just slower than
+    // a working host, and it stops when they log out.
+    cronStalled() {
+      if (!this.cron || !this.cron.overdue) return '';
+      const left = Number(this.optimizeGrading || 0) + Number(this.optimizeRechecking || 0);
+      if (!left) return '';
+      const pages = `${left.toLocaleString()} ${left === 1 ? 'page' : 'pages'}`;
+      // ⛔ NOT "your host isn't running background jobs". We can prove the jobs
+      // have not run; we cannot prove WHY, and on a cached site the likeliest
+      // reason is that a cache hit never runs PHP, so nothing checks the queue.
+      // Blaming the host for that would be a guess printed as a finding.
+      return `Scheduled jobs haven’t run on this site for a while, so Agentimus is doing the reading itself while you’re signed in — ${pages} left.`;
+    },
+    // ⭐⭐ THE HALF THIS CARD CANNOT SHOW, said out loud and pointed at.
+    // A page whose only problem is that it does not answer its search has no
+    // content issue, so it is in none of the groups here — it is simply absent,
+    // which is exactly what it looks like from the outside: fixed. His words,
+    // 2026-08-19: "I didn't fix that search issue, so why doesn't Readiness
+    // show me?" It never did; it only ever showed content issues, and never
+    // said so.
+    notCountedHere() {
+      const n = Number(this.optimizeUnanswered || 0);
+      if (!n) return '';
+      return `${n} more ${n === 1 ? 'page is' : 'pages are'} worth fixing for a different reason — ${n === 1 ? 'its words do' : 'their words do'} not answer the search ${n === 1 ? 'it is' : 'they are'} found for. That is not a content check, so ${n === 1 ? 'it is' : 'they are'} on Your Content rather than here.`;
     },
     // The all-clear, and it has to be careful about WHAT it is clearing.
     //
@@ -561,6 +609,12 @@ export default {
           {{ optimizeGraded }} graded<template v-if="optimizeRechecking > 0"> · {{ optimizeRechecking }} being read again</template><template v-if="optimizeGrading > 0"> · {{ optimizeGrading }} still to read</template><template v-if="optimizeIgnored.length"> · {{ optimizeIgnored.length }} set aside</template>
         </span>
       </div>
+      <!-- ⚠️ The counts above promise that something is coming to move them. On
+           a host that blocks WordPress's own background jobs nothing is, and a
+           card that keeps counting in silence is the frozen number he sat in
+           front of for an evening. It only appears when both halves are true:
+           work is due AND the jobs are demonstrably not running. -->
+      <p v-if="cronStalled" class="ar-checkgroup__note">{{ cronStalled }}</p>
 
       <!-- The summary IS the card now. This list used to be nine rows deep, each
            unfolding its own pages, with the set-aside ledger below it — so
@@ -609,6 +663,7 @@ export default {
            fuller screen, so all three read as one gesture. -->
       <div v-if="optimize.length" class="ar-optsum">
         <p class="ar-optsum__lead">{{ optimizeSummary }}</p>
+        <p v-if="notCountedHere" class="ar-optsum__elsewhere">{{ notCountedHere }}</p>
         <button type="button" class="ar-linkbtn" @click="$emit('navigate', { tab: 'findings', anchor: 'ar-work' })">
           Work through them page by page
           <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4" /></svg>
@@ -640,38 +695,33 @@ export default {
               >{{ busyIssue === issue.id ? 'Setting aside…' : 'Set All Aside' }}</button>
             </div>
             <small>{{ issue.why }}</small>
-            <ul class="ar-optcheck__pages">
-              <li v-for="p in issue.pages" :key="p.id" class="ar-optcheck__row">
-                <a :href="p.url" target="_blank" rel="noopener" class="ar-optcheck__page">{{ p.title }}</a>
-                <!-- ⭐ The mark that stops this row lying in either direction.
-                     You edited the page; this verdict was measured before that
-                     edit, and the sweep has not read it again yet. Dropping the
-                     row instead (what this card used to do) announced a fix
-                     nobody had checked; showing it unmarked would claim the
-                     complaint still stands.
-                     ⚠️ It said "RE-READING", which his eye caught immediately:
-                     beside a page title that reads as an instruction to the
-                     READER, and it never says who is doing the reading. The
-                     verb is ours, in the card's own vocabulary ("still to
-                     read", "graded"), and the tip carries the whole sentence
-                     for anyone who wants it — a two-word tag cannot hold a
-                     because-clause, and should not try. -->
+            <!-- ⭐⭐ ONE example and a way in, NOT a window onto the list.
+                 This used to print six pages under "Showing 6 of 60", which is
+                 an arbitrary slice of somebody's work and a second, poorer copy
+                 of Your Content — no ranking by what a fix is worth, no search
+                 context, no paging, and a duplicate Set aside on every row. The
+                 count is the diagnosis and belongs here; the pages belong in the
+                 one list built for working through pages, now narrowed to this
+                 check. The example keeps the group about real content rather
+                 than a number, and is the short way in when you only want one. -->
+            <div class="ar-optcheck__go">
+              <template v-if="issue.pages.length">
+                <a :href="issue.pages[0].url" target="_blank" rel="noopener" class="ar-optcheck__page">{{ issue.pages[0].title }}</a>
                 <span
-                  v-if="p.stale && !allBeingReadAgain"
+                  v-if="issue.pages[0].stale && !allBeingReadAgain"
                   class="ar-optcheck__pending"
                   v-tip="'You edited this page after Agentimus last read it. What this row says was true of the earlier version — it is being read again now, usually within a minute.'"
                 >reading again</span>
-                <button
-                  type="button"
-                  class="ar-optcheck__aside"
-                  :disabled="busyIgnore === p.id"
-                  @click="setAside(p, true)"
-                >Set Aside</button>
-              </li>
-            </ul>
-            <p v-if="issue.pages.length < issue.count" class="ar-optcheck__more">
-              Showing {{ issue.pages.length }} of {{ issue.count }}.
-            </p>
+              </template>
+              <button
+                type="button"
+                class="ar-linkbtn ar-optcheck__all"
+                @click="$emit('navigate', { tab: 'findings', anchor: 'ar-work', issue: { id: issue.id, label: issue.label, count: issue.count } })"
+              >
+                {{ issue.count === 1 ? 'Show me that page' : `Show me all ${issue.count}` }}
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4" /></svg>
+              </button>
+            </div>
           </div>
         </li>
       </ul>

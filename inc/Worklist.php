@@ -254,10 +254,16 @@ final class Worklist {
 		return array_merge(
 			Grades::counts( $types, $aside ),
 			Grades::fixable_split( $types, $aside ),
-			// ⚠️ The tally's honesty about itself: until the sweep has finished,
-			// `fixable` is a count over PART of the site. A caller that prints
-			// the number without this one is making the finished claim.
-			array( 'grading' => Grades::remaining( $types ) )
+			// ⚠️ The tally's honesty about itself, BOTH HALVES. `grading` is
+			// content nobody has read; `rechecking` is content read under an
+			// older set of checks and queued to be read again. Either one means
+			// `fixable` is a count that will move, and a caller printing the
+			// number without them is making the finished claim. ⛔ Both exclude
+			// the set-aside, like every count they stand beside.
+			array(
+				'grading'    => Grades::remaining( $types ),
+				'rechecking' => Grades::rechecking( $types, false, $aside ),
+			)
 		);
 	}
 
@@ -384,7 +390,7 @@ final class Worklist {
 	 * @param int    $per    Rows per page.
 	 * @return array
 	 */
-	public function page( $filter, $page = 1, $per = self::PER_PAGE ) {
+	public function page( $filter, $page = 1, $per = self::PER_PAGE, $issue = '' ) {
 		$filter = in_array( $filter, array( 'fixable', 'clear', 'setAside' ), true ) ? $filter : 'fixable';
 		// ⚠️ A missing or zero size means "use the normal page size", NOT "one
 		// row". Clamping with max(1, …) turned an absent parameter into a
@@ -395,7 +401,16 @@ final class Worklist {
 
 		$types = $this->post_types();
 		$aside = $this->set_aside_ids();
-		$slice = Grades::page( $filter, $types, $aside, $page, $per );
+		// ⭐ A check id narrows the SAME query rather than fetching a bundle of
+		// ids: the by-issue card can name sixty pages and this walks them twenty
+		// at a time, ranked and paged like every other view of this list.
+		// ⛔ Passed through UNVALIDATED on purpose. An id nothing flags matches
+		// no rows, so a bad one empties the list — the safe direction. Dropping
+		// it instead would widen the list back to the whole bucket while the
+		// screen still said "sixty pages flagged X", which is the failure that
+		// looks like success. The doors that take it from outside answer 400
+		// for an id no check owns.
+		$slice = Grades::page( $filter, $types, $aside, $page, $per, (string) $issue );
 
 		$search = $this->search_by_post();
 		// Both engines, read once for the whole page rather than once per row.
@@ -413,6 +428,13 @@ final class Worklist {
 			'items'        => $items,
 			'counts'       => Grades::counts( $types, $aside ),
 			'filter'       => $filter,
+			// ⚠️ WHAT THIS LIST IS, when it is not all of it. `counts` describes
+			// the whole bucket and `total` describes these rows — while an issue
+			// filter is on the two disagree ON PURPOSE, and this is the only
+			// thing that explains the gap. Sixty rows under a chip reading 68
+			// with nothing saying why is the same contradiction in a new place.
+			'issue'        => (string) $issue,
+			'issueLabel'   => '' === (string) $issue ? '' : PageCheck::issue_label( (string) $issue ),
 			'page'         => $page,
 			'per'          => $per,
 			'total'        => (int) $slice['total'],
@@ -425,7 +447,12 @@ final class Worklist {
 			// payload, so its verdict is current; the RANK and the tab counts are
 			// read from the store, which for a page edited since it was swept
 			// still describes the earlier draft.
-			'rechecking'   => Grades::rechecking( $types ),
+			// ⚠️ NOT SET-ASIDE, like every count beside it. A page the owner
+			// excused is out of `counts` and out of the rows, so counting it as
+			// "being read again" describes a population nothing else on this
+			// payload measures — the arithmetic that read "75 graded · 86 being
+			// read again" on his card, one screen along.
+			'rechecking'   => Grades::rechecking( $types, false, $aside ),
 			'noSearchData' => Grades::without_search( $types ),
 			'searchState'  => $this->search_state(),
 			'engine'       => $this->engine_label(),
@@ -465,7 +492,7 @@ final class Worklist {
 	 * @param int    $per    Rows per page.
 	 * @return array
 	 */
-	public function issues( $filter, $page = 1, $per = self::PER_PAGE ) {
+	public function issues( $filter, $page = 1, $per = self::PER_PAGE, $issue = '' ) {
 		$filter = in_array( $filter, array( 'fixable', 'clear', 'setAside' ), true ) ? $filter : 'fixable';
 		// Same clamp as the screen: absent means "the normal page size", never one row.
 		$per    = (int) $per > 0 ? min( self::MAX_ITEMS, (int) $per ) : self::PER_PAGE;
@@ -473,7 +500,10 @@ final class Worklist {
 
 		$types  = $this->post_types();
 		$aside  = $this->set_aside_ids();
-		$slice  = Grades::page( $filter, $types, $aside, $page, $per );
+		// ⭐ The same narrowing the owner's screen gets. An assistant told "60
+		// pages flag Featured image not described" could only walk the whole
+		// list and re-derive which sixty; now it asks for them.
+		$slice  = Grades::page( $filter, $types, $aside, $page, $per, (string) $issue );
 		$stored = Grades::stored( $slice['ids'] );
 		$search = $this->search_by_post();
 		$engine = $this->engine_label();
@@ -539,8 +569,20 @@ final class Worklist {
 			'per'          => $per,
 			'total'        => (int) $slice['total'],
 			'counts'       => Grades::counts( $types, $aside ),
+			// ⚠️ WHAT THIS LIST IS, when it is not all of it. `counts` describes
+			// the whole bucket and `total` describes the rows — the two disagree
+			// on purpose while an issue filter is on, and this is the only thing
+			// that explains the gap. A screen showing 60 rows under a chip
+			// reading 68 with nothing saying why is the contradiction again.
+			'issue'        => (string) $issue,
+			'issueLabel'   => '' === (string) $issue ? '' : PageCheck::issue_label( (string) $issue ),
 			'grading'      => Grades::remaining( $types ),
-			'rechecking'   => Grades::rechecking( $types ),
+			// ⚠️ NOT SET-ASIDE, like every count beside it. A page the owner
+			// excused is out of `counts` and out of the rows, so counting it as
+			// "being read again" describes a population nothing else on this
+			// payload measures — the arithmetic that read "75 graded · 86 being
+			// read again" on his card, one screen along.
+			'rechecking'   => Grades::rechecking( $types, false, $aside ),
 			'noSearchData' => Grades::without_search( $types ),
 			'engine'       => $engine,
 			'types'        => array_values( $types ),
@@ -1155,6 +1197,15 @@ final class Worklist {
 			'coverage' => $cov,
 			'flags'    => array_slice( $flags, 0, self::MAX_FLAGS ),
 			'moreFlags' => max( 0, count( $flags ) - self::MAX_FLAGS ),
+			// ⭐ The ids behind those labels, WHOLE — never the three the row
+			// shows. A screen narrowed to one check has to be able to tell that
+			// a row no longer carries it, and testing the visible labels would
+			// call a page fixed because its fourth flag was the one hidden
+			// behind "+2 more".
+			// ⚠️ From THIS render, not from the store: a page fixed a minute ago
+			// is already clean here while the stored verdict still says
+			// otherwise, which is exactly the moment the owner is looking.
+			'flagIds'  => array_values( (array) $summary['ids'] ),
 			'setAside' => (bool) $aside,
 			'stake'    => $this->stake( $focus, $cov ),
 		);
@@ -1176,8 +1227,11 @@ final class Worklist {
 				// as gradeable-for-quoting. Nothing read it wrongly (every query
 				// filters by type first), but a stored fact that is not true is
 				// a trap for whoever reads it next.
-				'gradeable' => in_array( (string) $post->post_type, Gradeability::post_types(), true )
-					&& Gradeability::is_gradeable( $post, array() ),
+				// ⭐ Asked through the shared predicate, because the substance
+				// check now reads the same answer: the column the score is
+				// averaged over and the flag the worklist prints must not be
+				// able to disagree about whether a page is an article.
+				'gradeable' => Gradeability::is_graded_for_quoting( $post ),
 			);
 		}
 

@@ -103,7 +103,7 @@ export default {
       // Which tab and page the list is currently showing. Held here, not in the
       // panel, because the panel asks the App to fetch and the two must agree
       // about what was asked for.
-      worklistWhere: { filter: 'fixable', page: 1 },
+      worklistWhere: { filter: 'fixable', page: 1, issue: '' },
       worklistPreview: this.boot.worklistPreview || { published: 0, withSearch: 0, setAside: 0, searchState: '' },
       worklistLoaded: false,
       // When the list was read, and whether something has probably changed
@@ -158,6 +158,9 @@ export default {
       logPreset: null,
       // { pages: [id], seq } — the subset a finding asked the worklist to show.
       workPick: null,
+      // Which check the worklist is narrowed to, if any: { id, label, count }.
+      // Null is the whole bucket.
+      workIssue: null,
       // The Visibility screen's current view — announced by the panel, so
       // screen-mates can seat themselves on the right one (the two search
       // cards ride the Search view, whose id stays 'performance'; the two
@@ -321,10 +324,18 @@ export default {
     optimizeWork() {
       return (this.aeo && this.aeo.content) || [];
     },
-    // Total page-fixes across it (a page with two issues is two fixes) — the
-    // rung row's "N to fix" chip, since the Next line only names the top issue.
+    // ⛔⛔ HIS CATCH, 2026-08-20: the rug's "N to fix" chip. This SUMMED the
+    // issue groups, which is the one thing Score.php says never to do — "the
+    // groups overlap, so their sum counts a page once per issue and their
+    // maximum counts it once". On wpftest it printed 119 while 100 pages
+    // carried a flag and those pages held 152 flags between them: not the
+    // pages, not the fixes, but the sum of the groups the card happens to
+    // list, which is a number nobody can reconcile with anything on screen.
+    // ⭐ It reads the store's own page count now — measured in the same query
+    // as the score beside it, so the chip and the Optimize card cannot
+    // disagree. THE LAW: two surfaces counting the same thing read ONE count.
     optimizeTotal() {
-      return this.optimizeWork.reduce((n, i) => n + Number(i.count || 0), 0);
+      return Number((this.aeo && this.aeo.flagged) || 0);
     },
     // Pages the owner set aside as "not cited content" (excluded from grading).
     optimizeIgnored() {
@@ -945,7 +956,7 @@ export default {
       // A new journey ends any anchor-hold from the previous one — two
       // correctors aiming at different targets would fight over the viewport.
       if (this._unHold) this._unHold();
-      let { tab, anchor, view, log, ai, pages, open } = typeof target === 'string' ? { tab: target } : target || {};
+      let { tab, anchor, view, log, ai, pages, open, issue } = typeof target === 'string' ? { tab: target } : target || {};
       // A finding whose answer lives in a dialog opens it on arrival. Scrolling
       // somebody to the card that holds the control and leaving them to find a
       // 28px gear is a button that stops one step short of what it said.
@@ -990,6 +1001,14 @@ export default {
       if (pages && pages.length) {
         this._logSeq = (this._logSeq || 0) + 1;
         this.workPick = { pages, seq: this._logSeq };
+      }
+      // A by-issue group handing over its whole set. ⭐ Not a bundle of ids like
+      // a finding does: the server narrows the same query, so sixty pages arrive
+      // ranked and paged exactly like every other view of this list — a bundle
+      // caps at thirty and re-reads every page to build them.
+      if (issue && issue.id) {
+        this.workIssue = { ...issue };
+        this.loadWorklist({ filter: 'fixable', page: 1, issue: issue.id });
       }
       const sameTab = tab && this.tab === tab;
       if (tab) this.tab = tab;
@@ -1408,13 +1427,25 @@ export default {
     async loadWorklist(where) {
       const filter = (where && where.filter) || this.worklistWhere.filter;
       const page = (where && where.page) || 1;
+      // ⚠️ Carried EXPLICITLY, and cleared by passing an empty string — not by
+      // omitting it. A narrowing that survives because nobody mentioned it is
+      // how a list ends up showing one check's pages under the whole bucket's
+      // chips, which is the contradiction this feature exists to avoid.
+      const issue = where && 'issue' in where ? (where.issue || '') : this.worklistWhere.issue || '';
       this.refreshingWorklist = true;
       try {
-        this.worklist = await this.api.getWorklist(filter, page);
-        this.worklistWhere = { filter, page };
+        this.worklist = await this.api.getWorklist(filter, page, issue);
+        this.worklistWhere = { filter, page, issue };
         this.worklistLoaded = true;
         this.worklistAt = Date.now();
         this.worklistStale = false;
+        // ⚠️⚠️ THIS REQUEST CHANGED THE DATA. Loading the list reads a chunk of
+        // pages first, so its counts are newer than the finding sitting above it
+        // on the same screen — which is how "69 Posts and Pages are worth
+        // fixing" ended up over chips reading 68 (his site, 2026-08-19: a page
+        // was re-read between the two and came back clean). Only when the sweep
+        // actually did something: a settled site pays for nothing.
+        if (Number(this.worklist.swept || 0) > 0) this.silentRefreshFindings();
       } catch (e) {
         this.flash('error', e.message);
       } finally {
@@ -1502,7 +1533,14 @@ export default {
         // The row's own state, without re-parsing every page to learn one bit.
         const row = this.worklist.items.find((i) => i.id === id);
         if (row) row.setAside = aside;
-        this.recountWorklist();
+        this.moveOneRowBetweenBuckets(row, aside);
+        // ⚠️ AND THE FINDING ABOVE IT. This list and the "N Posts and Pages are
+        // worth fixing" row share one screen, and the row is built server-side
+        // from this very ledger — so setting a page aside left the chips reading
+        // one number and the sentence above them another, until the owner
+        // happened to leave the tab and come back. One cheap GET, and the whole
+        // screen tells one story.
+        this.silentRefreshFindings();
         this.flash('success', aside ? 'Set aside.' : 'Back in the list.');
       } catch (e) {
         this.flash('error', e.message);
@@ -1510,16 +1548,27 @@ export default {
         this.settingAside = 0;
       }
     },
-    // Keep the chips honest after a local change, using the same rule the
-    // server used — the numbers must still add up to the rows on screen.
-    recountWorklist() {
-      const counts = { fixable: 0, clear: 0, setAside: 0 };
-      this.worklist.items.forEach((i) => {
-        const needs = (i.flags && i.flags.length) || (i.coverage && i.coverage.state && 'answered' !== i.coverage.state);
-        if (i.setAside) counts.setAside += 1;
-        else if (needs) counts.fixable += 1;
-        else counts.clear += 1;
-      });
+    // One row changed bucket, so move ONE from the chip it left to the chip it
+    // joined.
+    //
+    // ⛔⛔ NEVER RE-TALLY THE LOADED ROWS. These chips are site-wide counts the
+    // server takes over every published page; `items` is the twenty rows of the
+    // page you happen to be on. Recounting them replaced "94 · 18 · 18" with
+    // "19 · 0 · 1" the instant anything was set aside — a page's tally wearing
+    // the site's label, directly under a finding that still said 93. Caught by
+    // clicking Set aside on his own screen, 2026-08-19.
+    //
+    // The delta is exact and needs no request: the row's flags and coverage say
+    // which bucket it was in, and set-aside is the bucket it moves to.
+    moveOneRowBetweenBuckets(row, aside) {
+      if (!row) return;
+      const counts = { ...(this.worklist.counts || {}) };
+      const needs = (row.flags && row.flags.length) || (row.coverage && row.coverage.state && 'answered' !== row.coverage.state);
+      const from = needs ? 'fixable' : 'clear';
+      const down = aside ? from : 'setAside';
+      const up = aside ? 'setAside' : from;
+      counts[down] = Math.max(0, Number(counts[down] || 0) - 1);
+      counts[up] = Number(counts[up] || 0) + 1;
       this.worklist = { ...this.worklist, counts };
     },
     async refreshFindings() {
@@ -2232,6 +2281,9 @@ export default {
           :optimize="optimizeWork"
           :optimize-ignored="optimizeIgnored"
           :optimize-graded="(aeo && aeo.graded) || 0"
+          :optimize-flagged="(aeo && aeo.flagged) || 0"
+          :optimize-unanswered="(aeo && aeo.unanswered) || 0"
+          :cron="(aeo && aeo.cron) || null"
           :optimize-grading="(aeo && aeo.grading) || 0"
           :optimize-rechecking="(aeo && aeo.rechecking) || 0"
           :optimize-scope="(aeo && aeo.scope) || null"
@@ -2243,7 +2295,7 @@ export default {
           @refresh="refreshReadiness"
           @navigate="goTo"
           @flash="flash"
-          @score-updated="(s) => { aeo = s; }"
+          @score-updated="(s) => { aeo = s; silentRefreshFindings(); }"
         />
         <DiscoveryHub
           v-show="tab === 'discovery'"
@@ -2272,6 +2324,7 @@ export default {
         <ContentWorklist
           :api="api"
           :pick="workPick"
+          :issue="workIssue"
           v-show="tab === 'findings'"
           :data="worklist"
           :preview="worklistPreview"
@@ -2281,6 +2334,7 @@ export default {
           :setting-aside="settingAside"
           :check-types="checkTypes"
           @load="loadWorklist"
+          @clear-issue="() => { workIssue = null; loadWorklist({ filter: 'fixable', page: 1, issue: '' }); }"
           @set-aside="setAsideItem"
           @navigate="goTo"
           @open-scope="scopeOpen = true"
