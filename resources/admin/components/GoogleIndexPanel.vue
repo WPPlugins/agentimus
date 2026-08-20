@@ -18,9 +18,7 @@
  * Off state = one quiet pointer at Settings → Data Sources. No form here.
  */
 import { formatDate, relTimeShort } from '../js/wpDate.js';
-import { optimistic } from '../js/optimistic.js';
 import RefreshCrank from './RefreshCrank.vue';
-import PagerBar from './PagerBar.vue';
 
 // The problem buckets, in reading order (most-lost first) — keyed by the
 // SERVER's stateKey, whose per-state totals are counted before the row cap,
@@ -31,7 +29,6 @@ const GROUP_META = [
   { key: 'discovered', label: 'Discovered, not yet crawled', sub: 'Google’s own wording: “Discovered – currently not indexed” — known, still waiting for a first visit.' },
   { key: 'crawled', label: 'Crawled, but left out', sub: 'Google’s own wording: “Crawled – currently not indexed” — visited, then not added to the index.' },
   { key: 'canonical', label: 'Google chose a different address', sub: 'These pages are known — Google just files them under another URL; each row names which.' },
-  { key: 'redirect', label: 'Sent elsewhere by this site', sub: 'Google’s own wording: “Page with redirect” — this site redirects these pages, and Google files each where its redirect lands. Usually deliberate; each row names where.' },
   { key: 'blocked', label: 'Blocked by this site', sub: 'robots.txt or a noindex tag asks Google to stay out — each row names which.' },
   { key: 'error', label: 'Check failed', sub: 'These checks did not get an answer from Google — each row carries its own error.' },
   { key: 'other', label: 'Not in the index', sub: '' },
@@ -39,7 +36,7 @@ const GROUP_META = [
 
 export default {
   name: 'GoogleIndexPanel',
-  components: { RefreshCrank, PagerBar },
+  components: { RefreshCrank },
   props: {
     api: { type: Object, default: null },
     // Rendered with v-show, so it stays mounted across tab switches.
@@ -55,12 +52,10 @@ export default {
       // A cancel asked for while the loop runs, and the memory of one that
       // landed. The loop cannot be aborted mid-chunk — a request already with
       // Google is paid for either way — so `cancelling` means "no further
-      // chunks" and the button says so.
-      //
-      // These are the LOCAL half of the stop, kept for the instant feedback
-      // between the click and the server's answer. The durable half is the
-      // server's own pause (view.pausedAt), which is what survives a reload —
-      // this flag cannot, and a stop the next page load forgets is not a stop.
+      // chunks" and the button says so. `cancelled` outranks the auto-resume
+      // in load(): a cancel that a tab-switch undoes is not a cancel. It
+      // lasts for this screen's life — a fresh page load is fresh intent, and
+      // the resume exists precisely for the run a refresh killed.
       cancelling: false,
       cancelled: false,
       error: '',
@@ -100,13 +95,6 @@ export default {
     },
     hasRows() {
       return this.rows.length > 0;
-    },
-    // The owner stopped the run — locally the instant they clicked, and from
-    // the server's own pause on every visit after that. A queue that is not
-    // moving has to say why, or "34 pages still to check" reads as a promise
-    // that something is working through them.
-    stopped() {
-      return !!(this.cancelled || (this.view && this.view.pausedAt));
     },
     site() {
       return (this.view && this.view.site) || { totalUrls: 0, checked: 0, onGoogle: 0, notOnGoogle: 0, cycleDays: 0, healed: [], healedTotal: 0, problems: [], problemsTotal: 0 };
@@ -307,12 +295,7 @@ export default {
         // take hours over what this loop finishes in a minute. Unless the
         // owner stopped it on purpose: then the queue waits for another press
         // or for the daily check, which is what the rail says it will do.
-        //
-        // ⛔ `pausedAt` and not `cancelled` alone: the local flag dies with the
-        // page, so a refresh used to start the run up again seconds after the
-        // owner stopped it. The stop is the server's now, and it outlives the
-        // tab that asked for it.
-        if (this.view && this.view.pending > 0 && !this.checking && !this.cancelled && !this.view.pausedAt) this.checkNow();
+        if (this.view && this.view.pending > 0 && !this.checking && !this.cancelled) this.checkNow();
       } catch (e) {
         this.error = e && e.message ? e.message : 'Could not load the Google index status.';
       } finally {
@@ -364,18 +347,8 @@ export default {
     // — and letting it land keeps its verdicts instead of throwing them away.
     // The queue is server-side: cancelling abandons nothing, it puts the rest
     // back to the daily check or the next press.
-    //
-    // ⛔ Which is why the server has to hear about it. Ending only this loop
-    // stopped nothing: the continuation event finished the run within minutes,
-    // and a page refresh set the loop going again. A failed call leaves the
-    // loop stopped anyway — the local flag still holds for this screen — so it
-    // is silent here rather than an error over a button that visibly worked.
-    async cancelCheck() {
-      if (!this.checking) return;
-      this.cancelling = true;
-      try {
-        await this.api.cancelGoogleIndex();
-      } catch (e) { /* the loop stops regardless; the daily check still finishes the queue */ }
+    cancelCheck() {
+      if (this.checking) this.cancelling = true;
     },
     // The verdict in plain words. "On Google" is Google's own phrasing in the
     // inspection tool — reusing it keeps this card and their console in one
@@ -411,10 +384,11 @@ export default {
     // Fire-and-forget: the link opens in its own tab regardless, and failing to
     // write a note must never interrupt going to Search Console.
     noteOpened(r) {
-      if (!r || !r.url || !this.api || !this.api.markGoogleIndexOpened) return;
-      // Painted now, taken back if the save fails — the link itself already
-      // opened, so the row's date is the only thing that can be wrong.
-      optimistic(r, 'openedAt', Math.floor(Date.now() / 1000), () => this.api.markGoogleIndexOpened(r.url)).catch(() => {});
+      if (!r || !r.url) return;
+      r.openedAt = Math.floor(Date.now() / 1000); // Optimistic — the row is ours to paint.
+      if (this.api && this.api.markGoogleIndexOpened) {
+        this.api.markGoogleIndexOpened(r.url).catch(() => {});
+      }
     },
     // Ratio-bar segment width, of the site pages actually checked.
     pct(n) {
@@ -430,15 +404,7 @@ export default {
       // Inside a problem GROUP the state is the heading — repeating it on
       // every row is what made the flat list read as noise.
       if (!grouped && r.verdict && r.verdict !== 'pass' && r.state) bits.push(r.state);
-      // A page THIS SITE redirects: Google followed an instruction, it did not
-      // overrule one — so the clause names the site as the actor, not Google.
-      if (r.stateKey === 'redirect') {
-        bits.push(r.googleCanonical
-          ? `this site redirects the page to ${r.googleCanonical}, and Google files it there`
-          : 'this site redirects the page, and Google follows the redirect');
-      } else if (r.canonicalDiffers) {
-        bits.push(`Google treats ${r.googleCanonical} as the real address of this page`);
-      }
+      if (r.canonicalDiffers) bits.push(`Google treats ${r.googleCanonical} as the real address of this page`);
       if (r.robotsBlocked) bits.push('robots.txt blocks Google here');
       if (r.noindex) bits.push('a noindex tag or header asks Google to skip this page');
       const fetch = {
@@ -508,6 +474,25 @@ export default {
           this.groupData = next;
         }
       }
+    },
+    // The visible page numbers: endpoints always, the current page and its
+    // neighbours, ellipses for the gaps — 1 2 … 5 [6] 7 … 10 11.
+    pageWindow(cur, total) {
+      if (total <= 7) {
+        const all = [];
+        for (let i = 1; i <= total; i++) all.push(i);
+        return all;
+      }
+      const keep = new Set([1, 2, total - 1, total, cur - 1, cur, cur + 1]);
+      const out = [];
+      let prev = 0;
+      for (let n = 1; n <= total; n++) {
+        if (!keep.has(n)) continue;
+        if (prev && n - prev > 1) out.push('…');
+        out.push(n);
+        prev = n;
+      }
+      return out;
     },
     rangeText(key) {
       const g = this.groupState(key);
@@ -648,7 +633,7 @@ export default {
           <span>checked {{ agoMin(view.checkedAt) }}</span>
         </template>
         <span class="ar-mcp-rail__sep" aria-hidden="true">·</span>
-        <button type="button" class="ar-linkbtn ar-linkbtn--act" :disabled="checking" @click="checkNow">
+        <button type="button" class="ar-linkbtn" :disabled="checking" @click="checkNow">
           {{ checking ? (view.pending > 0 ? `Checking… ${view.pending} to go` : 'Checking…') : 'Check Now' }}
         </button>
         <!-- A minute-long loop the owner started by hand needs a way out of
@@ -656,7 +641,7 @@ export default {
              count stays readable while the way out sits beside it. -->
         <template v-if="checking">
           <span class="ar-mcp-rail__sep" aria-hidden="true">·</span>
-          <button type="button" class="ar-linkbtn ar-linkbtn--act" :disabled="cancelling" @click="cancelCheck">
+          <button type="button" class="ar-linkbtn" :disabled="cancelling" @click="cancelCheck">
             {{ cancelling ? 'Finishing this page…' : 'Cancel' }}
           </button>
         </template>
@@ -665,10 +650,8 @@ export default {
           <!-- Honest about the machinery: the daily check WILL finish these,
                but on a heavily cached site wp-cron can take hours over what
                Check Now does in a minute — never promise "fills in as it
-               arrives" for a trickle. A run the owner stopped names itself:
-               the same sentence without it would read as work in progress. -->
-          <span v-if="stopped">Stopped — {{ view.pending }} pages still to check. Press Check Now to finish, or the daily check picks them up.</span>
-          <span v-else>{{ view.pending }} pages still to check — press Check Now to finish, or the daily check picks them up</span>
+               arrives" for a trickle. -->
+          <span>{{ view.pending }} pages still to check — press Check Now to finish, or the daily check picks them up</span>
         </template>
         <template v-if="view.lastError">
           <span class="ar-mcp-rail__sep ar-gidx__sep-warn" aria-hidden="true">·</span>
@@ -744,7 +727,7 @@ export default {
                   </span>
                   <span class="ar-gidx__crawl">{{ r.lastCrawl ? `visited ${day(r.lastCrawl)}` : 'never visited' }}</span>
                   <span class="ar-gidx__door">
-                    <button type="button" class="ar-linkbtn ar-linkbtn--act ar-gidx__recheck" :disabled="!!checkingUrl" @click="recheckUrl(r.url)">{{ checkLabel(r.url) }}</button>
+                    <button type="button" class="ar-linkbtn ar-gidx__recheck" :disabled="!!checkingUrl" @click="recheckUrl(r.url)">{{ checkLabel(r.url) }}</button>
                     <span v-if="r.gscLink" class="ar-gidx__doorsep" aria-hidden="true">·</span>
                     <a v-if="r.gscLink" class="ar-gidx__gsc" :href="r.gscLink" target="_blank" rel="noopener" @click="noteOpened(r)">Open in Search Console</a>
                     <span v-if="r.openedAt" class="ar-gidx__opened">console opened {{ day(r.openedAt) }}</span>
@@ -801,7 +784,7 @@ export default {
                   </span>
                   <span class="ar-gidx__crawl">{{ r.lastCrawl ? `visited ${day(r.lastCrawl)}` : (r.error ? '' : 'never visited') }}</span>
                   <span class="ar-gidx__door">
-                    <button type="button" class="ar-linkbtn ar-linkbtn--act ar-gidx__recheck" :disabled="!!checkingUrl" @click="recheckUrl(r.url)">{{ checkLabel(r.url) }}</button>
+                    <button type="button" class="ar-linkbtn ar-gidx__recheck" :disabled="!!checkingUrl" @click="recheckUrl(r.url)">{{ checkLabel(r.url) }}</button>
                     <span v-if="r.gscLink" class="ar-gidx__doorsep" aria-hidden="true">·</span>
                     <a v-if="r.gscLink" class="ar-gidx__gsc" :href="r.gscLink" target="_blank" rel="noopener" @click="noteOpened(r)">Open in Search Console</a>
                     <span v-if="r.openedAt" class="ar-gidx__opened">console opened {{ day(r.openedAt) }}</span>
@@ -813,13 +796,25 @@ export default {
             </ul>
             <div v-if="groupState(g.key).pages > 1" class="ar-gidx__pagefoot">
               <span class="ar-gidx__range">{{ rangeText(g.key) }}</span>
-              <PagerBar
-                :page="groupState(g.key).page"
-                :pages="groupState(g.key).pages"
-                :busy="groupState(g.key).busy"
-                :label="`${g.label} pages`"
-                @go="(n) => gotoPage(g.key, n)"
-              />
+              <nav class="ar-gidx__pager" :aria-label="`${g.label} pages`">
+                <button
+                  type="button"
+                  :disabled="groupState(g.key).busy || groupState(g.key).page <= 1"
+                  aria-label="Previous page"
+                  @click="gotoPage(g.key, groupState(g.key).page - 1)"
+                >‹</button>
+                <template v-for="(n, i) in pageWindow(groupState(g.key).page, groupState(g.key).pages)" :key="`${g.key}-pg-${i}`">
+                  <span v-if="n === '…'" class="ar-gidx__pgap">…</span>
+                  <button v-else-if="n === groupState(g.key).page" type="button" aria-current="page">{{ n }}</button>
+                  <button v-else type="button" :disabled="groupState(g.key).busy" @click="gotoPage(g.key, n)">{{ n }}</button>
+                </template>
+                <button
+                  type="button"
+                  :disabled="groupState(g.key).busy || groupState(g.key).page >= groupState(g.key).pages"
+                  aria-label="Next page"
+                  @click="gotoPage(g.key, groupState(g.key).page + 1)"
+                >›</button>
+              </nav>
             </div>
           </details>
         </template>
@@ -894,7 +889,7 @@ export default {
                    the default. Offered for a page never checked too — that is
                    exactly when waiting for the rotation is the wrong answer. -->
               <p v-if="lookupOut.status === 'found' || lookupOut.status === 'unchecked'" class="ar-gidx__checkrow">
-                <button type="button" class="ar-linkbtn ar-linkbtn--act" :disabled="!!checkingUrl" @click="recheckUrl(lookupOut.row ? lookupOut.row.url : lookupFor)">
+                <button type="button" class="ar-linkbtn" :disabled="!!checkingUrl" @click="recheckUrl(lookupOut.row ? lookupOut.row.url : lookupFor)">
                   {{ checkingUrl ? 'Asking Google…' : 'Check It Now' }}
                 </button>
                 <span class="ar-gidx__checkhint">Asks Google about this one page and spends one of today's checks.</span>

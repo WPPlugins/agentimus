@@ -15,8 +15,6 @@
  * Fetched on demand, not shipped with the page: every row parses a page.
  */
 import { formatDate, relTimeShort } from '../js/wpDate.js';
-import PagerBar from './PagerBar.vue';
-import SelectMenu from './SelectMenu.vue';
 
 export default {
   name: 'ContentWorklist',
@@ -24,7 +22,6 @@ export default {
     // Only for /worklist/rows — the list itself stays App-owned and arrives
     // as `data`, so this panel cannot drift into loading two truths.
     api: { type: Object, default: null },
-    dismissingSearch: { type: String, default: '' },
     data: { type: Object, default: () => ({ items: [], counts: {}, capped: false, total: 0, noSearchData: 0, searchState: '', engine: '', pageCap: 0, waiting: 0 }) },
     // Cheap counts from the boot payload — no page parsed. They let the opening
     // state say something true about the site instead of just offering a button.
@@ -42,8 +39,7 @@ export default {
     // and what it does. The gear edits it; the line under the head states it.
     checkTypes: { type: Array, default: () => [] },
   },
-  components: { PagerBar, SelectMenu },
-  emits: ['load', 'set-aside', 'dismiss-search', 'open-scope', 'clear-issue', 'navigate'],
+  emits: ['load', 'set-aside', 'open-scope', 'clear-issue'],
   data() {
     return {
       // Post IDs a finding asked for. Null means "show everything".
@@ -57,10 +53,6 @@ export default {
       // Which rows are open. Ids, not a flag on the row, so a refetch cannot
       // fold a row somebody has deliberately opened.
       opened: [],
-      // Each opened row's traffic detail, fetched on first open: id → { loading, data, error }.
-      detail: {},
-      // The chart day under the pointer, as "id:index".
-      hoverDay: '',
     };
   },
   watch: {
@@ -184,22 +176,6 @@ export default {
     // Which tab the rows on screen belong to. The SERVER decides this now —
     // it ranks and pages over every published item, so the panel can no longer
     // sort a local pile into buckets and must simply show what it was sent.
-    sort() {
-      return this.data.sort || '';
-    },
-    sortOptions() {
-      return [
-        { value: '', label: 'Most worth fixing' },
-        { value: 'ai', label: 'Most readers from AI' },
-        { value: 'bots', label: 'Most bot reads' },
-        { value: 'clicks', label: 'Most search clicks' },
-      ];
-    },
-    trafficTip() {
-      const days = Number(this.data.trafficDays || 0);
-      const since = this.data.trafficKnownSince ? ` Bot reads are known page by page only since ${this.dayLabel(this.data.trafficKnownSince)}; earlier reads were logged without their page.` : '';
-      return `Readers from AI are people an AI assistant sent you; bot reads are crawlers and agents that fetched the page or its Markdown copy, leaving out proven fakes, scripts and WordPress sites. Both cover the last ${days} ${days === 1 ? 'day' : 'days'}.${since} Search clicks are your search engine's own report, over its own dates.`;
-    },
     filter() {
       return this.data.filter || 'fixable';
     },
@@ -288,59 +264,6 @@ export default {
       const at = this.opened.indexOf(i.id);
       if (ev.target.open && at < 0) this.opened.push(i.id);
       if (!ev.target.open && at > -1) this.opened.splice(at, 1);
-      if (ev.target.open) this.loadDetail(i.id);
-    },
-    // Fetched when a row opens, never with the list: twenty rows of day-by-day
-    // series nobody opened would be paid for on every load. Re-read on every
-    // open, so a row left open across a refresh never shows yesterday's numbers.
-    async loadDetail(id) {
-      if (!this.api || (this.detail[id] && this.detail[id].loading)) return;
-      this.detail = { ...this.detail, [id]: { ...(this.detail[id] || {}), loading: true, error: '' } };
-      try {
-        const data = await this.api.getPostTraffic(id);
-        this.detail = { ...this.detail, [id]: { loading: false, data, error: '' } };
-      } catch (e) {
-        this.detail = { ...this.detail, [id]: { loading: false, data: null, error: e.message || 'Could not read this page’s traffic.' } };
-      }
-    },
-    // The chart: one pair of bars per day, bot reads behind AI visits, on one
-    // scale so a busy day reads as busy whichever kind it was.
-    chart(d) {
-      const days = (d && d.daily) || [];
-      const max = Math.max(1, ...days.map((x) => Math.max(x.ai, x.bots)));
-      const w = 8;
-      const h = 56;
-      return {
-        width: days.length * w,
-        height: h,
-        bars: days.map((x, n) => ({
-          x: n * w,
-          bots: Math.round((x.bots / max) * h),
-          ai: Math.round((x.ai / max) * h),
-          day: x,
-        })),
-        max,
-      };
-    },
-    dayLine(i, d) {
-      const [id, n] = String(this.hoverDay).split(':');
-      const days = (d && d.daily) || [];
-      const x = Number(id) === i.id ? days[Number(n)] : null;
-      if (!x) {
-        const days30 = days.length;
-        return `Last ${days30} ${days30 === 1 ? 'day' : 'days'} — point at a day to read it.`;
-      }
-      const when = formatDate(new Date(`${x.date}T00:00:00Z`), true);
-      return `${when}: ${this.num(x.bots)} bot ${x.bots === 1 ? 'read' : 'reads'} · ${this.num(x.ai)} ${x.ai === 1 ? 'reader' : 'readers'} from AI`;
-    },
-    dayLabel(day) {
-      return formatDate(new Date(`${day}T00:00:00Z`), true);
-    },
-    lastRead(b) {
-      return b.last ? relTimeShort(new Date(`${b.last.replace(' ', 'T')}Z`).getTime()) : '';
-    },
-    seeEveryRead(i) {
-      this.$emit('navigate', { tab: 'log', log: { post: i.id, postTitle: i.title } });
     },
     // What one engine says in the width of a glance. Never merged with the
     // other's — each keeps its own name in front of its own numbers.
@@ -442,30 +365,23 @@ export default {
       this.extraRows = [];
       this.$emit('load', { filter: key, page: 1 });
     },
-    // A different ORDER is a different question for the server too — the
-    // busiest page on the site may be on page four of the ranked list.
-    pickSort(sort) {
-      if ((sort || '') === this.sort) return;
-      this.$emit('load', { filter: this.filter, page: 1, sort: sort || '' });
-    },
-    // One line for a row's traffic. ⭐ An all-zero row still says so: a blank
-    // reads as "not measured", and these were measured.
-    trafficGist(i) {
-      const t = i.traffic || {};
-      const parts = [];
-      if (t.ai || this.sort === 'ai') parts.push(`${this.num(t.ai)} ${t.ai === 1 ? 'reader' : 'readers'} from AI`);
-      if (t.bots || this.sort === 'bots') parts.push(`${this.num(t.bots)} bot ${t.bots === 1 ? 'read' : 'reads'}`);
-      if (t.clicks || this.sort === 'clicks') parts.push(t.clicks === null || t.clicks === undefined ? 'no search clicks reported' : `${this.num(t.clicks)} search ${t.clicks === 1 ? 'click' : 'clicks'}`);
-      return parts.length ? parts.join(' · ') : 'none yet';
-    },
-    trafficQuiet(i) {
-      const t = i.traffic || {};
-      return !t.ai && !t.bots && !t.clicks;
-    },
     goPage(n) {
       const want = Math.min(this.pages, Math.max(1, Number(n) || 1));
       if (want === this.page) return;
       this.$emit('load', { filter: this.filter, page: want });
+    },
+    // The window of page numbers worth drawing. A site with sixty pages of
+    // content should not get sixty buttons — the ends and the neighbours are
+    // what anyone actually clicks.
+    pageWindow() {
+      const out = [];
+      const last = this.pages;
+      const here = this.page;
+      for (let n = 1; n <= last; n++) {
+        if (n === 1 || n === last || Math.abs(n - here) <= 1) out.push(n);
+        else if (out[out.length - 1] !== '…') out.push('…');
+      }
+      return out;
     },
     // Set aside / bring back, with one wrinkle: the parent flips the row's
     // state on success by finding it in ITS list — but a row fetched for a
@@ -473,54 +389,9 @@ export default {
     // unchanged after the click, looking like the button did nothing. Flip
     // it here, optimistically: the parent toasts any failure, and the next
     // fetch corrects the rare miss.
-    // WHEN "this isn't a question for my site" is an honest thing to offer.
-    //
-    // ⛔ ONLY on a search an ENGINE chose. If the owner typed the focus
-    // themselves, setting it aside means overruling their own decision — there
-    // the honest action is to change it, which the editor's own field and
-    // write-search-fields already do. The two situations look identical on a
-    // row, and conflating them is how somebody sets aside a search they meant
-    // to aim at.
-    //
-    // ⛔ And only while the coverage half is actually asking for something. On
-    // "answered" there is nothing to excuse; on "unreadable" nothing was
-    // measured, so the row is not asking on that account either.
-    canDismissSearch(i) {
-      const f = i.focus;
-      const state = (i.coverage && i.coverage.state) || '';
-      if (!f || !f.query || f.chosen) return false;
-      return !!state && 'answered' !== state && 'unreadable' !== state;
-    },
-    // ⛔ Through v-tip, never title="…" — the native one ignores this admin's
-    // styling and its own timing, which is why main.js registers a replacement.
-    //
-    // ⛔⛔ AND IT MUST NOT SOUND LIKE SEO ADVICE. This said "stops any page being
-    // MARKED DOWN for not answering…", which reads as a penalty in Google — the
-    // one thing a reader has most reason to fear and the one thing that is not
-    // happening. It also opened in the passive, so nobody was named as doing it.
-    // Now: who stops (Agentimus), what stops (checking pages against it), and the
-    // two reassurances that decide the click — nothing real changes, and it is
-    // reversible. The search is named because the bubble covers the row above it.
-    dismissTip(i) {
-      const q = (i.focus && i.focus.query) || '';
-      return `Agentimus stops checking any page against “${q}”. Nothing on your site or in Google changes — you can put it back any time.`;
-    },
-    isDismissing(i) {
-      return this.dismissingSearch && i.focus && this.dismissingSearch === i.focus.query;
-    },
-    // Site-wide, so the parent reloads the whole list rather than tweaking this
-    // row: the same search may be judging other pages, and they all stop at once.
-    dismissSearchRow(i) {
-      if (!this.canDismissSearch(i) || this.dismissingSearch) return;
-      this.$emit('dismiss-search', { query: i.focus.query });
-    },
     setAsideRow(i) {
-      const aside = !i.setAside;
-      // A row outside the page is ours to update (the parent only knows its own
-      // list) — and only once the save has landed: flipped up front, a failed
-      // save left it reading "Put this back" for a page never set aside.
-      const extra = this.extraRows.some((r) => r.id === i.id);
-      this.$emit('set-aside', { id: i.id, aside, done: extra ? () => { i.setAside = aside; } : null });
+      this.$emit('set-aside', { id: i.id, aside: !i.setAside });
+      if (this.extraRows.some((r) => r.id === i.id)) i.setAside = !i.setAside;
     },
     // Only the numbers that mean something on this site. A stat reading "0"
     // teaches nothing and makes the row look broken.
@@ -550,17 +421,11 @@ export default {
     needsWork(i) {
       return 'nothing to fix' !== this.stateChip(i);
     },
-    // 'unreadable' is NOT a verdict about the page — the search itself held no
-    // word the grader could look for (a non-Latin script, or only common
-    // words). Neutral mark, and a label that says so. See Coverage::UNREADABLE.
     coverMark(state) {
-      return { answered: '●', scattered: '◐', barely: '○', missing: '✕', unreadable: '○' }[state] || '';
+      return { answered: '●', scattered: '◐', barely: '○', missing: '✕' }[state] || '';
     },
     coverLabel(state) {
-      return {
-        answered: 'Answered', scattered: 'Scattered', barely: 'Barely', missing: 'Missing',
-        unreadable: 'Not measured',
-      }[state] || '';
+      return { answered: 'Answered', scattered: 'Scattered', barely: 'Barely', missing: 'Missing' }[state] || '';
     },
     /* "Google mostly shows it for" — named from the row's own source, never
        assumed. A Bing-only site must not be told Google said it. */
@@ -626,16 +491,7 @@ export default {
       if ('barely' === c.state) {
         return 'Some of the search is here, most of it isn’t.';
       }
-      if ('missing' === c.state) {
-        return 'None of it is on the page — either the wrong search for this one, or an opening.';
-      }
-      if ('unreadable' === c.state) {
-        return 'This search gives the check no word it can look for, so this page has not been judged on it.';
-      }
-      // ⛔ NEVER a fall-through. Every unrecognised state used to arrive at the
-      // "none of it is on the page" sentence above — a verdict about the page,
-      // handed out for a word we do not understand.
-      return '';
+      return 'None of it is on the page — either the wrong search for this one, or an opening.';
     },
     // Who decided this is the page's search, in as few words as will carry it.
     focusLabel(i) {
@@ -652,7 +508,6 @@ export default {
         scattered: 'Words are on the page, never together',
         barely: 'Some of the words are here',
         missing: 'None of it is on the page',
-        unreadable: 'Not measured — this search has no words the check can read',
       }[state] || '';
     },
     // Put this card under the sticky header. Instant, not smooth: a smooth
@@ -700,7 +555,7 @@ export default {
         <button
           v-if="loaded"
           type="button"
-          class="ar-linkbtn ar-linkbtn--act"
+          class="ar-linkbtn"
           :disabled="busy"
           @click="$emit('load')"
         >{{ busy ? 'Checking…' : 'Check again' }}</button>
@@ -809,7 +664,7 @@ export default {
       <p v-if="stale && loaded" class="ar-work__stale">
         Pages you edited have been re-read. The counts above them cover the whole
         site, so those may still be behind.
-        <button type="button" class="ar-linkbtn ar-linkbtn--act" :disabled="busy" @click="$emit('load')">
+        <button type="button" class="ar-linkbtn" :disabled="busy" @click="$emit('load')">
           {{ busy ? 'Reading…' : 'Read everything again' }}
         </button>
       </p>
@@ -818,18 +673,16 @@ export default {
            4 of 30 rows is how somebody concludes the other 26 vanished — and a
            filter that comes up EMPTY has to say why, or the finding's button
            reads as a lie ("Showing the 0 pages" was heera.it's actual words). -->
-      <p v-if="picked" class="ar-work__picked ar-narrowed">
-        <span class="ar-narrowed__text">
-          <template v-if="pickFetching">Fetching those pages…</template>
-          <template v-else-if="shown.length">
-            Showing {{ shown.length === 1 ? 'the 1 page' : `the ${shown.length} pages` }} from that finding.
-          </template>
-          <template v-else>
-            The pages that finding counted aren't here any more — re-graded clean,
-            set aside, or no longer published. The finding catches up on its next check.
-          </template>
-        </span>
-        <button type="button" class="ar-linkbtn ar-linkbtn--act" @click="showEverything">Show everything</button>
+      <p v-if="picked" class="ar-work__picked">
+        <template v-if="pickFetching">Fetching those pages…</template>
+        <template v-else-if="shown.length">
+          Showing {{ shown.length === 1 ? 'the 1 page' : `the ${shown.length} pages` }} from that finding.
+        </template>
+        <template v-else>
+          The pages that finding counted aren't here any more — re-graded clean,
+          set aside, or no longer published. The finding catches up on its next check.
+        </template>
+        <button type="button" class="ar-linkbtn" @click="showEverything">Show everything</button>
       </p>
 
       <!-- ⚠️ NARROWED, AND IT SAYS SO. The chips above count the whole bucket
@@ -837,15 +690,13 @@ export default {
            list that shows 60 rows under a chip reading 68 without a word is the
            contradiction this feature was built to avoid. The label comes from
            the server with the rows, so it can only ever describe what arrived. -->
-      <p v-else-if="data.issue" class="ar-work__picked ar-narrowed">
-        <span class="ar-narrowed__text">
+      <p v-else-if="data.issue" class="ar-work__picked">
         Showing the {{ data.total }} {{ data.total === 1 ? 'page' : 'pages' }} flagged “{{ data.issueLabel || (issue && issue.label) }}”.
         <!-- ⚠️ The count above was taken when this list was fetched. Fix one of
              them and it is one too many — said here rather than left to be
              noticed, and the row itself stays put and marked. -->
         <template v-if="fixedHere"> {{ fixedHere === 1 ? 'One of them is' : `${fixedHere} of them are` }} fixed since you opened it.</template>
-        </span>
-        <button type="button" class="ar-linkbtn ar-linkbtn--act" @click="$emit('clear-issue')">Show everything</button>
+        <button type="button" class="ar-linkbtn" @click="$emit('clear-issue')">Show everything</button>
       </p>
 
       <div v-else class="ar-work__tabs">
@@ -858,9 +709,6 @@ export default {
           :disabled="busy"
           @click="pickFilter(t.key)"
         >{{ t.label }} <span class="ar-work__tab-n">{{ t.n }}</span></button>
-        <span class="ar-work__sort">
-          <SelectMenu :model-value="sort" :options="sortOptions" :disabled="busy" aria-label="Order the list by" @update:model-value="pickSort" />
-        </span>
       </div>
 
       <!-- ⛔ The three-column spine is gone. It existed because a row was three
@@ -918,10 +766,6 @@ export default {
                     <b>{{ e.name }}</b> <span class="ar-work__eng-n">{{ engineGist(e) }}</span>
                   </span>
                 </template>
-                <span class="ar-work__sep" aria-hidden="true">·</span>
-                <span class="ar-work__eng" :class="{ 'is-quiet': trafficQuiet(i) }" v-tip="trafficTip">
-                  <b>Traffic</b> <span class="ar-work__eng-n">{{ trafficGist(i) }}</span>
-                </span>
                 </span>
               </span>
 
@@ -930,84 +774,6 @@ export default {
 
           <!-- OPENED: everything known, each engine speaking only for itself. -->
           <div v-if="isOpen(i)" class="ar-work__body">
-
-            <!-- WHO CAME. Fetched on open; every number names its span, and
-                 an empty list says it is empty rather than vanishing. -->
-            <div class="ar-work__block ar-work__traffic">
-              <div class="ar-work__bhead">
-                <h4>Who came to this page</h4>
-                <span class="ar-work__when">
-                  <template v-if="detail[i.id] && detail[i.id].data">last {{ detail[i.id].data.window }} days</template>
-                </span>
-              </div>
-              <p v-if="!detail[i.id] || (detail[i.id].loading && !detail[i.id].data)" class="ar-work__tquiet">Reading this page’s traffic…</p>
-              <p v-else-if="detail[i.id].error" class="ar-work__tquiet">{{ detail[i.id].error }}</p>
-              <template v-else-if="detail[i.id].data">
-                <template v-for="d in [detail[i.id].data]" :key="'t' + i.id">
-                  <p v-if="!d.recording" class="ar-work__tquiet">Visits are not being recorded, so there is nothing to show. Turn on “Record AI activity &amp; referrals” in Settings.</p>
-                  <template v-else>
-                    <!-- No chart when nothing came: an empty frame reads as broken, and the
-                         three lists below already say each half is empty. -->
-                    <div v-if="d.bots.total || d.ai.total" class="ar-work__tchart">
-                      <svg :viewBox="`0 0 ${chart(d).width} ${chart(d).height}`" preserveAspectRatio="none" role="img" :aria-label="`Bot reads and readers from AI per day, last ${d.window} days`">
-                        <g v-for="(b, n) in chart(d).bars" :key="b.day.date" @mouseenter="hoverDay = i.id + ':' + n" @mouseleave="hoverDay = ''">
-                          <rect :x="b.x" y="0" width="8" :height="chart(d).height" fill="transparent" />
-                          <rect v-if="b.bots" class="is-bots" :x="b.x + 1" :y="chart(d).height - b.bots" width="6" :height="b.bots" />
-                          <rect v-if="b.ai" class="is-ai" :x="b.x + 2.5" :y="chart(d).height - b.ai" width="3" :height="b.ai" />
-                        </g>
-                      </svg>
-                      <div v-if="d.daily.length" class="ar-work__taxis">
-                        <span>{{ dayLabel(d.daily[0].date) }}</span>
-                        <span>{{ dayLabel(d.daily[d.daily.length - 1].date) }}</span>
-                      </div>
-                      <div class="ar-work__tkey">
-                        <span><i class="is-bots"></i>Bot reads {{ num(d.bots.total) }}</span>
-                        <span><i class="is-ai"></i>Readers from AI {{ num(d.ai.total) }}</span>
-                        <span class="ar-work__tday">{{ dayLine(i, d) }}</span>
-                      </div>
-                    </div>
-
-                    <div class="ar-work__tcols">
-                      <div>
-                        <h5>Read by</h5>
-                        <ul v-if="d.bots.byBot.length" class="ar-work__tlist">
-                          <li v-for="b in d.bots.byBot" :key="b.label">
-                            <span>{{ b.label }} <em :class="{ 'is-ok': b.verified }">{{ b.verified ? 'verified' : 'not checked' }}</em></span>
-                            <span class="ar-work__tn">{{ num(b.hits) }}<small v-if="lastRead(b)"> · last {{ lastRead(b) }}</small></span>
-                          </li>
-                          <li v-if="d.bots.more" class="ar-work__tquiet">+{{ d.bots.more }} more</li>
-                        </ul>
-                        <p v-else class="ar-work__tquiet"><template v-if="d.pageViews">No bot has read this page in these days.</template><template v-else>Page visits are not being recorded — only reads of the Markdown copy would show here.</template></p>
-                        <p v-if="d.bots.leftOut" class="ar-work__tquiet">{{ num(d.bots.leftOut) }} more {{ d.bots.leftOut === 1 ? 'request was' : 'requests were' }} left out: proven fakes, or turned away.</p>
-                        <p v-if="d.bots.notReaders" class="ar-work__tquiet">{{ num(d.bots.notReaders) }} {{ d.bots.notReaders === 1 ? 'request' : 'requests' }} from scripts and WordPress sites (your own included) {{ d.bots.notReaders === 1 ? 'is' : 'are' }} not counted as bot reads.</p>
-                        <button v-if="d.bots.total || d.bots.leftOut || d.bots.notReaders" type="button" class="ar-linkbtn ar-linkbtn--act" @click="seeEveryRead(i)">See every read, with its time</button>
-                      </div>
-                      <div>
-                        <h5>Sent by</h5>
-                        <ul v-if="d.ai.bySource.length" class="ar-work__tlist">
-                          <li v-for="a in d.ai.bySource" :key="a.label"><span>{{ a.label }}</span><span class="ar-work__tn">{{ num(a.hits) }}</span></li>
-                        </ul>
-                        <p v-else class="ar-work__tquiet">No AI assistant has sent anyone here in these days.</p>
-                      </div>
-                      <div>
-                        <h5>Found by searching</h5>
-                        <template v-if="d.search">
-                          <ul v-if="d.search.queries && d.search.queries.length" class="ar-work__tlist">
-                            <li v-for="q in d.search.queries" :key="q.query"><span>{{ q.query }}</span><span class="ar-work__tn">{{ num(q.clicks) }} {{ q.clicks === 1 ? 'click' : 'clicks' }}</span></li>
-                          </ul>
-                          <p class="ar-work__tquiet">{{ d.search.engine }}: {{ num(d.search.clicks) }} clicks, {{ num(d.search.impressions) }} shown, average position {{ d.search.position }}, over its own dates. Rare and private searches are left out, so this can sit a little under {{ d.search.engine }}’s own total.</p>
-                        </template>
-                        <p v-else class="ar-work__tquiet">Your search engine has reported no searches for this page.</p>
-                      </div>
-                    </div>
-                    <p v-if="d.matching" class="ar-work__tquiet">Traffic logged before this update is still being matched to its pages, so these numbers may still rise.</p>
-                    <!-- ⚠️ The window says 30 days; the log may not know which page a bot
-                         read for all of them. Said, never left to be assumed. -->
-                    <p v-if="d.knownSince" class="ar-work__tquiet">Bot reads are known page by page only since {{ dayLabel(d.knownSince) }}. Earlier reads were logged without their page, so they are not counted here.</p>
-                  </template>
-                </template>
-              </template>
-            </div>
 
             <div v-if="i.focus" class="ar-work__block">
               <div class="ar-work__bhead">
@@ -1034,27 +800,6 @@ export default {
                   <span class="ar-work__cover-t">{{ coverLabel(i.coverage.state) }}</span>
                 </span>
                 <span v-if="coverDetail(i)" class="ar-work__why">— {{ coverDetail(i) }}</span>
-                <!-- ⛔ BESIDE THE VERDICT IT OVERRULES, not down in the row's action
-                     bar. Sat there it was one word from "Set this aside" and the two
-                     read as the same thing twice — he said so, and he was right:
-                     adjacency was the confusion, not the wording. Up here there is
-                     nothing to confuse it with, and what it acts on is the thing it
-                     is standing next to. The vocabulary stays the site's own: this
-                     screen has a Set Aside tab and the Search screen a "Searches set
-                     aside" fold, so the same words mean the same thing throughout. -->
-                <button
-                  v-if="canDismissSearch(i)"
-                  type="button"
-                  class="ar-linkbtn ar-linkbtn--act ar-linkbtn--mute ar-work__aside-q"
-                  :disabled="!!dismissingSearch"
-                  v-tip="dismissTip(i)"
-                  @click="dismissSearchRow(i)"
-                >
-                  {{ isDismissing(i) ? 'Setting aside…' : 'Set this search aside' }}
-                  <svg width="13" height="13" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                    <circle cx="10" cy="10" r="7.25" /><path d="M7.6 7.6l4.8 4.8M12.4 7.6l-4.8 4.8" stroke-linecap="round" />
-                  </svg>
-                </button>
               </div>
             </div>
 
@@ -1145,7 +890,7 @@ export default {
               </a>
               <button
                 type="button"
-                class="ar-linkbtn ar-linkbtn--act ar-linkbtn--mute ar-work__undo"
+                class="ar-linkbtn ar-linkbtn--mute ar-work__undo"
                 :disabled="isSettingAside(i)"
                 @click="setAsideRow(i)"
               >
@@ -1185,7 +930,22 @@ export default {
           Showing {{ ((page - 1) * per + 1).toLocaleString() }}–{{ Math.min(page * per, data.total).toLocaleString() }}
           of {{ Number(data.total).toLocaleString() }}
         </p>
-        <PagerBar :page="page" :pages="pages" :busy="busy" label="Content pages" @go="goPage" />
+        <div class="ar-work__pager-nav">
+          <button type="button" class="ar-work__pg" :disabled="busy || page <= 1" @click="goPage(page - 1)">‹ Previous</button>
+          <template v-for="(n, idx) in pageWindow()">
+            <span v-if="n === '…'" :key="'gap' + idx" class="ar-work__pg-gap" aria-hidden="true">…</span>
+            <button
+              v-else
+              :key="n"
+              type="button"
+              class="ar-work__pg"
+              :class="{ 'is-here': n === page }"
+              :disabled="busy"
+              @click="goPage(n)"
+            >{{ n }}</button>
+          </template>
+          <button type="button" class="ar-work__pg" :disabled="busy || page >= pages" @click="goPage(page + 1)">Next ›</button>
+        </div>
       </div>
 
       <!-- The footer describes the list as shipped ("the 30 most worth looking

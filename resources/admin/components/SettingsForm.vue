@@ -51,14 +51,11 @@ export default {
     servicesDirty: { type: Boolean, default: false },
     servicesSaving: { type: Boolean, default: false },
     servicesSaved: { type: Boolean, default: false },
-    projectsDirty: { type: Boolean, default: false },
-    projectsSaving: { type: Boolean, default: false },
-    projectsSaved: { type: Boolean, default: false },
     resetting: { type: Boolean, default: false },
     defaults: { type: Object, default: () => ({}) },
     llmsFullEstimate: { type: Object, default: () => ({}) },
   },
-  emits: ['save-profile', 'save-services', 'save-projects', 'reset', 'reopen-wizard', 'clients-changed', 'flash', 'navigate'],
+  emits: ['save-profile', 'save-services', 'reset', 'reopen-wizard', 'clients-changed', 'flash', 'navigate'],
   data() {
     return {
       // Which settings group the sub-nav is showing. One group is visible at a
@@ -66,10 +63,6 @@ export default {
       // Identity leads — the highest-signal section, and where a new owner starts.
       group: 'identity',
       clientManagerOpen: false,
-      // Services and projects fold to one line while their list is empty — most
-      // sites list neither — and open when the owner asks to add one.
-      servicesOpen: false,
-      projectsOpen: false,
       // The default-share-image picker: the live thumbnail (seeded from the
       // bootstrap, replaced on pick) and the wp.media frame, built lazily.
       socialThumb: this.socialImageUrl,
@@ -80,11 +73,6 @@ export default {
       verAddBusy: false, // Probing the ranges URL server-side before accepting it.
       verAddError: '', // The probe's verdict when the URL didn't check out.
       digestTestSending: false, // The weekly-email "send a test" button's in-flight lock.
-      // The live robots.txt preview: fetched from the site (never a
-      // reconstruction — a disk file or an SEO suite owning robots must show).
-      // `status` keeps the HTTP code so a non-200 wrapping a good body is
-      // reported instead of hidden. Loaded lazily when the group first shows.
-      robotsPreview: { loaded: false, text: '', status: 0, basis: '' },
       typeQuery: '',
       catQuery: '',
       nsQuery: '',
@@ -111,35 +99,8 @@ export default {
       if (this._unEscReset) this._unEscReset();
       this._unEscReset = open ? bindDocEsc(() => this.closeReset()) : null;
     },
-    // The live robots.txt preview loads the first time its group is shown —
-    // one same-origin request, and only for owners who actually open AI Access.
-    group(v) {
-      if ('access' === v && !this.robotsPreview.loaded) this.fetchRobotsPreview();
-    },
-    // A finished save makes the live file current again — re-fetch so the
-    // preview never keeps showing yesterday's file over today's settings.
-    busy(now, before) {
-      if (before && !now && 'access' === this.group && this.robotsPreview.loaded) {
-        this.fetchRobotsPreview();
-      }
-    },
   },
   computed: {
-    // Fingerprint of every form field that shapes robots.txt. Taken when the
-    // live preview is fetched; when the form drifts from it, the preview and
-    // the toggles above are reading TWO different clocks (unsaved form vs
-    // saved site) — and that difference must be said, not left to confuse.
-    robotsBasis() {
-      return JSON.stringify( [
-        this.settings.content_signal,
-        this.settings.blocked_trainers,
-        this.settings.robots_extra,
-        this.settings.enable_robots,
-      ] );
-    },
-    robotsDrift() {
-      return this.robotsPreview.loaded && '' !== this.robotsPreview.basis && this.robotsPreview.basis !== this.robotsBasis;
-    },
     // The Verified-bots registry as one list: built-ins (toggleable) then the owner's
     // custom entries (removable). Mirrors VerifierRegistry::entries() server-side.
     verifierRows() {
@@ -336,15 +297,12 @@ export default {
           expertise: [],
           same_as: [],
           services: [],
-          projects: [],
         };
       }
-      // Older saved settings predate services and projects — make sure each is an array.
-      ['services', 'projects'].forEach((key) => {
-        if (!Array.isArray(this.settings.identity[key])) {
-          this.settings.identity[key] = [];
-        }
-      });
+      // Older saved settings predate services — make sure it's always an array.
+      if (!Array.isArray(this.settings.identity.services)) {
+        this.settings.identity.services = [];
+      }
       return this.settings.identity;
     },
     security() {
@@ -842,10 +800,6 @@ export default {
       this.showReset = false;
       this.$emit('reset');
     },
-    openServices() {
-      this.servicesOpen = true;
-      this.addService();
-    },
     addService() {
       // A row needs a name to be saved, so don't stack unsaveable blank rows —
       // fill the empty one already on screen before adding another.
@@ -856,31 +810,11 @@ export default {
     },
     removeService(index) {
       this.identity.services.splice(index, 1);
-      // An emptied list folds back to its one line.
-      this.servicesOpen = this.identity.services.length > 0;
       // A removal is intentional and complete — persist it immediately rather than
       // waiting for an explicit Save (which only the add/edit flow needs). The
       // parent's servicesDirty guard makes this a no-op when nothing actually
       // changed vs the saved state (e.g. removing an unsaved or blank row).
       this.$emit('save-services');
-    },
-    openProjects() {
-      this.projectsOpen = true;
-      this.addProject();
-    },
-    addProject() {
-      // Same rule as services: fill the blank row on screen before adding another.
-      if (this.identity.projects.some((p) => !(p.name || '').trim())) {
-        return;
-      }
-      this.identity.projects.push({ name: '', description: '', url: '', repo: '', download: '', version: '' });
-    },
-    removeProject(index) {
-      this.identity.projects.splice(index, 1);
-      // An emptied list folds back to its one line.
-      this.projectsOpen = this.identity.projects.length > 0;
-      // Persist a removal at once, as removeService does.
-      this.$emit('save-projects');
     },
     addTrainer(name) {
       if (!Array.isArray(this.settings.blocked_trainers)) this.settings.blocked_trainers = [];
@@ -888,32 +822,6 @@ export default {
     },
     resetTrainers() {
       this.settings.blocked_trainers = [...this.knownTrainers];
-    },
-    // The live robots.txt, fetched fresh (cache-busted, no-store): the only
-    // honest preview is what a crawler actually receives right now. A non-200
-    // response with a plain-text body is still SHOWN — some servers (Valet/
-    // Herd's nginx among them) wrap the correct virtual file in their own 404
-    // status, and hiding the body would report the file as missing when the
-    // real story is "content fine, status wrong", which gets its own warning.
-    async fetchRobotsPreview() {
-      this.robotsPreview = { loaded: true, text: 'Loading…', status: 0 };
-      try {
-        const res = await fetch(`${window.location.origin}/robots.txt?cb=${Date.now()}`, { cache: 'no-store' });
-        const body = await res.text();
-        this.robotsPreview.status = res.status;
-        const textish = (res.headers.get('content-type') || '').includes('text/plain');
-        if ('' !== body.trim() && (res.ok || textish)) {
-          this.robotsPreview.text = body;
-        } else if (res.ok) {
-          this.robotsPreview.text = '(the file is empty)';
-        } else {
-          this.robotsPreview.text = `Couldn’t read it — the request came back ${res.status} with no usable content.`;
-        }
-      } catch (e) {
-        this.robotsPreview.text = 'Couldn’t read it — the request failed.';
-      }
-      // What the form said at fetch time — the drift note compares against this.
-      this.robotsPreview.basis = this.robotsBasis;
     },
     addScanner(name) {
       if (!Array.isArray(this.settings.blocked_agents)) this.settings.blocked_agents = [];
@@ -1074,15 +982,6 @@ export default {
         </label>
 
         <div :inert="!settings.enable_activity" class="ar-webmcp-tools">
-          <label id="ar-feat-log_page_views" class="ar-toggle ar-toggle--nested">
-            <input v-model="settings.log_page_views" type="checkbox" />
-            <span class="ar-toggle__track" aria-hidden="true"></span>
-            <span class="ar-toggle__text">
-              <strong>Record crawler visits to your pages</strong>
-              <small>Without this, the Request Log only shows the AI files a crawler fetched — never the articles it read. It also matters for signed requests: the crawlers that sign cryptographically (Google’s agent, OpenAI) sign the requests they make for <em>pages</em>, so with this off a signed visit leaves no record at all. Only machines are recorded; readers are never logged here. Turn it off if your site is crawled heavily and you would rather keep a longer history of the files alone.</small>
-            </span>
-          </label>
-
           <label id="ar-feat-log_unknown_referrers" class="ar-toggle ar-toggle--nested">
             <input v-model="settings.log_unknown_referrers" type="checkbox" />
             <span class="ar-toggle__track" aria-hidden="true"></span>
@@ -1239,7 +1138,7 @@ export default {
           <input v-model="settings.enable_referral_beacon" type="checkbox" />
           <span class="ar-toggle__track" aria-hidden="true"></span>
           <span class="ar-toggle__text">
-            <strong>CDN mode — count readers from AI in the browser</strong>
+            <strong>CDN mode — count AI visits in the browser</strong>
             <small>Turn this on only if a full-page cache or CDN sits in front of your site — for example Cloudflare with “Cache Everything”. It counts “Traffic from AI” in the visitor’s browser, so the number survives the cache. It adds a small counting script to your pages. Some visitors block scripts like this, with an ad-blocker or a privacy browser, and are not counted. So read the total as a minimum, never as too high.</small>
           </span>
         </label>
@@ -1449,7 +1348,7 @@ export default {
           />
           <div class="ar-types-meta">
             <span class="ar-types-count">{{ selectedTypeCount }} / {{ postTypes.length }} enabled</span>
-            <button type="button" class="ar-linkbtn ar-linkbtn--act" @click="selectAllTypes">Select all</button>
+            <button type="button" class="ar-linkbtn" @click="selectAllTypes">Select all</button>
           </div>
         </div>
 
@@ -1536,7 +1435,7 @@ export default {
           />
           <div class="ar-types-meta">
             <span class="ar-types-count">{{ evergreenCount }} evergreen</span>
-            <button v-if="evergreenCount" type="button" class="ar-linkbtn ar-linkbtn--act" @click="clearEvergreen">Clear</button>
+            <button v-if="evergreenCount" type="button" class="ar-linkbtn" @click="clearEvergreen">Clear</button>
           </div>
         </div>
 
@@ -1707,14 +1606,7 @@ export default {
       </section>
 
       <!-- Services ----------------------------------------------------- -->
-      <section v-if="!identity.services.length && !servicesOpen" id="ar-sec-services" class="ar-card ar-card--folded">
-        <div class="ar-card__head ar-card__head--inline">
-          <h2 class="ar-card__title">Services</h2>
-          <p class="ar-card__fold-note">Offer work people can hire you for?</p>
-          <button type="button" class="ar-svc__add" @click="openServices">+ Add a service</button>
-        </div>
-      </section>
-      <section v-else id="ar-sec-services" class="ar-card">
+      <section id="ar-sec-services" class="ar-card">
         <h2 class="ar-card__title">Services</h2>
         <p class="ar-card__lead">
           What you can be hired for — each becomes a Schema.org <code>Service</code> linked to you as
@@ -1760,85 +1652,6 @@ export default {
           </button>
         </div>
       </section>
-
-      <!-- Projects ----------------------------------------------------- -->
-      <section v-if="!identity.projects.length && !projectsOpen" id="ar-sec-projects" class="ar-card ar-card--folded">
-        <div class="ar-card__head ar-card__head--inline">
-          <h2 class="ar-card__title">Projects</h2>
-          <p class="ar-card__fold-note">Made a plugin, app or library?</p>
-          <button type="button" class="ar-svc__add" @click="openProjects">+ Add a project</button>
-        </div>
-      </section>
-      <section v-else id="ar-sec-projects" class="ar-card">
-        <h2 class="ar-card__title">Projects</h2>
-        <p class="ar-card__lead">
-          Software you made — a plugin, an app, an open-source library. Each becomes a Schema.org
-          <code>SoftwareApplication</code> with you as the author, and is listed in llms.txt and discovery.json,
-          so AI assistants can answer “who made this?” and link the right download. Optional; leave empty if
-          you don't make software.
-        </p>
-
-        <div v-for="(project, i) in identity.projects" :key="i" class="ar-svc">
-          <button type="button" class="ar-svc__x" aria-label="Remove project" v-tip="`Remove project`" @click="removeProject(i)">×</button>
-          <div class="ar-svc__row">
-            <input
-              v-model="project.name"
-              type="text"
-              class="ar-input ar-svc__name"
-              placeholder="Project name (e.g. My Plugin)"
-              aria-label="Project name"
-            />
-            <input
-              v-model="project.version"
-              type="text"
-              class="ar-input ar-svc__url"
-              placeholder="Version (optional)"
-              aria-label="Project version"
-            />
-          </div>
-          <input
-            v-model="project.description"
-            type="text"
-            class="ar-input"
-            placeholder="One line on what it does (optional)"
-            aria-label="Project description"
-          />
-          <div class="ar-svc__row">
-            <input
-              v-model="project.url"
-              type="url"
-              class="ar-input ar-svc__url"
-              placeholder="Home page https://… (optional)"
-              aria-label="Project home page"
-            />
-            <input
-              v-model="project.repo"
-              type="url"
-              class="ar-input ar-svc__url"
-              placeholder="Source code https://… (optional)"
-              aria-label="Project source code"
-            />
-            <input
-              v-model="project.download"
-              type="url"
-              class="ar-input ar-svc__url"
-              placeholder="Download https://… (optional)"
-              aria-label="Project download"
-            />
-          </div>
-        </div>
-        <button type="button" class="ar-svc__add" @click="addProject">+ Add a project</button>
-
-        <div v-if="identity.projects.length || projectsDirty" class="ar-id-foot">
-          <span v-if="projectsSaving" class="ar-id-foot__status">Saving…</span>
-          <span v-else-if="projectsDirty" class="ar-id-foot__status is-dirty">Unsaved changes</span>
-          <span v-else-if="projectsSaved" class="ar-id-foot__status is-saved">Saved ✓</span>
-          <span v-else class="ar-id-foot__status">Saved</span>
-          <button type="button" class="ar-btn" :disabled="projectsSaving || !projectsDirty" @click="$emit('save-projects')">
-            {{ projectsSaving ? 'Saving…' : 'Save projects' }}
-          </button>
-        </div>
-      </section>
     </div>
 
     <!-- ============================================================ -->
@@ -1868,7 +1681,7 @@ export default {
               </span>
             </label>
           </div>
-          <small class="ar-field__hint">Written into robots.txt as <code>{{ signalPreview }}</code></small>
+          <small class="ar-field__hint">Emitted in robots.txt as <code>{{ signalPreview }}</code></small>
         </div>
 
         <div class="ar-field">
@@ -1896,56 +1709,9 @@ export default {
             <small class="ar-field__hint">
               Refused by name with <code>Disallow: /</code>.
               <span v-if="signal.ai_train">Training is Allowed, so only the crawlers you list here are blocked.</span>
-              <button v-if="!isDefaultTrainers" type="button" class="ar-linkbtn ar-linkbtn--act" @click="resetTrainers">Reset to defaults</button>
+              <button v-if="!isDefaultTrainers" type="button" class="ar-linkbtn" @click="resetTrainers">Reset to defaults</button>
             </small>
           </div>
-        </div>
-
-        <!-- The live robots.txt, VISIBLE — not behind a click (his call). Always
-             the real fetched file, never a reconstruction: a disk file, an SEO
-             suite owning the job, or a server quirk (a 404 status wrapping a
-             perfectly good body — Valet/Herd's nginx does this) must all show
-             as the truth, with the status said out loud when it isn't 200. -->
-        <div class="ar-field">
-          <div class="ar-robots-head">
-            <label>robots.txt — what crawlers receive <span class="ar-field__tag">live</span></label>
-            <small class="ar-field__hint ar-robots-head__meta">
-              Fetched from your site just now — exactly what a crawler receives.
-              <button type="button" class="ar-linkbtn ar-linkbtn--act" @click="fetchRobotsPreview">Refresh</button>
-            </small>
-          </div>
-          <small v-if="robotsDrift" class="ar-field__hint ar-robots-status">
-            You changed crawler settings after this was fetched. The file below shows your site as it is
-            saved right now — press Save, and this refreshes by itself.
-          </small>
-          <pre class="ar-robots-preview" :class="{ 'is-stale': robotsDrift }">{{ robotsPreview.text || 'Loading…' }}</pre>
-          <small
-            v-if="robotsPreview.status && 200 !== robotsPreview.status"
-            class="ar-field__hint ar-robots-status"
-          ><svg class="ar-rev-vwhy" v-tip="`The content is fine, the wrapper is wrong: the file arrived with code ${robotsPreview.status} instead of 200. This usually comes from the web server in front of WordPress, not from these settings.`" tabindex="0" role="img" aria-label="Why" viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="8" cy="8" r="6.4" /><path d="M8 7.4v3.2" /><path d="M8 5.1v.1" /></svg>Served with error code {{ robotsPreview.status }} — a strict crawler may ignore it.</small>
-        </div>
-
-        <!-- Owner-written robots.txt rules — append-only, so an edit can never
-             break the generated lines above, and clearing the box is the whole
-             reset. -->
-        <div class="ar-field">
-          <label for="ar-robots-extra">Extra robots.txt rules <span class="ar-field__tag">optional · advanced</span></label>
-          <textarea
-            id="ar-robots-extra"
-            v-model="settings.robots_extra"
-            class="ar-input ar-robots-extra"
-            rows="4"
-            spellcheck="false"
-            placeholder="User-agent: FooBot&#10;Disallow: /private/"
-          ></textarea>
-          <small class="ar-field__hint">
-            Added to the end of the file above, exactly as written. The rules above always stay — this
-            box can only add, and clearing it removes your rules again. It works only while WordPress
-            generates robots.txt: a real robots.txt file on your server, or an SEO plugin that owns the
-            file, takes over completely. That is also the door for full control: upload your own
-            robots.txt file to the site root and it replaces everything here — WordPress, every plugin
-            and this one all step aside, and the preview above will show your file.
-          </small>
         </div>
 
         <!-- Opt-out channels — only relevant when reserving (training blocked) -->
@@ -2021,9 +1787,8 @@ export default {
       <section id="ar-sec-blocking" class="ar-card">
         <h2 class="ar-card__title">Block Scanners &amp; Scrapers <span class="ar-field__tag">optional</span></h2>
         <p class="ar-card__lead">
-          The Crawler Policy rules above are a polite request, written into robots.txt — well-behaved
-          crawlers honour them. This is the hard stop: the crawlers below are turned away from your AI
-          files instead of being served. Off by default.
+          The crawler rules above are a polite request — well-behaved crawlers honour them. This is the
+          hard stop: the crawlers below are turned away from your AI files instead of being served. Off by default.
         </p>
 
         <label class="ar-toggle">
@@ -2053,7 +1818,7 @@ export default {
           <div class="ar-field">
             <div class="ar-field__head">
               <label>Blocked user-agents <span class="ar-field__tag">optional</span></label>
-              <button v-if="api" type="button" class="ar-linkbtn ar-linkbtn--act ar-field__manage" @click="clientManagerOpen = true">Manage clients</button>
+              <button v-if="api" type="button" class="ar-linkbtn ar-field__manage" @click="clientManagerOpen = true">Manage clients</button>
             </div>
             <TagInput v-model="settings.blocked_agents" placeholder="Add a user-agent to deny — 3+ characters" />
             <div v-if="scannerSuggestions.length" class="ar-suggest">
@@ -2090,7 +1855,6 @@ export default {
             <strong>Safe by design.</strong>
             This only affects the AI files this plugin makes (like <code>llms.txt</code> and <code>discovery.json</code>).
             Your normal pages, your real files on disk, and anything your SSL certificate needs keep working as usual.
-            Nothing on these two lists changes robots.txt — that file is written by the Crawler Policy card above.
           </p>
 
           <p v-if="!settings.verify_bots" class="ar-card__note ar-warn">
@@ -2107,7 +1871,7 @@ export default {
         <div class="ar-field ar-field--allow">
           <div class="ar-field__head">
             <label>Always allowed <span class="ar-field__tag">trusted</span></label>
-            <button v-if="api" type="button" class="ar-linkbtn ar-linkbtn--act ar-field__manage" @click="clientManagerOpen = true">Manage clients</button>
+            <button v-if="api" type="button" class="ar-linkbtn ar-field__manage" @click="clientManagerOpen = true">Manage clients</button>
           </div>
           <TagInput v-model="settings.allowed_agents" placeholder="Add a user-agent to trust" />
           <small v-if="(settings.allowed_agents || []).length" class="ar-field__hint">
@@ -2219,7 +1983,7 @@ export default {
         <div class="ar-field ar-verreg">
           <div class="ar-field__head">
             <label>Verified bots <span class="ar-field__tag">registry</span></label>
-            <button type="button" class="ar-linkbtn ar-linkbtn--act ar-field__manage" @click="toggleVerAdd">
+            <button type="button" class="ar-linkbtn ar-field__manage" @click="toggleVerAdd">
               {{ verAddOpen ? 'Close' : 'Add a bot' }}
             </button>
           </div>
@@ -2281,7 +2045,7 @@ export default {
                   @click.stop="copyVal(row.url, 'Ranges URL')"
                 >IP ranges</button>
               </span>
-              <button v-if="!row.builtin" type="button" class="ar-linkbtn ar-linkbtn--act ar-verreg__remove" @click="removeVerifier(row)">Remove</button>
+              <button v-if="!row.builtin" type="button" class="ar-linkbtn ar-verreg__remove" @click="removeVerifier(row)">Remove</button>
             </li>
           </ul>
 
@@ -2336,7 +2100,6 @@ export default {
         v-if="clientManagerOpen"
         :api="api"
         @close="clientManagerOpen = false"
-        @edge-changed="$refs.cloudflareCard && $refs.cloudflareCard.refreshStatus()"
         @changed="$emit('clients-changed', $event)"
       />
     </Teleport>
@@ -2447,7 +2210,7 @@ export default {
            produces render on the Request Log screen, next to the log they explain.
            Future sources (Search Console, Analytics) join this group as sections. -->
 
-      <CloudflareCard ref="cloudflareCard" :settings="settings" :api="api" :active="group === 'sources'" @manage-clients="clientManagerOpen = true" />
+      <CloudflareCard :settings="settings" :api="api" :active="group === 'sources'" />
 
       <GoogleCard :api="api" :active="group === 'sources'" @navigate="$emit('navigate', $event)" />
 
@@ -2541,17 +2304,7 @@ export default {
            kept ABOVE the zone break so the developer & maintenance zone stays a
            coherent pair on phones. -->
       <section class="ar-card ar-card--muted ar-card--endpoints">
-        <!-- ⛔ RENAMED WITH THE RAIL, not after it. This card and the rail's
-             first card list the SAME three files — this one only appears when the
-             rail is hidden on a narrow screen — so leaving "Live Endpoints" here
-             would give one thing two names depending on window width.
-             ⚠️ Title Case here, sentence case in the rail: this is an <h2> card
-             title among "Weekly Email" and "Search Basics", and it follows its
-             own neighbours. The rail's kicker is a different surface.
-             ⛔ And it may not say "read" either — see the rail's note: a heading
-             calling THESE the files AI reads implies the discovery documents are
-             not read, and they are. -->
-        <h2 class="ar-card__title">What Your Site Covers</h2>
+        <h2 class="ar-card__title">Live Endpoints</h2>
         <ul class="ar-links">
           <li><a :href="endpoints.llms" target="_blank" rel="noopener">{{ endpoints.llms }}</a></li>
           <li><a :href="endpoints.llmsFull" target="_blank" rel="noopener">{{ endpoints.llmsFull }}</a></li>
@@ -2649,11 +2402,6 @@ export default {
               <p class="ar-modal__lead">
                 Every setting returns to the recommended factory defaults below. Your identity
                 profile — name, about, expertise and links — is cleared. This can’t be undone.
-              </p>
-              <p class="ar-modal__lead">
-                Your connections stay: keys for Cloudflare, Bing and Google, AI provider keys, your
-                Telegram bot, your MCP token and approved assistants. Disconnect them on their own
-                screens if you want them gone.
               </p>
             </div>
 

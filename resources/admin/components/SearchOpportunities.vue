@@ -33,7 +33,6 @@ export default {
       search: null,
       searchPick: '', // The engine the owner chose; '' = let the server pick the richer one.
       busySearchIgnore: 0, // Post id mid-flight in the search worklist's own set-aside.
-      busySearchDismiss: '', // The SEARCH mid-flight in the dismissal ledger.
       // Which groups the owner has opened or closed by hand, keyed by the
       // group's own key — NEVER by index. This list re-reads on `polled` and
       // on every return, and the cards re-sort as ranks move, so an
@@ -68,11 +67,8 @@ export default {
     // The section shows whenever there is anything to act on — a worklist, an
     // honest state, or set-aside pages waiting to be restored (a held-back page
     // must never become invisible just because today's report is empty).
-    // ⛔ Set-aside SEARCHES count for exactly the same reason, and more sharply:
-    // an agent can add to that ledger, so the only screen that can empty it must
-    // not hide itself on a quiet day.
     hasSearchSection() {
-      return !!this.searchState || this.searchAside.length > 0 || this.searchDismissed.length > 0;
+      return !!this.searchState || this.searchAside.length > 0;
     },
     // What Readiness's pointer card needs to know, and nothing more: whether
     // this section would show at all, and the two counts its chip states.
@@ -151,33 +147,8 @@ export default {
       const n = this.search && this.search.report && this.search.report.noise;
       return n ? Number(n.share) || 0 : 0;
     },
-    // ⛔ ITS OWN NUMBER, and the only one the "these weren't people" paragraph
-    // may quote. searchNoiseShare covers everything left out for any reason —
-    // operator probes, pasted addresses, pasted prompts, searches the owner set
-    // aside — and calling all of that machine traffic would be a claim about
-    // the searcher with nothing behind it.
-    searchProbeShare() {
-      const n = this.search && this.search.report && this.search.report.noise;
-      return n ? Number(n.probeShare) || 0 : 0;
-    },
     showSearchNoise() {
-      return this.searchProbeShare >= 25;
-    },
-    // The owner's own ledger of set-aside SEARCHES, whole — never the capped
-    // examples list. A dismissal they cannot see is one they cannot lift.
-    searchDismissed() {
-      const n = this.search && this.search.report && this.search.report.noise;
-      return (n && Array.isArray(n.dismissed)) ? n.dismissed : [];
-    },
-    // Why a search was left out, in the owner's words. Anything unrecognised
-    // returns '' and the cell stays empty — never a guess at a reason.
-    noiseReason() {
-      return (kind) => ({
-        operator: 'uses a search operator',
-        address: 'a web address, not a question',
-        paste: 'too long to be a typed search',
-        dismissed: 'you set it aside',
-      }[kind] || '');
+      return this.searchNoiseShare >= 25;
     },
     searchNoiseExamples() {
       const n = this.search && this.search.report && this.search.report.noise;
@@ -276,11 +247,6 @@ export default {
     },
   },
   methods: {
-    // A split where every page but one is a tag or category archive: that one
-    // post is the answer, and the archives are what to set aside.
-    soleAnswer(c) {
-      return c.pages.some((p) => p.archive) && c.pages.filter((p) => !p.archive).length === 1;
-    },
     // Finished cards to the foot of their group, order otherwise untouched (the
     // server ranks by impressions and that ranking is still right within each
     // half). Copied before sorting — sort() mutates, and these arrays belong to
@@ -346,20 +312,6 @@ export default {
     // `ident` is { post } for mapped pages, { url } for pages with no post
     // behind them (the homepage on some sites, an archive) — the ledger keys
     // differ, and the URL is the only identity an unmapped page has.
-    // Put a set-aside SEARCH back. There is no dismiss button on this screen yet
-    // — the machinery and the agent action exist, and WHERE an owner reaches for
-    // "this isn't a question for my site" is a placement decision for the owner
-    // to make, not one to guess at on a busy card. Restore lives here regardless,
-    // because a ledger an agent can add to and nobody can empty is a trap.
-    async restoreSearch(query) {
-      if (this.busySearchDismiss) return;
-      this.busySearchDismiss = query;
-      try {
-        this.search = await this.api.dismissSearch(query, false);
-      } finally {
-        this.busySearchDismiss = '';
-      }
-    },
     async setAsideSearch(ident, ignored = true) {
       const busy = (ident && (ident.post || ident.url)) || 0;
       if (this.busySearchIgnore || !busy) return;
@@ -481,7 +433,7 @@ export default {
          it comes first: it explains both an empty worklist and why Search
          Performance — which keeps the raw record — shows bigger numbers. -->
     <p v-if="showSearchNoise" class="ar-checkgroup__blurb ar-opp__state ar-opp__noise">
-      <strong>{{ searchProbeShare }}% of the views {{ searchSourceLabel }} recorded on your
+      <strong>{{ searchNoiseShare }}% of the views {{ searchSourceLabel }} recorded on your
       pages weren’t people.</strong> They came from automated <code>site:</code> and
       <code>intext:</code> probes — scrapers and SEO tools running bulk searches. Those
       are left out of everything below, because no title rewrite makes a scraper click.
@@ -506,16 +458,11 @@ export default {
                  larger than the single site-wide number Search Performance shows
                  for the same search — and without a header that reads as a
                  contradiction. -->
-            <tr><th>Search left out</th><th>Why</th><th>Views across your pages</th></tr>
+            <tr><th>Search left out</th><th>Views across your pages</th></tr>
           </thead>
           <tbody>
-            <!-- ⛔ THE REASON, PER ROW. With one rule it could live in a
-                 footnote; there are four now, and a list that does not say which
-                 one applied cannot be audited — which is the only thing it is
-                 for. -->
             <tr v-for="(ex, i) in searchNoiseExamples" :key="i">
               <td class="ar-opp__q">{{ ex.query }}</td>
-              <td class="ar-opp__why">{{ noiseReason(ex.kind) }}</td>
               <td class="ar-opp__num">{{ ex.impressions.toLocaleString() }}</td>
             </tr>
           </tbody>
@@ -523,13 +470,9 @@ export default {
       </div>
       <p class="ar-opp__noisefoot">
         <template v-if="searchNoiseExamples.length > 1">Showing the {{ searchNoiseExamples.length }} biggest.</template>
-        A search is dropped when it uses an operator — <code>site:</code>
+        A search is only dropped when it uses an operator — <code>site:</code>
         <code>intext:</code> <code>inurl:</code> <code>filetype:</code> and the
-        like, the way machines search rather than people; when it is a web
-        address somebody pasted into the search box; when it is far longer than
-        anything a person types; or when you set it aside yourself. Nothing else
-        is filtered — a short search that reads like nonsense is still a search
-        somebody ran, and it stays until you say otherwise.
+        like — the way machines search, not people.
       </p>
     </details>
 
@@ -645,7 +588,7 @@ export default {
                      numbers are still worth reading; only the ask is withdrawn. -->
                 <p v-if="card.waiting" class="ar-opp__waiting">
                   <span class="ar-opp__waiting-mark" aria-hidden="true">◐</span>
-                  <span>{{ group.waitingLabel }}<template v-if="waitingSince(card)"> On this list since {{ waitingSince(card) }}.</template></span>
+                  <span>{{ group.waitingLabel }}<template v-if="waitingSince(card)"> Waiting since {{ waitingSince(card) }}.</template></span>
                 </p>
                 <div class="ar-opp__qwrap">
                   <table class="ar-opp__queries">
@@ -700,12 +643,9 @@ export default {
                        truth that fits it: the HOMEPAGE's result title really is the
                        site title + tagline (that's what core prints for the front
                        page), so it gets that instruction and a real door to
-                       Settings → General; a TERM archive takes its title from the
-                       term's name, so its door is the term's edit screen; any other
-                       doorless address (a date archive, a gone permalink) has no
-                       single lever, so no lever is named. -->
+                       Settings → General; any other doorless address (an archive, a
+                       gone permalink) has no single lever, so no lever is named. -->
                   <span v-if="card.doorless === 'home'" class="ar-opp__noeditor">This is your homepage — searchers see your site title and tagline as its title; its description comes from your theme.</span>
-                  <span v-else-if="card.doorless === 'term'" class="ar-opp__noeditor">This is the {{ card.term_label.toLowerCase() }} page for “{{ card.term_name }}” — WordPress builds it from the posts that carry it, and takes its title from the {{ card.term_label.toLowerCase() }}’s name. If one of those posts answers this search better, set this page aside.</span>
                   <span v-else-if="card.doorless" class="ar-opp__noeditor">There is no post behind this address. WordPress builds this page from other content — an archive, or an address that no longer exists — so there is no editor to open.</span>
                   <!-- A finished card keeps a door and loses the instructions.
                        Every fix link lands ON a field, so it asks for an edit —
@@ -720,7 +660,6 @@ export default {
                        and the one that reads like the front end must not. -->
                   <a v-if="card.waiting && card.open_url" :href="card.open_url" target="_blank" rel="noopener" class="ar-opp__edit">Open in editor</a>
                   <template v-if="!card.waiting">
-                    <a v-if="card.doorless === 'term' && card.term_url" :href="card.term_url" target="_blank" rel="noopener" class="ar-opp__edit is-primary">Edit this {{ card.term_label.toLowerCase() }}</a>
                     <a v-if="card.doorless === 'home' && card.general_url" :href="card.general_url" target="_blank" rel="noopener" class="ar-opp__edit is-primary">Edit site title &amp; tagline</a>
                     <a v-if="card.edit_url" :href="card.edit_url" target="_blank" rel="noopener" class="ar-opp__edit is-primary">Improve meta title &amp; description</a>
                     <a v-if="group.key === 'almost' && card.links_url" :href="card.links_url" target="_blank" rel="noopener" class="ar-opp__edit">Add internal links</a>
@@ -808,14 +747,7 @@ export default {
             <span><b>#{{ p.position }}</b>position</span>
           </span>
           <span class="ar-clsn__bar" aria-hidden="true"><i :style="{ width: Math.round(p.share * 100) + '%' }"></i></span>
-          <!-- An ARCHIVE row always keeps its set-aside, winner or not: a tag
-               page that out-ranks the post it lists is not the answer, and
-               setting it aside hands the search back to the post. -->
-          <span v-if="p.winner && !p.archive" class="ar-clsn__win">Earns the click</span>
-          <!-- …and the one POST up against archives is the answer, whatever
-               its share: setting it aside, or pointing it at a list of posts,
-               would be advice against the only page that answers. -->
-          <span v-else-if="!p.archive && soleAnswer(c)" class="ar-clsn__win">The answer</span>
+          <span v-if="p.winner" class="ar-clsn__win">Earns the click</span>
           <span v-else class="ar-clsn__acts">
             <a v-if="p.editUrl" class="ar-clsn__act" :href="p.editUrl" target="_blank" rel="noopener">Open to edit</a>
             <button
@@ -826,10 +758,6 @@ export default {
             >Set this aside</button>
           </span>
         </div>
-        <p v-if="c.pages.some((p) => p.archive)" class="ar-clsn__arch">
-          A tag or category page only lists posts — it is not the answer, even when it ranks higher.
-          Set it aside and this search counts for the post instead.
-        </p>
       </div>
 
       <p class="ar-card__note">
@@ -854,30 +782,6 @@ export default {
          quietly excluded forever; the rows are a reference, read on the rare
          visit that restores something. Same classes as the Readiness fold on
          purpose: two lists doing one job must not look like two ideas. -->
-    <!-- Set-aside SEARCHES. Same shape and classes as the page ledger below it:
-         two lists doing one job must not look like two ideas. Shown whenever it
-         has anything in it, because an agent can add to this list and an owner
-         who cannot see it cannot lift it. -->
-    <details v-if="searchDismissed.length" class="ar-fold ar-setaside">
-      <summary class="ar-setaside__head">
-        <strong class="ar-setaside__title">Searches set aside <span class="ar-optcheck__n">· {{ searchDismissed.length }}</span></strong>
-        <span class="ar-setaside__note">no page is judged on these</span>
-      </summary>
-      <ul class="ar-optcheck__pages">
-        <li v-for="q in searchDismissed" :key="q.query" class="ar-optcheck__row">
-          <div class="ar-optcheck__asided">
-            <span class="ar-optcheck__page ar-optcheck__page--muted">{{ q.query }}</span>
-          </div>
-          <button
-            type="button"
-            class="ar-optcheck__restore"
-            :disabled="busySearchDismiss === q.query"
-            @click="restoreSearch(q.query)"
-          >Restore</button>
-        </li>
-      </ul>
-    </details>
-
     <details v-if="searchAside.length" class="ar-fold ar-setaside">
       <summary class="ar-setaside__head">
         <strong class="ar-setaside__title">Set aside from search <span class="ar-optcheck__n">· {{ searchAside.length }}</span></strong>

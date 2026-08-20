@@ -61,10 +61,6 @@ final class Module {
 		self::schedule();
 		// Count human visits referred from AI assistants (the mirror of the bot log).
 		add_action( 'template_redirect', array( Referrals::class, 'maybe_record' ), 30 );
-		// The machine half of the same moment: Referrals counts the humans an AI sent,
-		// this records the machines that read the page themselves. One hook, one
-		// priority, two mutually exclusive tests — see PageViews::is_machine().
-		add_action( 'template_redirect', array( PageViews::class, 'maybe_record' ), 30 );
 		// Opt-in "CDN mode": when on, the server-side recorder above stands down and a tiny
 		// front-end beacon counts instead, so referrals survive a full-page cache. A default
 		// install adds no front-end script at all.
@@ -76,9 +72,6 @@ final class Module {
 		add_action( self::CRON, array( Referrals::class, 'prune' ) );
 		add_action( self::CRON, array( UnknownSources::class, 'prune' ) );
 		add_action( self::CRON, array( FlaggedIps::class, 'prune' ) );
-		// Rows logged before they carried a post are matched to one, a batch a day as a floor;
-		// any screen that reads per-post traffic also moves it along {@see \Agentimus\PostTraffic::backfill()}.
-		add_action( self::CRON, array( \Agentimus\PostTraffic::class, 'backfill' ), 20, 0 );
 		// Opting back out of IP storage purges what was kept (Settings::update fires this).
 		add_action( 'agentimus_flagged_ips_purge', array( FlaggedIps::class, 'clear' ) );
 		// Suggest privacy-policy text for the site owner — but only while the opt-in
@@ -114,7 +107,23 @@ final class Module {
 					'methods'             => 'GET',
 					'permission_callback' => array( $this, 'can_manage' ),
 					'callback'            => function () {
-						return rest_ensure_response( $this->stats_payload() );
+						$stats = Repository::stats( $this->settings );
+						// The Agent Access nav badge rides THIS payload — the one the dashboard
+						// already polls for the review bell — rather than polling its own endpoint
+						// every tick. One COUNT query on a request that was happening anyway, versus
+						// a second HTTP round-trip that would also drag back up to 100 event rows
+						// just to render a number.
+						$stats['agentAccessUnseen'] = \Agentimus\AgentAccess\Store::unseen_count();
+						// People and machines, side by side, from the payload above
+						// plus one indexed aggregate per connected search source.
+						// Assembled server-side so the two halves can never drift
+						// apart between the screens that show them.
+						$stats['audience'] = \Agentimus\Audience::from_stats( $stats );
+						// The systems roll-up card rides here too: option reads, two
+						// indexed COUNTs and two file_exists — see Systems for why the
+						// expensive truths it points at are NOT recomputed on this poll.
+						$stats['systems'] = \Agentimus\Systems::summary( $this->settings, $stats );
+						return rest_ensure_response( $stats );
 					},
 				),
 				array(
@@ -122,7 +131,7 @@ final class Module {
 					'permission_callback' => array( $this, 'can_manage' ),
 					'callback'            => function () {
 						Repository::clear();
-						return rest_ensure_response( $this->stats_payload() );
+						return rest_ensure_response( Repository::stats( $this->settings ) );
 					},
 				),
 			)
@@ -256,14 +265,8 @@ final class Module {
 					// ⚠️ The handler casts to string and validates per token, so both
 					// shapes land on the same check.
 					'verdict'  => array( 'type' => array( 'string', 'integer' ) ),
-					// Web Bot Auth. A list of exact signers, and/or the wildcard `*`
-					// meaning "carried a signature at all" — the only way to ask the
-					// question an owner asks first. {@see Repository::log()}
-					'signer'   => array( 'type' => 'string' ),
 					// Prefix match only — see Repository::log().
 					'ua'       => array( 'type' => 'string' ),
-					// One post's reads — the hand-off from Your Content's traffic detail.
-					'post'     => array( 'type' => 'integer' ),
 					'before'   => array( 'type' => 'integer' ),
 					'per_page' => array( 'type' => 'integer' ),
 					// Sorting. 'at' (newest first) is the default and the only one
@@ -271,9 +274,6 @@ final class Module {
 					'orderby'  => array( 'type' => 'string' ),
 					'order'    => array( 'type' => 'string' ),
 					'offset'   => array( 'type' => 'integer' ),
-					// "visits" groups each visitor's requests into visits, newest first and
-					// cursor-paged; sorting and offset do not apply. {@see Repository::visits()}
-					'group'    => array( 'type' => 'string' ),
 				),
 			)
 		);
@@ -509,18 +509,12 @@ final class Module {
 		if ( $max < 1 ) {
 			return true; // Cap disabled.
 		}
-		// ⛔ One key PER CLOCK WINDOW, like every sibling limiter. A single
-		// fixed key got a fresh 60-second life on every hit, so under steady
-		// traffic it never expired: it climbed to the cap and then refused
-		// every hit for a minute, over and over — about 30% of real visits
-		// lost at half the cap (found in the 2026-10-23 audit). Kept for two
-		// windows so a hit at a window's edge still finds its count.
-		$key   = 'agentimus_beacon_rate_' . (int) floor( time() / self::BEACON_RATE_WINDOW );
+		$key   = 'agentimus_beacon_rate';
 		$count = (int) get_transient( $key );
 		if ( $count >= $max ) {
 			return false;
 		}
-		set_transient( $key, $count + 1, self::BEACON_RATE_WINDOW * 2 );
+		set_transient( $key, $count + 1, self::BEACON_RATE_WINDOW );
 		return true;
 	}
 
@@ -576,15 +570,7 @@ final class Module {
 			);
 		}
 		$this->settings->block_agent( $token );
-		$payload = $this->block_payload();
-
-		// The owner's click only. An agent's block goes through Review and stays local.
-		$cloudflare = new \Agentimus\Cloudflare\Settings();
-		$core       = new Settings();
-		if ( $core->get( 'cf_edge_block', false ) && $cloudflare->connected() ) {
-			$payload['edge'] = ( new \Agentimus\Cloudflare\EdgeBlock( $cloudflare, $core ) )->add( $token );
-		}
-		return rest_ensure_response( $payload );
+		return rest_ensure_response( $this->block_payload() );
 	}
 
 	/**
@@ -614,8 +600,8 @@ final class Module {
 	 * the client so it drops out of the list WITHOUT being allow- or block-listed (no
 	 * policy change), remembering the volume the owner saw so it can reappear if the
 	 * client later changes materially. Returns the refreshed stats so the row leaves in
-	 * place. No settings are touched, so — unlike block/allow — the response carries
-	 * no settings block.
+	 * place. No settings are touched, so — unlike block/allow — the response is stats
+	 * only.
 	 *
 	 * @param \WP_REST_Request $request Request.
 	 * @return \WP_REST_Response
@@ -625,7 +611,7 @@ final class Module {
 			(string) $request->get_param( 'ua' ),
 			(int) $request->get_param( 'hits' )
 		);
-		return rest_ensure_response( $this->stats_payload() );
+		return rest_ensure_response( Repository::stats( $this->settings ) );
 	}
 
 	/**
@@ -637,24 +623,15 @@ final class Module {
 	 */
 	public function clients() {
 		$decisions = Settings::decisions();
-		// The robots.txt trainer-block names, lowercased once. A TRUSTED client
-		// whose name is also on that list is a contradiction the owner may well
-		// mean — public "stay away", private "never refused" — but the two
-		// surfaces may only disagree OUT LOUD, so the Allowed row must say it.
-		// Exact name match (case-insensitive): the robots.txt line is per exact
-		// User-agent name, and a looser match would claim a line that isn't there.
-		$trainers = array_map( 'strtolower', array_map( 'trim', array_map( 'strval', (array) $this->settings->get( 'blocked_trainers', array() ) ) ) );
-		$describe = static function ( $tokens, $dates, array $robots_blocked = array() ) {
+		$describe  = static function ( $tokens, $dates ) {
 			$rows = array();
 			foreach ( (array) $tokens as $token ) {
 				$token = (string) $token;
 				$known = Catalog::identify( $token );
 				$rows[] = array(
-					'token'  => $token,
-					'at'     => isset( $dates[ strtolower( $token ) ] ) ? (int) $dates[ strtolower( $token ) ] : 0,
-					'known'  => $known,
-					// True when this same name is on the robots.txt trainer list.
-					'robots' => in_array( strtolower( $token ), $robots_blocked, true ),
+					'token' => $token,
+					'at'    => isset( $dates[ strtolower( $token ) ] ) ? (int) $dates[ strtolower( $token ) ] : 0,
+					'known' => $known,
 				);
 			}
 			return $rows;
@@ -663,7 +640,7 @@ final class Module {
 		return rest_ensure_response(
 			array(
 				'blocked'  => $describe( $this->settings->get( 'blocked_agents', array() ), $decisions['block'] ),
-				'allowed'  => $describe( $this->settings->get( 'allowed_agents', array() ), $decisions['allow'], $trainers ),
+				'allowed'  => $describe( $this->settings->get( 'allowed_agents', array() ), $decisions['allow'] ),
 				'ignored'  => Repository::dismissals(),
 				// Settings-shaped mirror of the two lists, so the app can hand it to
 				// the same syncBlockSettings() the review queue's Allow/Block use —
@@ -760,14 +737,13 @@ final class Module {
 				array(
 					'status'   => 'no-ip',
 					'message'  => __( 'No address is on record for this client to re-check.', 'agentimus' ),
-					'activity' => $this->stats_payload(),
+					'activity' => Repository::stats( $this->settings ),
 				)
 			);
 		}
 
 		// Fresh FCrDNS for each address, with the published-IP-range check as fallback when
-		// rDNS is inapplicable (a range-only operator like GPTBot), inconclusive, or says no
-		// to an address the operator's own list names. Fold to
+		// rDNS is inapplicable (a range-only operator like GPTBot) or inconclusive. Fold to
 		// the WORST (spoofed > verified > undetermined), mirroring the ingest aggregation.
 		$verdict = 0;
 		$per_ip  = array();
@@ -793,7 +769,7 @@ final class Module {
 				'status'   => 'checked',
 				'verdict'  => $verdict,
 				'perIp'    => $per_ip,
-				'activity' => $this->stats_payload(),
+				'activity' => Repository::stats( $this->settings ),
 			)
 		);
 	}
@@ -852,43 +828,9 @@ final class Module {
 	 */
 	private function block_payload() {
 		return array(
-			'activity' => $this->stats_payload(),
+			'activity' => Repository::stats( $this->settings ),
 			'settings' => $this->settings->all(),
 		);
-	}
-
-	/**
-	 * The activity payload, assembled ONE way for every route that returns one.
-	 *
-	 * The admin app replaces its whole `activity` object with whatever an activity
-	 * route hands back, and the audience / systems cards gate their skeletons on
-	 * those blocks being present — so a route answering with bare Repository::stats()
-	 * silently strips them and both cards flash their first-load loading state on a
-	 * one-row action (that is exactly how the review queue's Ignore made "Who Reached
-	 * Your Site" reload). Same drift shape as the MCP projections: two surfaces, one
-	 * payload — never a slimmer copy per route.
-	 *
-	 * @return array Stats plus the blocks the dashboard screens ride on:
-	 *               agentAccessUnseen, audience, systems.
-	 */
-	private function stats_payload() {
-		$stats = Repository::stats( $this->settings );
-		// The Agent Access nav badge rides THIS payload — the one the dashboard
-		// already polls for the review bell — rather than polling its own endpoint
-		// every tick. One COUNT query on a request that was happening anyway, versus
-		// a second HTTP round-trip that would also drag back up to 100 event rows
-		// just to render a number.
-		$stats['agentAccessUnseen'] = \Agentimus\AgentAccess\Store::unseen_count();
-		// People and machines, side by side, from the payload above
-		// plus one indexed aggregate per connected search source.
-		// Assembled server-side so the two halves can never drift
-		// apart between the screens that show them.
-		$stats['audience'] = \Agentimus\Audience::from_stats( $stats );
-		// The systems roll-up card rides here too: option reads, two
-		// indexed COUNTs and two file_exists — see Systems for why the
-		// expensive truths it points at are NOT recomputed on this poll.
-		$stats['systems'] = \Agentimus\Systems::summary( $this->settings, $stats );
-		return $stats;
 	}
 
 	/**
@@ -931,7 +873,7 @@ final class Module {
 		// ⛔ `ua` is NOT one of them: it is a prefix match, and a list of prefixes
 		// is a different question ("starts with any of these") that the index
 		// cannot answer the same way. One needle, as before.
-		foreach ( array( 'agent', 'endpoint', 'network', 'signer' ) as $key ) {
+		foreach ( array( 'agent', 'endpoint', 'network' ) as $key ) {
 			$raw = (string) $request->get_param( $key );
 			if ( '' === $raw ) {
 				continue;
@@ -953,11 +895,6 @@ final class Module {
 		$ua = sanitize_text_field( (string) $request->get_param( 'ua' ) );
 		if ( '' !== $ua ) {
 			$args['ua'] = substr( $ua, 0, 255 );
-		}
-
-		$post = absint( $request->get_param( 'post' ) );
-		if ( $post > 0 ) {
-			$args['post'] = $post;
 		}
 
 		// ⚠️ Validated per TOKEN, not on the joined string: one bad entry in a
@@ -995,7 +932,7 @@ final class Module {
 		// but a MISSPELLED order ('ascending') would silently reverse the list,
 		// so that one is refused.
 		$orderby = strtolower( trim( (string) $request->get_param( 'orderby' ) ) );
-		if ( '' !== $orderby && in_array( $orderby, array( 'at', 'client', 'endpoint', 'ua', 'status', 'network' ), true ) ) {
+		if ( '' !== $orderby && in_array( $orderby, array( 'at', 'client', 'endpoint', 'ua', 'status' ), true ) ) {
 			$args['orderby'] = $orderby;
 		}
 		$order = strtolower( trim( (string) $request->get_param( 'order' ) ) );
@@ -1017,23 +954,7 @@ final class Module {
 			}
 		}
 
-		$group = strtolower( trim( (string) $request->get_param( 'group' ) ) );
-		if ( '' !== $group && ! in_array( $group, array( 'rows', 'visits', 'pages' ), true ) ) {
-			return new \WP_Error(
-				'agentimus_bad_group',
-				__( 'Group must be "rows", "visits" or "pages".', 'agentimus' ),
-				array( 'status' => 400 )
-			);
-		}
-
-		if ( 'pages' === $group ) {
-			// ⭐ Only the dates narrow the Pages view: a page's line is the same reads
-			// its Your Content row counts, and a client or status filter would make
-			// the two disagree. The screen hides the other controls in this view.
-			return rest_ensure_response( \Agentimus\PostTraffic::pages( array_intersect_key( $args, array_flip( array( 'from', 'to', 'offset', 'per_page' ) ) ) ) );
-		}
-
-		return rest_ensure_response( 'visits' === $group ? Repository::visits( $args ) : Repository::log( $args ) );
+		return rest_ensure_response( Repository::log( $args ) );
 	}
 
 	/**

@@ -27,22 +27,7 @@ final class Admin {
 	 * design language. Scoping the --ar-ink override to these selectors re-inks
 	 * just them; class selectors also reach UI teleported to <body> (modals).
 	 */
-	/**
-	 * ⭐ THE THREE TOOLTIPS JOINED ON 2026-08-21 — his catch, on the Light
-	 * scheme: "also the tooltip". They are ink surfaces by the same test as
-	 * everything else here — each paints `background: var(--ar-ink)` with its
-	 * text in --ar-surface — and they were the only ones left out, so a bubble
-	 * came up in the app's own near-black beside a button wearing the scheme's
-	 * colour. That was true on every scheme, not just his; the Light room is
-	 * simply where a near-black bubble on a grey page is impossible to miss.
-	 * ⚠️ The carets are CHILDREN (.ar-act-tip__caret, .ar-act-uatip__caret) and
-	 * paint from the same token, so they follow without being named.
-	 * ⛔ .ar__mark, .ar-wiz__welcome-mark--brand and .ar-about-snippet are ink
-	 * grounds too and stay OUT, each for its own written reason: the two marks
-	 * are chrome that must not change with the mode (schemes.css restates them),
-	 * and the snippet is dressed per-scheme by hand.
-	 */
-	const SCHEME_SCOPE = '.ar-btn,.ar-tags__chip,.ar-rail-card.ar-rail-card--readiness,.ar-srcpick__btn.is-on,.ar-act-tip,.ar-act-uatip,.ar-tip';
+	const SCHEME_SCOPE = '.ar-btn,.ar-tags__chip,.ar-rail-card.ar-rail-card--readiness,.ar-srcpick__btn.is-on';
 
 	/** @var Settings */
 	private $settings;
@@ -306,19 +291,15 @@ final class Admin {
 			return $text;
 		}
 
-		$name = '<strong>' . esc_html__( 'Agentimus', 'agentimus' ) . '</strong>';
-
-		// Once the review ask has been answered for good (the Dashboard's prompt,
-		// or a click on the stars below), this line stops asking too. "Never asks
-		// again" holds everywhere, and the plugin keeps its name in its own footer.
+		// Once the Dashboard's review ask has been answered for good, this line
+		// stops asking too — "never asks again" holds everywhere, and someone
+		// who already reviewed isn't asked on every screen forever. Core's
+		// default footer text stands in.
 		if ( Review::closed() ) {
-			return sprintf(
-				/* translators: %s: plugin name (bold). */
-				__( 'Thank you for using %s.', 'agentimus' ),
-				$name
-			);
+			return $text;
 		}
 
+		$name  = '<strong>' . esc_html__( 'Agentimus', 'agentimus' ) . '</strong>';
 		$stars = sprintf(
 			'<a href="%1$s" target="_blank" rel="noopener" aria-label="%2$s" class="agentimus-rating-link">&#9733;&#9733;&#9733;&#9733;&#9733;</a>',
 			esc_url( 'https://wordpress.org/support/plugin/agentimus/reviews/?rate=5#new-post' ),
@@ -511,14 +492,10 @@ final class Admin {
 	 * rest of the app (headings, toggles, links, the teal accent, the
 	 * green/amber status tones) keeps the designed palette. Ink values come
 	 * from the curated SCHEME_INKS map for the core schemes and the
-	 * {@see scheme_ink()} derivation for third-party ones.
+	 * {@see scheme_ink()} derivation for third-party ones. The stock "fresh"
+	 * scheme emits nothing — the designed palette IS the fresh look.
 	 *
-	 * ⭐ THE STOCK "fresh" SCHEME LENDS BUT DOES NOT ADOPT (his call 2026-08-21):
-	 * it emits an ink like any other scheme — #262d31, the designed night card —
-	 * and nothing else, because the designed palette IS the fresh look and has
-	 * nothing to take from it. See the $accent gate below.
-	 *
-	 * @return string CSS custom-property rule, or '' (no scheme / opted out).
+	 * @return string CSS custom-property rule, or '' (default scheme / opted out).
 	 */
 	/**
 	 * Stamp the active colour scheme's OWN surface colour onto <body>, as
@@ -575,6 +552,7 @@ final class Admin {
 		if ( '' === $ink ) {
 			return '';
 		}
+		$surface = SchemeInk::card_surface_for( $base );
 
 		// ⭐⭐ colors[2] — WORDPRESS'S OWN HIGHLIGHT, and his idea, 2026-08-20. He
 		// pointed at the admin menu's CURRENT item — the one WordPress paints to
@@ -670,12 +648,12 @@ final class Admin {
 		//    alone left every wash teal while its own colour went blue. Same 12%
 		//    and 20% formulas the dark blocks use, against whatever surface is in
 		//    force.
-		// The colour every accent-driven thing takes: WordPress's own highlight
-		// where that reads on paper, and the ink otherwise — see $highlight above.
-		// ⚠️ THERE USED TO BE A THIRD CASE HERE, the "bright menu" surface, and it
-		// is gone with the branch that consumed it (2026-08-21). See the note on
-		// the return below.
-		$accent_hue = SchemeInk::carries_text( $highlight ) ? $highlight : $ink;
+		// The colour every accent-driven thing takes: the ink on a dark menu, the
+		// SURFACE on a bright one, and WordPress's own highlight where that reads
+		// on paper — see $highlight above.
+		$accent_hue = '' !== $surface
+			? $surface
+			: ( SchemeInk::carries_text( $highlight ) ? $highlight : $ink );
 
 		// ⭐⭐ THE GREEN ITSELF, not a list of the things wearing it. His call,
 		//    2026-08-20: "just apply this color where a green color was before,
@@ -728,53 +706,7 @@ final class Admin {
 		//    bars. His call 2026-08-20: this scheme wears the designed teal
 		//    #146b64 in both modes, the value its night block already restates,
 		//    and the one thing its mode changes is the rug.
-		// ⛔ AND NOTHING IS RE-KEYED IF IT IS A GREY. His catch 2026-08-21, on the
-		//    DEFAULT scheme — the one most people never change. `modern` registers
-		//    #1e1e1e; its highlight (#7b90ff) misses the text floor, so the line
-		//    above fell back to $ink, and the app emitted --ar-accent:#1e1e1e. The
-		//    traffic chart's bars, the links, the tab underlines, the numbers and
-		//    the readiness ring all went BLACK, and the app lost its colour on the
-		//    scheme that ships switched on.
-		// ⚠️ The guard beside this one could not catch it, and the reason is worth
-		//    keeping: carries_text() asks whether a colour can be READ, and a
-		//    near-black on cream reads at 18:1. It passed the test PRECISELY
-		//    because it has no colour in it. Readable and coloured are two
-		//    questions, and the accent needs both answered yes.
-		// ⭐ Emitting nothing leaves app.css's designed teal standing — the same
-		//    fallback the Light scheme takes, and the right one here: a scheme
-		//    whose own colour is a grey has no flavour to lend, so it lends none.
-		//    ⚠️ This also takes MIDNIGHT back to the teal (its ink is 12.6%
-		//    saturated, under the floor his ocean tuning set). Both generations of
-		//    it, by the same reasoning.
-		// ⛔ AND NOT ON FRESH, WHICH LENDS BUT DOES NOT ADOPT — his call 2026-08-21,
-		//    when he gave that scheme a light ink (#262d31) and nothing else.
-		//    ⭐ It is not a special case, it is the base case: the teal, the green
-		//       and the cream were all mixed ON fresh's charcoal. A scheme has
-		//       nothing to adopt from the palette that was designed against it, so
-		//       fresh lends its slabs a depth and takes no colour back.
-		//    ⚠️ WITHOUT THIS the app would go WordPress blue on the default-until-
-		//       7.1 scheme: fresh's highlight #2271b1 clears the text floor at
-		//       5.08:1 AND carries colour, so it would key --ar-accent, --ar-good
-		//       and both washes, and $rug_white would follow it. Measured, not
-		//       assumed. He asked for an ink; this keeps the ask to an ink.
-		//    ⛔ Keyed by SLUG on purpose, against this file's usual rule. Every
-		//       other lookup here asks "what colour is this scheme", which slugs
-		//       go stale about; this one asks "is this the scheme the palette was
-		//       drawn on", which is an identity and cannot be retuned away.
-		// ⛔⛔ AND NOT ON "light" EITHER, BY NAME — and this replaced a booby trap.
-		//    That scheme was held out by `! is_bright( $ink )` alone, which was
-		//    true only while its ink happened to sit above 0.42. On 2026-08-21 he
-		//    asked for #656363 (0.3922) and the guard would have silently opened:
-		//    its highlight is #c64606, a strong orange that DOES carry text, so
-		//    the whole app would have keyed to it the moment the ink went a shade
-		//    deeper. ⭐ A brightness number was never the right question. "This is
-		//    the scheme schemes.css dresses by hand, in both modes" is an
-		//    IDENTITY — the same reasoning as fresh's above — so it is stated as
-		//    one and the ink is free to be any depth he likes.
-		//    ⚠️ is_bright() stays in the condition: it still guards any FUTURE
-		//    scheme whose ink is too bright to carry these, which is a different
-		//    question from this one.
-		$accent = ( 'fresh' !== $scheme && 'light' !== $scheme && SchemeInk::carries_text( $accent_hue ) && SchemeInk::carries_colour( $accent_hue ) && ! self::is_bright( $ink ) )
+		$accent = ( SchemeInk::carries_text( $accent_hue ) && ! self::is_bright( $ink ) )
 			? ':root:not([data-ar-theme="dark"]){'
 				. $good
 				. '--ar-accent:' . $accent_hue . ';'
@@ -825,59 +757,87 @@ final class Admin {
 		//    the same "come forward" gesture, correct on a light ground because
 		//    the face it lifts to is dark. The score block above it already
 		//    deepens by filter for the same reason.
-		// ⛔ AND THE RUG FOLLOWS THE ACCENT, not the brightness of the ink. His
-		//    note above says it plainly — "a rug that has taken a SCHEME'S COLOUR
-		//    wears white" — and the test for that is whether the scheme lent one.
-		//    On the Default scheme it did not (grey, see $accent), yet this fired
-		//    anyway and washed the ring, the band word and the rungs to #e8e8e8:
-		//    a card with its green taken away and nothing put in its place. The
-		//    exemption he wrote for "fresh" — "the ONE rug that keeps the green is
-		//    the default's" — was keyed to a slug, and WordPress 7.1 moved the
-		//    default to `modern`, which walks straight past that early return.
-		// ⭐ Keyed to the accent instead, it holds for whichever scheme is the
-		//    default, this generation or the next. ⚠️ It subsumes the is_bright()
-		//    test it replaces: a bright ink is the Light scheme, whose $accent is
-		//    already empty for its own reason, so that rug is untouched as before.
-		$rug_white = '' === $accent
+		$rug_white = self::is_bright( $ink )
 			? ''
 			: $light . '.ar-rail-card.ar-rail-card--readiness'
 				. '{--rail-face:' . $face . ';--rail-good:' . $face . ';--rail-read:100%}'
 				. $rug_hover . '{color:#ffffff}';
 
-		// ⛔ THERE IS NO SECOND BRANCH ANY MORE. Until 2026-08-21 this returned
-		// early and ~60 lines below dressed a "bright menu" scheme in its own menu
-		// colour instead of a dark ink. That path died on 2026-08-20 when he
-		// collapsed blue, ocean and sunrise onto their 7.1 bars and SCHEME_SURFACES
-		// emptied — `card_surface_for()` could only ever answer '', so the test
-		// guarding the branch was always true and the code under it unreachable.
-		// It stood for a day with a comment saying so; this is that deletion.
-		// ⚠️ WHAT IT COST, so nobody has to reconstruct it from git: on a bright
-		// menu the ink surfaces AND the accent both took the menu's own colour
-		// (his call: "same as classic blue theme in light mode"), the rug's
-		// "N to fix" took a #f8c350 gold that survives a mid-tone ground, the
-		// GHOST button kept the dark ink because it paints on the PAGE, and the
-		// button hover DEEPENED instead of lifting. ⛔ Restoring any of that means
-		// restoring the branch too — adding a row to SCHEME_SURFACES alone would
-		// now do nothing, which is exactly why that table went with it.
-		$css = $scope . '{--ar-ink:' . $ink . '}' . $accent;
+		if ( '' === $surface ) {
+			// The ordinary case: a dark menu, and its ink dresses everything.
+			$css = $scope . '{--ar-ink:' . $ink . '}' . $accent;
 
-		// ⛔ …but NOT app.css's hover. It dives to --ar-ink-hard, which is
-		//    #000 by day, so a navy or brown button turns BLACK under the
-		//    pointer and throws its hue away — his catch on the dark blue:
-		//    "changes button to black, which is also not in sync".
-		// ⭐ A dark surface LIGHTENS instead. 88% toward white is a 1.35–1.46:1
-		//    shift across every ink we emit — the same gesture, read the same way.
-		// ⚠️ Skipped when the ink is itself bright: that is the Light scheme,
-		//    which schemes.css already dresses by hand, and this would
-		//    override it.
-		// ⚠️ AND NOT FOR "light", whose own day hover DEEPENS (schemes.css) —
-		// emitting a lighten here would be a rule that only ever loses.
-		if ( 'light' !== $scheme && ! self::is_bright( $ink ) ) {
-			$css .= $light . '.ar-btn:not(.ar-btn--ghost):not(.ar-btn--danger):hover:not(:disabled)'
-				. '{background:color-mix(in srgb,' . $ink . ' 88%,#fff);box-shadow:none}';
+			// ⛔ …but NOT app.css's hover. It dives to --ar-ink-hard, which is
+			//    #000 by day, so a navy or brown button turns BLACK under the
+			//    pointer and throws its hue away — his catch on the dark blue:
+			//    "changes button to black, which is also not in sync".
+			// ⭐ A dark surface LIGHTENS instead, by the mirror of what a bright
+			//    one does. 88% toward white is a 1.35–1.46:1 shift across every
+			//    ink we emit, against 1.28:1 for the bright case — the same
+			//    gesture, read the same way, from either end.
+			// ⚠️ Skipped when the ink is itself bright: that is the Light scheme,
+			//    which schemes.css already dresses by hand, and this would
+			//    override it.
+			if ( ! self::is_bright( $ink ) ) {
+				$css .= $light . '.ar-btn:not(.ar-btn--ghost):not(.ar-btn--danger):hover:not(:disabled)'
+					. '{background:color-mix(in srgb,' . $ink . ' 88%,#fff);box-shadow:none}';
+			}
+
+			return $css . $rug_white;
 		}
 
-		return $css . $rug_white;
+		// ---- A BRIGHT menu. His call: the surfaces ARE the menu's colour ----
+		//
+		// ⭐ AND SO IS THE ACCENT — $accent fires here exactly as it does on a
+		//    dark menu, only keyed to the SURFACE. His words, 2026-08-20:
+		//    "#52accc apply this to accent color in bright blue in light mode,
+		//    same as classic blue theme in light mode".
+		//    ⛔ This reverses two earlier attempts, and both failure modes are
+		//    worth keeping written down. Accent := the dark ink put TWO blues on
+		//    one screen — bright buttons beside dark links, chips, bars and
+		//    switches, with nothing to explain which was which. Accent left at
+		//    the app's teal put a blue scheme beside a green app. One colour, on
+		//    the surfaces and the accent alike, is the only version that reads as
+		//    a decision rather than an accident.
+		//    ⚠️ What it costs, measured: #52accc is 2.54:1 on the cream card, and
+		//    the white knob on a switch track reads 2.58:1 against its own track,
+		//    so an enabled switch is a weaker signal than it was. Raised with him
+		//    twice; his call both times.
+		$css = $scope . '{--ar-ink:' . $surface . '}' . $accent . $rug_white;
+
+		// The one coloured thing left on the rug: "N to fix". Its default
+		// --ar-warn-on-ink is mixed for a DARK card and vanishes on a bright one —
+		// 1.31:1 on blue, 1.76:1 on ocean. This is the gold that survives being
+		// put on any of the three (1.59 / 2.14 / 2.75).
+		// ⚠️ Still under every floor, and knowingly so: a saturated gold on a
+		// mid-tone ground cannot reach 3:1 without turning into cream and ceasing
+		// to read as the warning colour. The count is legible by position and size.
+		// ⛔ ONE VALUE, not a map. It used to be SCHEME_SURFACE_WARN keyed by
+		// colors[0], with two of the three schemes left without an entry and
+		// sitting at their broken defaults. A rule that covers every bright ground
+		// is both shorter and more honest than a table with holes in it.
+		$css .= $light . '.ar-rail-card--readiness .ar-rung__todo{color:#f8c350}';
+
+		// ⛔ The GHOST button keeps the DARK ink. It is the one control that
+		//    paints `color: var(--ar-ink)` on the PAGE rather than on the ink, so
+		//    the bright value would be 2.4:1 text on classic blue.
+		$css .= $light . '.ar-btn--ghost{color:' . $ink . '}';
+
+		// ⭐ Hover DEEPENS the surface and leaves the label alone.
+		//    ⛔ Not app.css's --ar-ink-hard, which is #000 by day and turned a
+		//       bright button black under the pointer.
+		//    ⛔ And not schemes.css's move for the Light scheme either, which
+		//       holds the ground and swaps the label to --ar-accent. That works
+		//       on Light's neutral grey; on a coloured surface the teal accent
+		//       fights the hue — his catch, on the blue: "the color goes out of
+		//       sync". A coloured button should deepen, not change hue.
+		//    ⭐ It also reads BETTER on hover, not worse: darkening under light
+		//       text lifts the label from 2.27:1 to 2.90:1 on the brighter blue,
+		//       while the surface itself shifts 1.28:1 — enough to feel.
+		$css .= $light . '.ar-btn:not(.ar-btn--ghost):not(.ar-btn--danger):hover:not(:disabled)'
+			. '{background:color-mix(in srgb,' . $surface . ' 88%,#000);box-shadow:none}';
+
+		return $css;
 	}
 
 	/**
@@ -970,51 +930,26 @@ final class Admin {
 			// ⭐ Titles are Title Case, the standing rule for every title this
 			// plugin writes.
 			'items'   => array(
-				// ⛔ EVERY RELEASE REWRITES THIS LIST, not just the ones that add
-				// features. The card re-shows whenever AGENTIMUS_VERSION changes, so
-				// leaving the last release's items here would greet an owner with news
-				// they have already read, under a heading claiming it is new — the
-				// fault he caught on the 1.40.0-dev4 build, where 1.39.0's items sat
-				// under a 1.40.0 title.
-				// ⭐ THE LAST SLOT IS THE FIXES, and it is a SINGLE item — his call,
-				// 2026-08-23. A release ships more fixes than a card has room for, and
-				// listing them one per row would push the two things that are genuinely
-				// different off the top. One row that says "these were wrong and now
-				// are" is the honest shape, and it goes LAST: nobody opens a plugin to
-				// read what used to be broken.
-				// ⛔ A LINK WHERE THERE WAS DEAD TEXT IS NOT A FEATURE. The plugin cards
-				// on Integrations grew a link to each plugin's own site, and that had a
-				// row here until he cut it: the owner did not lose anything before, and
-				// a card that announces every improvement teaches people to stop reading
-				// it. The Discovery one survives because it changes what the owner can
-				// SEE — one click and the page an assistant fetches is on screen.
-				// ⛔ The internal-names fix is NOT in the fixes row either. "We stopped
-				// showing you our own key names" is an apology for a thing the owner
-				// never had a word for — the changelog carries it.
-				// ⭐ A small release gets a SMALL card — two items, no fixes row
-				// (the 1.49.0 shape). Padding a two-change release to five rows
-				// would teach people the card exaggerates.
-				// ⭐ A security-only release gets ONE row (1.51.1): the fix is the
-				// whole release, and there is one thing an owner may want to do.
-				// ⭐ A one-fix release gets ONE row (1.51.9, and again 1.52.1): the
-				// discovery file now passes its own protocol's schema.
-				// ⭐ 1.53.0 is three new things and no fixes row: traffic for each
-				// page, the By page view, and the posts-list column. "Readers from
-				// AI" is the name for people an AI sent, everywhere — never "visits".
-				// ⭐ 1.53.1 is one fix, so ONE row: classic-editor posts were
-				// flagged for searches they answer, and leave the list on their own.
-				// ⭐ ONLY THIS RELEASE'S ROWS — his call, 2026-10-30, ending the run of
-				// releases that kept the older rows (1.53.2 to 1.53.6, 13 rows by the end,
-				// for a one-fix release). Older news is under "Older releases" in the
-				// dialog, read from the changelog.
-				// ⭐ 1.57.1 is one fix, so ONE row: the same pages splitting two
-				// searches ("winter perfume" and "winter perfumes" on heera.it) are
-				// one finding, not two identical rows.
+				array(
+					'icon'  => 'shield',
+					'title' => 'Your Site Was Catching Fakes and Reporting None',
+					'text'  => 'The dashboard could say "0 caught faking an identity" while your site was catching crawlers forging one and turning them away. It counts what actually happened now, and the number opens the requests behind it.',
+				),
+				array(
+					'icon'  => 'link',
+					'title' => 'A Number You Click Now Shows You That Number',
+					'text'  => 'Opening the Request Log from a dashboard row used to arrive unfiltered — you clicked four requests and got all of them. Each row now opens exactly what it counted, over the same days.',
+				),
 				array(
 					'icon'  => 'search',
-					'title' => 'One Finding Per Pair Of Pages',
-					'text'  => 'When the same pages split more than one search, Findings now shows them once, with each search listed, instead of a row for every search.',
+					'title' => 'Filter by More Than One Thing, and Sort Any Column',
+					'text'  => 'The Request Log takes two crawlers at once, or everything spoofed or refused, and every column sorts your whole filtered list rather than the page on screen. Visitors can hold two assistants side by side.',
 				),
+				array(
+					'icon'  => 'image',
+					'title' => 'Agentimus Matches Your Admin Colours',
+					'text'  => 'One colour per WordPress colour scheme, in light and dark, whichever WordPress you run. On the Light scheme, two things that could not be read against the page are fixed.',
+				)
 			),
 		);
 	}
@@ -1056,18 +991,6 @@ final class Admin {
 			// prints reads like the rest of this admin (see wpDate.js for the renderer).
 			'dateFormat'  => get_option( 'date_format' ) ? get_option( 'date_format' ) : 'F j, Y',
 			'timeFormat'  => get_option( 'time_format' ) ? get_option( 'time_format' ) : 'g:i a',
-			// Which day a week starts on here (Settings → General). A calendar that
-			// always starts on Sunday is wrong for most of the world, and the answer
-			// is already an option this site set — the Report screen's date picker
-			// lays its columns out from this.
-			'startOfWeek' => (int) get_option( 'start_of_week', 1 ),
-			// ⛔ The day THIS SERVER calls today, in the clock its activity is
-			// stamped in (GMT — see Report\Data::today_gmt()). The Report
-			// screen's presets count back from it, so "7 days" is seven of the
-			// days the log actually has, never seven of the browser's. Seeded
-			// here so the first click has an answer; every report read replaces
-			// it with the one the answer carries.
-			'todayGmt'    => gmdate( 'Y-m-d' ),
 			// Where the weekly email actually goes when its override is empty — shown
 			// as the recipient field's placeholder, so "the site admin email" is a real
 			// address on screen, not a riddle. Admin-only payload; it's the owner's own.

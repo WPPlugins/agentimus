@@ -34,7 +34,7 @@ export default {
     score: { type: Object, default: null },
     busy: { type: Boolean, default: false },
   },
-  emits: ['navigate', 'refresh', 'seen'],
+  emits: ['navigate', 'refresh', 'seen', 'dismiss'],
   computed: {
     rows() {
       return Array.isArray(this.findings.findings) ? this.findings.findings : [];
@@ -44,6 +44,11 @@ export default {
     // by the headline, which is the exact miscount this tier exists to end.
     open() {
       return this.rows.filter((r) => 'later' !== r.tier && 'waiting' !== r.tier);
+    },
+    // Suggestions the owner put away. Carried, counted and reversible — never
+    // silently dropped, which is the same rule the set-aside ledger follows.
+    hidden() {
+      return Array.isArray(this.findings.hidden) ? this.findings.hidden : [];
     },
     // Worth knowing, costs nothing today — below the divider.
     later() {
@@ -115,39 +120,10 @@ export default {
       // work needs to see that it registered.
       const held = this.waiting.length ? ` ${this.waitingLine}` : '';
       if (!this.open.length) {
-        // ⚠️ ONE LINE, same measured cap as the ranked line below: .ar-today__sub
-        // stops at 62ch, which is 507.7px at 13px, and that cap does not depend
-        // on the viewport — so "There are a couple of things worth knowing
-        // below." needed 538.4px and wrapped on EVERY screen, orphaning the word
-        // "below." on a line of its own.
-        // ⛔ AND "a couple" WAS NOT TRUE. Only two findings can ever be
-        // `later`-tier (never_measured, checking_off), and they rarely coincide,
-        // so the band almost always holds exactly ONE row while the sentence
-        // said two. Counted now, in the screen's own voice — the same spell()
-        // and the same capitalisation waitingLine() uses, so the two sentences
-        // that can sit side by side count the same way.
-        // ⚠️ Not capped at two: the payload is filterable, so an add-on can put
-        // a third `later` row on the screen. spell() gives words to five and
-        // digits after, which is the rule the rest of this file follows.
-        if (this.later.length) {
-          const n = this.later.length;
-          const word = this.spell(n);
-          const count = `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
-          return `Nothing is costing you anything today. ${count} thing${1 === n ? '' : 's'} below ${1 === n ? 'is' : 'are'} worth knowing.${held}`;
-        }
-        // Already one line at every width — left alone.
+        if (this.later.length) return `Nothing is costing you anything today. There are a couple of things worth knowing below.${held}`;
         return `Every check passes and no page is waiting on a fix.${held}`;
       }
-      // ⚠️ ONE LINE, and that is a measured constraint rather than a stylistic
-      // wish: .ar-today__sub caps at 62ch, which is 507.7px at 13px. The three
-      // costs used to be verb phrases ("visitors lost, AI assistants turned
-      // away, or a page underselling itself") and needed 617.3px — always two
-      // lines, on every screen, since the cap does not depend on the viewport.
-      // As bare nouns the same three costs measure 449.1px, leaving ~59px of
-      // slack for a font fallback or a translation. Anything that reads well
-      // but measures over ~500px is back to two lines, so measure before
-      // rewording — do not count characters, the glyphs are not equal widths.
-      return `Ranked by what each one costs — visitors, AI assistants, undersold pages.${held}`;
+      return `Ranked by what each one costs — visitors lost, AI assistants turned away, or a page underselling itself.${held}`;
     },
     // "Your side is done" said once, in the screen's own voice.
     waitingLine() {
@@ -217,7 +193,7 @@ export default {
                column shrank 89px → 74px mid-click, taking the score with it. -->
           <button
             type="button"
-            class="ar-linkbtn ar-linkbtn--act ar-today__refresh ar-btn--reserve"
+            class="ar-linkbtn ar-today__refresh ar-btn--reserve"
             data-reserve="Check again"
             :disabled="busy"
             @click="$emit('refresh')"
@@ -246,7 +222,7 @@ export default {
              read on day one — a notice you cannot finish with teaches you to
              skim the top of the screen. Takes the whole batch: "seen it" is
              about the news, not about each line of it. -->
-        <button type="button" class="ar-linkbtn ar-linkbtn--act ar-today__won-seen" @click="$emit('seen')">Seen it</button>
+        <button type="button" class="ar-linkbtn ar-today__won-seen" @click="$emit('seen')">Seen it</button>
       </p>
 
       <!-- The three bands, one loop. Each keeps its own divider; the first has
@@ -271,6 +247,21 @@ export default {
                  still somewhere to go, and a text link beside five solid buttons
                  reads as a different KIND of thing rather than a quieter one —
                  the waiting rows say "look", not "fix", in their label. -->
+            <!-- ⛔ Only on "later" rows, and the server enforces it too. A hide
+                 control on an urgent finding would be a way to bury a live
+                 problem; on a suggestion it is simply an answer. -->
+            <button
+              v-if="row.tier === 'later'"
+              v-tip="'Put this suggestion away'"
+              type="button"
+              class="ar-iconbtn ar-today__hide"
+              :aria-label="`Put away: ${row.title}`"
+              :disabled="busy"
+              @click="$emit('dismiss', { id: row.id, hidden: true })"
+            >
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor"
+                   stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 8h10" /></svg>
+            </button>
             <div v-if="row.action" class="ar-today__act">
               <!-- ⚠️ `ar-btn--small`, not `ar-btn--sm`. The short form was a
                    class that exists nowhere in the stylesheet, so every finding's
@@ -290,11 +281,28 @@ export default {
         <span>{{ line }}<button type="button" class="ar-linkbtn" @click="$emit('navigate', { tab: 'readiness' })">See the checks</button></span>
       </p>
 
+      <!-- The ledger. A count the owner can open and undo, because a plugin that
+           quietly stops mentioning things has stopped being trustworthy about
+           everything else it has not mentioned either. -->
+      <details v-if="hidden.length" class="ar-fold ar-today__hidden">
+        <summary>
+          {{ hidden.length }} {{ hidden.length === 1 ? 'suggestion' : 'suggestions' }} you put away
+        </summary>
+        <ul class="ar-today__hiddenlist">
+          <li v-for="row in hidden" :key="row.id">
+            <span>{{ row.title }}</span>
+            <button type="button" class="ar-linkbtn" :disabled="busy" @click="$emit('dismiss', { id: row.id, hidden: false })">
+              Bring it back
+            </button>
+          </li>
+        </ul>
+      </details>
+
       <!-- A source that couldn't be read. Named, so a missing finding is visible. -->
       <p v-if="failed.length" class="ar-today__failed">
         {{ failed.length === 1 ? 'One check couldn’t run' : `${failed.length} checks couldn’t run` }}
         just now, so this list may be short. Nothing is wrong with your site — try
-        <button type="button" class="ar-linkbtn ar-linkbtn--act" @click="$emit('refresh')">checking again</button>.
+        <button type="button" class="ar-linkbtn" @click="$emit('refresh')">checking again</button>.
       </p>
 
     </div>

@@ -108,16 +108,11 @@ final class Plugin {
 		Activity\IdentityProbe::watch(); // Async look at the home page a self-declared crawler names in its own UA; queued only when one is on the review queue.
 		McpToken::watch(); // Bearer connection-token auth, honored only on the MCP route.
 		Oauth\Server::watch(); // OAuth access-token auth — same route, next seat in the inspector line.
-		Abilities\HardBlocks::watch(); // What an agent can never do during a call on the MCP route, whatever its user's role.
-		Abilities\ConnectionGuard::watch( $this->settings ); // A paused connection, or one over the owner's call limit, is refused on the MCP route.
-		( new McpPublicSurface( $this->settings ) )->register(); // Anonymous MCP handshake: initialize/ping answer without auth, and tools/list too when the owner turns on mcp_public_tool_list; everything else keeps its 401.
+		( new McpPublicSurface( $this->settings ) )->register(); // Anonymous MCP read-surface: initialize/ping/tools-list answer without auth (they publish nothing mcp.json doesn't); everything else keeps its 401.
 
 		( new Endpoints( $this->settings ) )->register();
 		( new Oauth\Consent( $this->settings ) )->register(); // The /agentimus/connect consent page.
 		( new Oauth\Rest( $this->settings ) )->register(); // /oauth/register · /oauth/token · /oauth/grants.
-		( new Abilities\OtherAbilitiesRest() )->register(); // /abilities: the owner's switches for other plugins' abilities.
-		Abilities\Skills::register(); // The private post type that holds saved skills.
-		( new Abilities\SkillsRest() )->register(); // /skills: the owner's Skills screen.
 		( new Tombstones() )->register(); // Records removals for the change feed (self-gates on enable_changes).
 		( new PageBuilders() )->register(); // Builder-owned pages: supplies the REAL body (Elementor/Beaver render) to every read surface via agentimus_markdown_source; ContentWriter asks it before replacing a body.
 		( new Schema( $this->settings ) )->register();
@@ -134,7 +129,6 @@ final class Plugin {
 		( new Assistant( $this->settings ) )->register(); // The in-admin writing assistant (nav-bar quill → drawer); gated on enable_agent_writes + a provider.
 		( new AssistantEditor( $this->settings ) )->register(); // Its block-editor half: per-Image-block Generate + the featured-image panel.
 		( new Worklist( $this->settings ) )->register(); // The grading sweep, and the saves that make a grade stale.
-		( new PostTrafficColumn( $this->settings ) )->register(); // Sortable "Readers From AI" column on WordPress's own posts lists.
 		( new Rest( $this->settings ) )->register();
 		( new Admin( $this->settings ) )->register();
 		( new Discovery\Module( $this->settings ) )->register();
@@ -170,7 +164,7 @@ final class Plugin {
 		}
 
 		// Cloudflare edge data source (opt-in, BYO token). Reads aggregate analytics
-		// in one hourly GraphQL poll stored locally. It changes only what the owner turned on: cache purges and its own block rule.
+		// only — one hourly GraphQL poll stored locally; it never writes to Cloudflare.
 		// Config and token live in their own option, the numbers in their own table.
 		$cloudflare = new Cloudflare\Settings();
 		( new Cloudflare\Module( $cloudflare ) )->register();
@@ -190,8 +184,6 @@ final class Plugin {
 		( new Google\Module( $google ) )->register();
 		( new Google\Rest( $google ) )->register();
 		( new Search\Rest( $this->settings ) )->register();
-		// One hook: forget the cached list of dismissed searches when settings change.
-		Search\Noise::register();
 
 		// Self-heal the /.well-known rewrite rules: flush ONCE whenever the routed-name
 		// set changes — an Agentimus update that adds a built-in name (e.g. tdmrep.json)

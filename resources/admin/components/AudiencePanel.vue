@@ -14,8 +14,6 @@
  * no combined total, because a fetch is not a visit and adding them would invent
  * a number that means nothing.
  */
-import { machinesUnit, machinesSplit } from '../js/audienceWords.js';
-
 // Below this many visits in the PREVIOUS window, a percentage stops being a
 // measurement and becomes an accident of a small denominator — 12 → 114 reads
 // "+850%", which sounds like a finding and is a fortnight of ordinary noise.
@@ -40,12 +38,6 @@ export default {
     },
     limits() {
       return (this.data && this.data.limits) || [];
-    },
-    machinesUnit() {
-      return machinesUnit(this.machines);
-    },
-    machinesSplit() {
-      return machinesSplit(this.machines, this.n);
     },
     // Split by the half each caveat is actually about. Both-scoped caveats are
     // deliberately NOT rendered here: the owner's sketch has no slot for them,
@@ -256,8 +248,7 @@ export default {
         </ul>
 
         <button type="button" class="ar-linkbtn ar-aud__go" @click="$emit('navigate', 'visitors')">
-          See who sent them
-          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4" /></svg>
+          See who sent them →
         </button>
       </div>
 
@@ -270,18 +261,11 @@ export default {
           Machines
         </p>
         <p class="ar-aud__n">{{ n(machines.fetches) }}</p>
-        <p class="ar-aud__unit">{{ machinesUnit }}</p>
+        <p class="ar-aud__unit">fetched your agent files</p>
         <!-- Same shape as the humans half: the second cut of the SAME
              instrument sits with the headline, and only the rows that answer
-             a different question go below the caption.
-             ⛔ It used to print "N today" — the point being that this half runs
-             to NOW while the engines' half ends before today. The dashboard's
-             Today line owns the day now, so the number was the same fact twice
-             on one screen; the CONTRAST it was making is what matters here, and
-             it says that in words. -->
-        <!-- ⛔ Two lines, as on the humans half: the split takes this slot when
-             there is one. The Worth Knowing note still says the count is live. -->
-        <p class="ar-aud__second">{{ machinesSplit || 'counted to this minute' }}</p>
+             a different question go below the caption. -->
+        <p class="ar-aud__second">{{ n(machines.today) }} today</p>
 
         <p class="ar-aud__group">Who did the fetching</p>
         <ul class="ar-aud__rows">
@@ -310,8 +294,7 @@ export default {
         </ul>
 
         <button type="button" class="ar-linkbtn ar-aud__go" @click="$emit('navigate', 'log')">
-          See every request
-          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4" /></svg>
+          See every request →
         </button>
       </div>
     </div>

@@ -1,10 +1,8 @@
 <script>
-import { edgeBlockNotice } from './js/edgeBlockWords.js';
 import { createApi } from './js/api.js';
 import { navIcon } from './js/groupIcons.js';
 import { tipGuard } from './js/tipGuard.js';
 import { setTheme, resolvedTheme } from './js/theme.js';
-import { edgeBadge } from './js/edgeBadge.js';
 import ScoreRail from './components/ScoreRail.vue';
 import SettingsForm from './components/SettingsForm.vue';
 import ReadinessPanel from './components/ReadinessPanel.vue';
@@ -25,8 +23,6 @@ import GoogleIndexPanel from './components/GoogleIndexPanel.vue';
 import SearchPerformance from './components/SearchPerformance.vue';
 import SearchOpportunities from './components/SearchOpportunities.vue';
 import AgentAccess from './components/AgentAccess.vue';
-import AbilitiesPanel from './components/AbilitiesPanel.vue';
-import SkillsPanel from './components/SkillsPanel.vue';
 import IntegrationsPanel from './components/integrations/IntegrationsPanel.vue';
 import AnnouncementsPanel from './components/integrations/AnnouncementsPanel.vue';
 import ReviewMenu from './components/ReviewMenu.vue';
@@ -34,8 +30,6 @@ import OnboardingWizard from './components/OnboardingWizard.vue';
 import AboutPanel from './components/AboutPanel.vue';
 import ConfirmDialog from './components/ConfirmDialog.vue';
 import VisibilityPanel from './components/VisibilityPanel.vue';
-import ReportPanel from './components/ReportPanel.vue';
-import TodayLine from './components/TodayLine.vue';
 import TodayPanel from './components/TodayPanel.vue';
 import ContentWorklist from './components/ContentWorklist.vue';
 import CheckScopePanel from './components/CheckScopePanel.vue';
@@ -45,11 +39,6 @@ import SupportDialog from './components/SupportDialog.vue';
 // gentle interval. Polling (not SSE/WebSockets) on purpose — it works on any
 // shared host without holding a PHP-FPM worker open per admin tab.
 const ACTIVITY_POLL_MS = 15000;
-// The identity lists that save on their own card's button, and the fields of a row.
-const IDENTITY_LISTS = {
-  services: ['name', 'description', 'url'],
-  projects: ['name', 'description', 'url', 'repo', 'download', 'version'],
-};
 // Per-admin viewing preference (their own browser), not a site setting — it only
 // governs how often this screen re-fetches, never what the site exposes.
 const LIVE_PREF_KEY = 'agentimus:liveUpdates';
@@ -71,7 +60,7 @@ const LEGACY_HASHES = { today: 'findings', attention: 'findings', 'ai-traffic': 
 
 export default {
   name: 'AgentimusApp',
-  components: { ScoreRail, SettingsForm, ReadinessPanel, DiscoveryHub, ActivityPanel, AudiencePanel, SurfaceTiles, SiteSystems, WhatsNew, ReviewAsk, AssistantLauncher, AssistantDrawer, AiTrafficPanel, RequestLog, EdgePanel, BingPanel, GoogleIndexPanel, SearchPerformance, SearchOpportunities, AgentAccess, AbilitiesPanel, SkillsPanel, IntegrationsPanel, AnnouncementsPanel, ReviewMenu, OnboardingWizard, AboutPanel, ConfirmDialog, VisibilityPanel, ReportPanel, TodayLine, TodayPanel, ContentWorklist, CheckScopePanel, SupportDialog },
+  components: { ScoreRail, SettingsForm, ReadinessPanel, DiscoveryHub, ActivityPanel, AudiencePanel, SurfaceTiles, SiteSystems, WhatsNew, ReviewAsk, AssistantLauncher, AssistantDrawer, AiTrafficPanel, RequestLog, EdgePanel, BingPanel, GoogleIndexPanel, SearchPerformance, SearchOpportunities, AgentAccess, IntegrationsPanel, AnnouncementsPanel, ReviewMenu, OnboardingWizard, AboutPanel, ConfirmDialog, VisibilityPanel, TodayPanel, ContentWorklist, CheckScopePanel, SupportDialog },
   // The styled hover bubble (shared with the activity tables) — the score rail's
   // rung and next-step hints use it instead of slow, unthemeable native titles.
   props: {
@@ -92,11 +81,7 @@ export default {
     // Dashboard is where a cold load lands. Findings is reachable — its tab, and
     // #findings — but it is not the default: opening the plugin on a worklist
     // puts a to-do list in front of someone who came to look at something.
-    // ⚠️ 'report' belongs here for exactly the reason written above: it is
-    // always mounted and always in the menu, but a cold load on #report was
-    // dropping onto the dashboard because this list — not tabs() — is what a
-    // refresh validates against. His catch, 2026-08-24.
-    let startTab = ['findings', 'dashboard', 'report', ...activityTabs, 'agent-access', 'abilities', 'skills', 'integrations', 'announcements', 'visibility', 'settings', 'readiness', 'discovery', 'about'].includes(fromHash) ? fromHash : 'dashboard';
+    let startTab = ['findings', 'dashboard', ...activityTabs, 'agent-access', 'integrations', 'announcements', 'visibility', 'settings', 'readiness', 'discovery', 'about'].includes(fromHash) ? fromHash : 'dashboard';
     if (activityTabs.includes(startTab) && !actOn) startTab = 'dashboard';
     return {
       api: createApi(this.boot),
@@ -118,7 +103,7 @@ export default {
       // Which tab and page the list is currently showing. Held here, not in the
       // panel, because the panel asks the App to fetch and the two must agree
       // about what was asked for.
-      worklistWhere: { filter: 'fixable', page: 1, issue: '', sort: '' },
+      worklistWhere: { filter: 'fixable', page: 1, issue: '' },
       worklistPreview: this.boot.worklistPreview || { published: 0, withSearch: 0, setAside: 0, searchState: '' },
       worklistLoaded: false,
       // When the list was read, and whether something has probably changed
@@ -128,8 +113,6 @@ export default {
       worklistStale: false,
       refreshingWorklist: false,
       settingAside: 0,
-      // The search mid-flight, so a second click cannot race the reload.
-      dismissingSearch: '',
       refreshingReadiness: false,
       discovery: this.boot.discovery || {},
       refreshingDiscovery: false,
@@ -143,13 +126,6 @@ export default {
       live: (() => {
         try { return window.localStorage.getItem(LIVE_PREF_KEY) === '1'; } catch (e) { return false; }
       })(),
-      // ⭐⭐ THE LIVE CLOCK, PUBLISHED. Cards that cannot ride the /activity
-      // payload — the Today line reads its own collector — watch this counter
-      // instead of starting a timer of their own, so everything on the screen
-      // moves on ONE tick. His catch, 2026-08-25: the Today card said 19 AI
-      // reads while the auto-refreshing card below it said 21, because only
-      // one of them was listening to the clock.
-      liveTick: 0,
       blockingNow: null,
       allowingNow: null,
       dismissingNow: null,
@@ -233,8 +209,6 @@ export default {
       profileSaved: false,
       servicesSaving: false,
       servicesSaved: false,
-      projectsSaving: false,
-      projectsSaved: false,
       savingSettings: false,
       notices: [],
       ringReady: false,
@@ -252,15 +226,6 @@ export default {
     };
   },
   computed: {
-    // The SAVED write level, for the Abilities screen's "needs Write" note: an
-    // unsaved toggle on the settings form does not change what can run.
-    savedWrites() {
-      try {
-        return !!JSON.parse(this.savedSnapshot).enable_agent_writes;
-      } catch (e) {
-        return false;
-      }
-    },
     score() {
       if (!this.readiness.length) return { pass: 0, total: 0, pct: 0 };
       // 'off' rows (a switched-off feature's informational shadow) stay out of
@@ -300,13 +265,18 @@ export default {
         (k) => (cur[k] || '') !== (saved[k] || ''),
       );
     },
-    // Services and projects each have their OWN card and Save button (not autosaved,
-    // not part of the profile block).
+    // Services have their OWN card and Save button (not autosaved, not part of the
+    // profile block). Compare only meaningful (named) rows so a blank scaffolding
+    // row never marks the card dirty — it isn't saved anyway.
     servicesDirty() {
-      return this.identityListDirty('services');
-    },
-    projectsDirty() {
-      return this.identityListDirty('projects');
+      const saved = JSON.parse(this.savedSnapshot).identity || {};
+      const cur = this.settings.identity || {};
+      const named = (arr) => JSON.stringify(
+        (Array.isArray(arr) ? arr : [])
+          .filter((s) => s && (s.name || '').trim())
+          .map((s) => ({ name: (s.name || '').trim(), description: (s.description || '').trim(), url: (s.url || '').trim() })),
+      );
+      return named(cur.services) !== named(saved.services);
     },
     // A signature of every AUTOSAVED field. When it changes we debounce-autosave.
     // Derived (the WHOLE settings object minus the fields that save via the Identity
@@ -319,7 +289,7 @@ export default {
       const id = s.identity || {};
       // These are saved on the Identity card, not on every change, so they must NOT
       // trigger autosave (kept identical to autosaveInstant's exclusion list + services).
-      ['entity_type', 'name', 'role', 'about', 'not_description', 'audience', 'contact_email', 'services', 'projects'].forEach(
+      ['entity_type', 'name', 'role', 'about', 'not_description', 'audience', 'contact_email', 'services'].forEach(
         (k) => { delete id[k]; },
       );
       s.identity = id;
@@ -422,13 +392,6 @@ export default {
     // and switching recording off is a deliberate act, so it simply goes.
     moreTabs() {
       return [
-        // ⭐ First in More, and deliberately NOT a fifth top-level tab. The bar
-        // names the site's standing jobs; a report is a reading OF them, and
-        // the daily glance it exists for already sits on the dashboard as the
-        // Today line. A fifth tab would also cost width on every screen — the
-        // header wraps to two rows at 1024px and nothing folds into More any
-        // more. His question, 2026-08-24: "or should we move it inside More".
-        { id: 'report', label: 'Report' },
         // Always on: the screen hosts two tenants (citation checks + AI Search),
         // each gated by its own key INSIDE the screen — never by the nav.
         { id: 'visibility', label: 'Visibility' },
@@ -448,10 +411,6 @@ export default {
           label: 'Agent Access',
           badge: this.agentAccessUnseen,
         },
-        // Which of other plugins' abilities agents may use: the act side's switches.
-        { id: 'abilities', label: 'Abilities' },
-        // The owner's rules every agent reads before a task.
-        { id: 'skills', label: 'Skills' },
         // What the site connects TO — services receiving its reports, plugins it
         // describes. It sits under the acting screens: connections are standing
         // arrangements, the noun form of what the screens above show happening.
@@ -481,11 +440,7 @@ export default {
         // the nav claiming you were somewhere you had already left.
         { id: 'whatsnew', label: 'What’s New', action: 'whatsnew' },
         { id: 'help', label: 'Get Help', action: 'help', ext: true },
-        // ⚠️ id 'report-issue', not 'report': the Report SCREEN owns that id now,
-        // and two menu rows sharing one id collide as v-for keys and would make
-        // "More" claim you were on the screen while a dialog was open. The
-        // ACTION keeps its own name — that is what pick() switches on.
-        { id: 'report-issue', label: 'Report an Issue', action: 'report', ext: true },
+        { id: 'report', label: 'Report an Issue', action: 'report', ext: true },
       ];
     },
     // True when the screen you're on lives inside the menu, so "More" can carry the active
@@ -531,10 +486,6 @@ export default {
             // would push the first row below the fold for no new information.
             description: 'Everything open across your site, in one place: pages losing a click they already earn, and anything the setup checks caught. Clients waiting on a verdict stay with the bell.',
           },
-          report: {
-            title: 'Report',
-            description: 'What AI did on your site between two dates — reads, visits, actions and where you stand. Each block says how fresh it can be: some numbers are live, search is published a day or more behind, and the score describes the site as it stands.',
-          },
           dashboard: {
             title: 'Dashboard',
             description: 'Your whole site at a glance: what you publish for AI assistants, and who is reading it.',
@@ -550,22 +501,12 @@ export default {
             // callers to fix a label.
             title: 'Visitors',
             audience: 'people',
-            description: 'Everyone who visited your site — how many arrived because an AI assistant named you, and how many came another way. Humans only: the machines are in the Request Log.',
+            description: 'Everyone Who Visited your site — how many arrived because an AI assistant named you, and how many came another way. Humans only: the machines are in the Request Log.',
           },
           log: {
             title: 'Request Log',
             audience: 'machines',
             description: 'Every visit a machine made to your site — which crawler or AI assistant it was, what it fetched, and whether it was served or turned away (“refused”).',
-          },
-          skills: {
-            title: 'Skills',
-            audience: 'machines',
-            description: 'Your rules and ways of doing things, which every AI assistant reads before working on your site.',
-          },
-          abilities: {
-            title: 'Abilities',
-            audience: 'machines',
-            description: 'Which of other plugins’ abilities AI assistants may use on your site. Every one starts off.',
           },
           'agent-access': {
             title: 'Agent Access',
@@ -785,7 +726,6 @@ export default {
   },
   methods: {
     navIcon,
-    edgeBadge,
     // What a screen reader hears on a tab that carries state. The dot is purely
     // visual, so its meaning has to be spelled out here or the tab announces
     // nothing at all where a sighted user sees a mark.
@@ -936,10 +876,6 @@ export default {
         log: ['M3 4.2h10', 'M3 8h10', 'M3 11.8h6'],
         // A key: this screen is about the credentials that reach the machine surface.
         'agent-access': ['M9.9 6.1a2.6 2.6 0 1 0 3.7 3.7 2.6 2.6 0 0 0-3.7-3.7Z', 'M9.9 9.8 4 15.7', 'M6.4 13.2l1.6 1.6'],
-        // A switch: this screen turns other plugins' abilities on and off.
-        abilities: ['M5.2 4.6h5.6a3.4 3.4 0 0 1 0 6.8H5.2a3.4 3.4 0 0 1 0-6.8Z', 'M10.8 9.6a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2Z'],
-        // A note: this screen holds the owner's written rules.
-        skills: ['M4 2.4h6l2.6 2.6v8.6H4Z', 'M6.2 7.4h4.2', 'M6.2 10h4.2'],
         // A plug: this screen is about what the site connects to.
         integrations: ['M6 1.8v3.4M10 1.8v3.4', 'M4.6 5.2h6.8v2.4a3.4 3.4 0 0 1-6.8 0Z', 'M8 11v3.2'],
         // A megaphone: this screen is about what the site said out loud.
@@ -950,17 +886,8 @@ export default {
         whatsnew: ['M8 1.8 9.7 5.6 13.8 6l-3 2.9.8 4.1L8 11.1 4.4 13l.8-4.1-3-2.9 4.1-.4Z'],
         // A speech bubble: somebody answers you there.
         help: ['M2.5 3.5h11v7.5h-6L4 13.5V11H2.5Z'],
-        // ⚠️ KEYED BY THE MENU ROW'S id, AND TWO OF THEM MOVED. 1.44.0 gave the
-        // Report SCREEN the id 'report', which this map had been using for
-        // "Report an Issue" — so the screen quietly put on a flag meaning "a
-        // bug raised for the maintainer", and the issue row, renamed to
-        // 'report-issue', matched nothing and rendered an <svg> with no paths:
-        // a blank seat in a column where every other row has a mark.
-        //
-        // A calendar page: the Report screen's whole claim is any two dates.
-        report: ['M2.6 3.8h10.8v9.6H2.6Z', 'M2.6 6.6h10.8', 'M5.6 2.4v2.4', 'M10.4 2.4v2.4'],
         // A flag: something raised for the maintainer to look at.
-        'report-issue': ['M3.5 13.5v-11', 'M3.5 3h7l-1.4 2.2L10.5 7.5h-7'],
+        report: ['M3.5 13.5v-11', 'M3.5 3h7l-1.4 2.2L10.5 7.5h-7'],
       }[id] || [];
     },
     /**
@@ -1018,23 +945,11 @@ export default {
     refreshSearchOpps() {
       if (this.$refs.searchOpps) this.$refs.searchOpps.loadSearch();
     },
-    // Fold one edge-conflict pin down to its slim row, or open it back up. The
-    // card never leaves the page and the finding never budges (his rule,
-    // 2026-08-29: folding a card is tidiness, not a resolution — only the edge
-    // changing, or the site's own policy changing, ends the conflict).
-    // Optimistic flip; the server records it in the same per-conflict store as
-    // before, so the fold survives reloads and prunes itself when the conflict
-    // really ends. A failed write un-flips the card — the screen must never
-    // keep showing a state the store refused to take.
-    toggleEdgeConflict(c) {
-      const fold = !c.collapsed;
-      const set = (v) => {
-        this.edgeConflicts = this.edgeConflicts.map((x) => (x.id === c.id ? { ...x, collapsed: v } : x));
-      };
-      set(fold);
-      if (!this.api) return;
-      const call = fold ? this.api.dismissCloudflareConflict(c.id) : this.api.undismissCloudflareConflict(c.id);
-      call.catch(() => set(!fold));
+    // Hide one edge-conflict pin: optimistic removal here, the server records
+    // it. The pin returns only if that conflict ends and later starts again.
+    hideEdgeConflict(c) {
+      this.edgeConflicts = this.edgeConflicts.filter((x) => x.id !== c.id);
+      if (this.api) this.api.dismissCloudflareConflict(c.id).catch(() => {});
     },
     goTo(target) {
       // Navigation unmounts whatever the pointer was over — never strand its tooltip.
@@ -1048,11 +963,6 @@ export default {
       // ⛔ Named panels only — never an arbitrary component name off the wire.
       if ('checkScope' === open) {
         this.scopeOpen = true;
-      }
-      // The connect wizard lives in the MCP card, which is always mounted
-      // (Settings is v-show); it opens itself only while the server runs.
-      if ('connectAssistant' === open) {
-        this.$nextTick(() => window.dispatchEvent(new CustomEvent('agentimus:connect-assistant')));
       }
       // Renamed screens keep their old ids working HERE too, not only in the
       // hash: a stale emitter asking for 'today' used to set a tab no panel
@@ -1275,57 +1185,36 @@ export default {
         this.profileSaving = false;
       }
     },
-    // Whether an identity list differs from its saved copy. Compares only named rows
-    // so a blank scaffolding row never marks the card dirty — it isn't saved anyway.
-    identityListDirty(key) {
-      const saved = JSON.parse(this.savedSnapshot).identity || {};
-      const cur = this.settings.identity || {};
-      const named = (arr) => JSON.stringify(
-        (Array.isArray(arr) ? arr : [])
-          .filter((row) => row && (row.name || '').trim())
-          .map((row) => Object.fromEntries(IDENTITY_LISTS[key].map((f) => [f, (row[f] || '').trim()]))),
-      );
-      return named(cur[key]) !== named(saved[key]);
-    },
-    saveServices() {
-      return this.saveIdentityList('services');
-    },
-    saveProjects() {
-      return this.saveIdentityList('projects');
-    },
-    // Persist one identity list (its own card + Save button). Freezes the in-progress
-    // profile draft and the OTHER list to their saved values — each owns its own
-    // Save — then adopts the stored list back so blank rows the sanitiser dropped
-    // disappear.
-    async saveIdentityList(key) {
-      if (this[`${key}Saving`] || !this.identityListDirty(key)) {
+    // Persist the services list (its own card + Save button). Freezes the in-progress
+    // profile draft to its saved values — the profile owns its own Save — then adopts
+    // the stored services back so blank rows the sanitiser dropped disappear.
+    async saveServices() {
+      if (this.servicesSaving || !this.servicesDirty) {
         return;
       }
-      this[`${key}Saving`] = true;
+      this.servicesSaving = true;
       try {
         const savedId = (JSON.parse(this.savedSnapshot).identity) || {};
         const payload = JSON.parse(JSON.stringify(this.settings));
-        const frozen = ['entity_type', 'name', 'role', 'about', 'not_description', 'audience', 'contact_email']
-          .concat(Object.keys(IDENTITY_LISTS).filter((k) => k !== key));
-        frozen.forEach((k) => {
+        ['entity_type', 'name', 'role', 'about', 'not_description', 'audience', 'contact_email'].forEach((k) => {
           if (payload.identity) payload.identity[k] = savedId[k];
         });
         const res = await this.api.saveSettings(payload);
         // Config-gap findings judge these very settings — catch the badge up quietly.
         this.silentRefreshFindings();
-        const stored = (res.settings && res.settings.identity && Array.isArray(res.settings.identity[key]))
-          ? res.settings.identity[key] : [];
-        if (this.settings.identity) this.settings.identity[key] = stored;
+        const storedServices = (res.settings && res.settings.identity && Array.isArray(res.settings.identity.services))
+          ? res.settings.identity.services : [];
+        if (this.settings.identity) this.settings.identity.services = storedServices;
         this.savedSnapshot = JSON.stringify(res.settings);
         this.readiness = res.readiness || this.readiness;
         if (res.score) this.aeo = res.score; // Keep the rail card live with the save.
-        this[`${key}Saved`] = true;
-        clearTimeout(this[`_${key}SavedTimer`]);
-        this[`_${key}SavedTimer`] = setTimeout(() => { this[`${key}Saved`] = false; }, 2500);
+        this.servicesSaved = true;
+        clearTimeout(this._svcSavedTimer);
+        this._svcSavedTimer = setTimeout(() => { this.servicesSaved = false; }, 2500);
       } catch (e) {
         this.flash('error', e.message);
       } finally {
-        this[`${key}Saving`] = false;
+        this.servicesSaving = false;
       }
     },
     // Restore factory defaults. Wipes the stored option server-side, then
@@ -1516,13 +1405,6 @@ export default {
           this.refreshActivity();
         }
       } catch (e) {
-        // ⛔ A save whose answer couldn't be read may well have landed: rolling
-        // the switch back would show the OLD value while the site holds the
-        // new one. Leave the screen as the owner set it and say to reload.
-        if (e && e.uncertain) {
-          this.flash('error', e.message, 12000); // Long enough to read twice.
-          return;
-        }
         // Roll the autosaved change back to the last saved state, but keep the
         // in-progress identity draft (profile text + services save on their own
         // button, not here) so the failure never discards unsaved typing.
@@ -1550,13 +1432,10 @@ export default {
       // how a list ends up showing one check's pages under the whole bucket's
       // chips, which is the contradiction this feature exists to avoid.
       const issue = where && 'issue' in where ? (where.issue || '') : this.worklistWhere.issue || '';
-      // The order outlives a tab change and a narrowing: it is how the owner
-      // chose to read the list, not part of which list it is.
-      const sort = where && 'sort' in where ? (where.sort || '') : this.worklistWhere.sort || '';
       this.refreshingWorklist = true;
       try {
-        this.worklist = await this.api.getWorklist(filter, page, issue, sort);
-        this.worklistWhere = { filter, page, issue, sort };
+        this.worklist = await this.api.getWorklist(filter, page, issue);
+        this.worklistWhere = { filter, page, issue };
         this.worklistLoaded = true;
         this.worklistAt = Date.now();
         this.worklistStale = false;
@@ -1646,7 +1525,7 @@ export default {
     },
     // Set aside / bring back one item, through the SAME route the Optimize
     // worklist uses — one decision, one store, honoured in both places.
-    async setAsideItem({ id, aside, done }) {
+    async setAsideItem({ id, aside }) {
       this.settingAside = id;
       try {
         const res = await this.api.ignoreOptimize(id, aside);
@@ -1661,36 +1540,12 @@ export default {
         // one number and the sentence above them another, until the owner
         // happened to leave the tab and come back. One cheap GET, and the whole
         // screen tells one story.
-        if (done) done();
         this.silentRefreshFindings();
         this.flash('success', aside ? 'Set aside.' : 'Back in the list.');
       } catch (e) {
         this.flash('error', e.message);
       } finally {
         this.settingAside = 0;
-      }
-    },
-    // Set aside a SEARCH from a worklist row — the other half of what a row can
-    // be asking for. set-aside excuses the PAGE; this excuses the QUESTION, and
-    // nothing about any page changes.
-    //
-    // ⛔ THE WHOLE LIST RELOADS, deliberately. A page set aside changes one row,
-    // so moveOneRowBetweenBuckets can do the arithmetic locally. A search set
-    // aside stops judging every page it touches — on this site one query sat on
-    // two different posts — so the counts and the rows both have to come from
-    // the server or the chips start describing a list that no longer exists.
-    async dismissSearchFromWorklist({ query }) {
-      if (!query || this.dismissingSearch) return;
-      this.dismissingSearch = query;
-      try {
-        await this.api.dismissSearch(query, true);
-        await this.loadWorklist({ filter: this.worklistWhere.filter, page: this.worklistWhere.page });
-        this.silentRefreshFindings();
-        this.flash('success', 'Search set aside. No page is judged on it now — put it back on the Search screen.');
-      } catch (e) {
-        this.flash('error', e.message);
-      } finally {
-        this.dismissingSearch = '';
       }
     },
     // One row changed bucket, so move ONE from the chip it left to the chip it
@@ -1720,6 +1575,24 @@ export default {
       this.refreshingFindings = true;
       try {
         this.findings = await this.api.getFindings();
+      } catch (e) {
+        this.flash('error', e.message);
+      } finally {
+        this.refreshingFindings = false;
+      }
+    },
+    // Put a suggestion away, or bring it back.
+    //
+    // The server returns the whole rebuilt findings payload rather than an
+    // acknowledgement, so the row leaving and the "N put away" count changing
+    // land together. Rebuilding locally would have been two guesses about what
+    // the server thinks, and the two would eventually disagree.
+    async dismissFinding({ id, hidden }) {
+      if (this.refreshingFindings) return;
+      this.refreshingFindings = true;
+      try {
+        const res = await this.api.dismissFinding(id, hidden);
+        if (res && res.findings) this.findings = res.findings;
       } catch (e) {
         this.flash('error', e.message);
       } finally {
@@ -1828,10 +1701,6 @@ export default {
     // be current, and were left reading a score that named a page they'd already fixed.
     async refreshActivity() {
       this.refreshingActivity = true;
-      // "Refresh" means the SCREEN, not this card — the same reason the score
-      // is re-read below. A button that left the line above it reading an older
-      // day would be the exact staleness it was pressed to clear.
-      this.liveTick += 1;
       try {
         this.activity = await this.api.getActivity();
         this.syncAgentAccessBadge(this.activity);
@@ -1921,10 +1790,6 @@ export default {
     async silentRefreshActivity() {
       if (this._silentInFlight) return; // never let two background fetches overlap
       this._silentInFlight = true;
-      // Published before the fetch, not after it: the cards riding this counter
-      // read their own endpoints, and one of them failing must not freeze the
-      // others on a stale number.
-      this.liveTick += 1;
       let fresh = null;
       try {
         fresh = await this.api.getActivity();
@@ -1972,8 +1837,6 @@ export default {
         // The Findings card and its badge count this queue — a decision made
         // at the bell must show there without a reload, and quietly.
         this.silentRefreshFindings();
-        const edgeNotice = edgeBlockNotice(res.edge);
-        if (edgeNotice) this.flash(edgeNotice.type, edgeNotice.text, 8000);
       } catch (e) {
         this.flash('error', e.message);
       } finally {
@@ -2401,15 +2264,11 @@ export default {
           :services-dirty="servicesDirty"
           :services-saving="servicesSaving"
           :services-saved="servicesSaved"
-          :projects-dirty="projectsDirty"
-          :projects-saving="projectsSaving"
-          :projects-saved="projectsSaved"
           :resetting="resetting"
           :defaults="defaults"
           :llms-full-estimate="llmsFullEstimate"
           @save-profile="saveProfile"
           @save-services="saveServices"
-          @save-projects="saveProjects"
           @reset="resetSettings"
           @reopen-wizard="reopenWizard"
           @clients-changed="syncBlockSettings"
@@ -2455,6 +2314,7 @@ export default {
           :score="aeo"
           :busy="refreshingFindings"
           @navigate="goTo"
+          @dismiss="dismissFinding"
           @refresh="refreshFindings"
           @seen="dismissResolved"
         />
@@ -2476,8 +2336,6 @@ export default {
           @load="loadWorklist"
           @clear-issue="() => { workIssue = null; loadWorklist({ filter: 'fixable', page: 1, issue: '' }); }"
           @set-aside="setAsideItem"
-          :dismissing-search="dismissingSearch"
-          @dismiss-search="dismissSearchFromWorklist"
           @navigate="goTo"
           @open-scope="scopeOpen = true"
         />
@@ -2526,7 +2384,7 @@ export default {
               <h2 class="ar-next__title">Worth a Look Next</h2>
               <p class="ar-next__sub">Setup is done. These three rooms are where Agentimus earns its keep — in priority order.</p>
             </div>
-            <button type="button" class="ar-linkbtn ar-linkbtn--act" @click="dismissNextSteps">Got it — hide this</button>
+            <button type="button" class="ar-linkbtn" @click="dismissNextSteps">Got it — hide this</button>
           </div>
           <ol class="ar-next__list">
             <li>
@@ -2541,7 +2399,7 @@ export default {
               <span class="ar-next__n" aria-hidden="true">2</span>
               <div class="ar-next__body">
                 <strong>Cloudflare</strong>
-                <p>If Cloudflare fronts your site, connect it under Data Sources — you’ll see which AI crawlers get served, cached, or turned away before your site ever sees them.</p>
+                <p>If Cloudflare fronts your site, connect it under Data Sources — you’ll see which AI visitors get served, cached, or turned away before your site ever sees them.</p>
               </div>
               <button type="button" class="ar-btn ar-btn--ghost ar-btn--small" @click="goTo({ tab: 'settings', anchor: 'ar-sec-cloudflare' })">Open Data Sources</button>
             </li>
@@ -2576,7 +2434,7 @@ export default {
             <strong>{{ seo.plugin ? seo.plugin.label : 'Your SEO plugin' }}</strong> handles search
             SEO on this site — titles, social cards, canonicals, schema. Agentimus stands aside
             there and adds the AI-facing layer it doesn’t: the page guide and plain-text pages
-            assistants read, the log of AI requests and identity checks, and your AI-usage signals.
+            assistants read, the log of AI visits and identity checks, and your AI-usage signals.
           </p>
         </section>
         <!-- What the site exposes — the first thing on the page, because the
@@ -2586,23 +2444,6 @@ export default {
         <SurfaceTiles
           v-show="tab === 'dashboard'"
           :summary="dashSummary"
-          @navigate="goTo"
-        />
-        <!-- What happened TODAY — first of the full-width cards, under the
-             tiles. His call 2026-08-30: it used to sit above the tiles, but the
-             tile row is a different shape, and splitting the cards with it cut
-             the group in two — the small row leads, then every card runs
-             consecutively. The cards below say what the site IS — a standing
-             description that reads the same all week — and this is the one
-             line about the day you are actually in. Only the live numbers
-             appear here; anything that cannot honestly mean "today" lives on
-             the Report screen, where each block dates itself. -->
-        <TodayLine
-          v-show="tab === 'dashboard'"
-          :api="api"
-          :active="tab === 'dashboard'"
-          :live="live"
-          :tick="liveTick"
           @navigate="goTo"
         />
         <!-- What the site RUNS — the systems roll-up, between "what you expose"
@@ -2657,51 +2498,17 @@ export default {
           @flash="flash"
           @reload-audience="refreshActivity"
         />
-        <!-- id: a finding about the edge sends the owner straight here, so the
-             card carrying the evidence is what they land on. -->
-        <div v-if="settings.enable_activity && edgeConflicts.length" id="ar-edge-pins" v-show="tab === 'log'" class="ar-edge-pins">
-          <!-- A conflict card never leaves this page while the conflict is live —
-               its findings row deep-links here, and only the edge changing (or the
-               site's own policy changing) ends it. What the owner CAN do is fold
-               it: the collapsed pin is a slim one-line row that keeps the level
-               colour, the badge and the title, so the fact stays on the page at a
-               size the owner chose (his call, 2026-08-29 — no Hide, no vanishing). -->
-          <div v-for="c in edgeConflicts" :key="c.id" class="ar-edge-pin" :class="[`ar-edge-pin--${c.level}`, { 'ar-edge-pin--collapsed': c.collapsed }]">
-            <!-- ONE head row in both states — a real disclosure: badge, title and
-                 chevron are the toggle, no separate Collapse/Show controls. Every
-                 piece keeps ONE seat across both states (his call): the external
-                 link sits just before the chevron, the chevron holds the far right
-                 edge — nothing jumps when the card folds or opens. -->
-            <div class="ar-edge-pin__head">
-              <button
-                type="button"
-                class="ar-edge-pin__row"
-                :aria-expanded="c.collapsed ? 'false' : 'true'"
-                @click="toggleEdgeConflict(c)"
-              >
-                <span class="ar-edge-pin__badge">{{ edgeBadge(c) }}</span>
-                <span class="ar-edge-pin__rowtitle">{{ c.title }}</span>
-              </button>
-              <!-- ⛔ No "→" in this label: the external-link style already draws
-                   the ↗, and two arrows on one link read as a stutter (his catch,
-                   2026-08-29). The outbound glyph is the one that carries meaning. -->
-              <a class="ar-linkbtn ar-edge-pin__headlink" :href="c.url" target="_blank" rel="noopener">Review in Cloudflare</a>
-              <!-- The chevron toggles too, but the ROW button is the one control
-                   assistive tech sees — this twin is pointer convenience only
-                   (tabindex -1 + aria-hidden keep it out of the tab order and
-                   the tree, so there is one toggle, not two). -->
-              <button type="button" class="ar-edge-pin__chevbtn" tabindex="-1" aria-hidden="true" @click="toggleEdgeConflict(c)">
-                <svg class="ar-edge-pin__chev" :class="{ 'is-open': !c.collapsed }" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6.2 8 10l4-3.8" /></svg>
+        <div v-if="settings.enable_activity && edgeConflicts.length" v-show="tab === 'log'" class="ar-edge-pins">
+          <div v-for="c in edgeConflicts" :key="c.id" class="ar-edge-pin" :class="`ar-edge-pin--${c.level}`">
+            <span class="ar-edge-pin__badge">{{ c.level === 'warn' ? 'Conflict' : 'Not enforced' }}</span>
+            <p class="ar-edge-pin__title">{{ c.title }}</p>
+            <p class="ar-edge-pin__body">{{ c.body }}</p>
+            <div class="ar-edge-pin__actions">
+              <a class="ar-linkbtn" :href="c.url" target="_blank" rel="noopener">Review in Cloudflare →</a>
+              <button type="button" class="ar-linkbtn ar-edge-pin__hide" @click="hideEdgeConflict(c)">
+                {{ c.level === 'warn' ? 'Hide this warning' : 'Hide this notice' }}
               </button>
             </div>
-            <template v-if="!c.collapsed">
-              <p class="ar-edge-pin__body">{{ c.body }}</p>
-              <!-- ⭐ WHEN IT STARTED. The body says "in the last 7 days", which is
-                   the window it measured, not the age of the problem — and a
-                   warning whose age is unknown reads as either brand new or
-                   ancient. His catch: "I don't know since when these are there." -->
-              <p v-if="c.sinceText" class="ar-edge-pin__since">{{ c.sinceText }}</p>
-            </template>
           </div>
         </div>
         <RequestLog
@@ -2731,21 +2538,6 @@ export default {
           @seen="agentAccessUnseen = 0"
           @flash="flash"
         />
-        <!-- Always mounted, like agent-access: listed unconditionally, fetches on
-             first reveal and re-reads on every return. -->
-        <AbilitiesPanel
-          v-show="tab === 'abilities'"
-          :api="api"
-          :active="tab === 'abilities'"
-          :writes="savedWrites"
-          @flash="flash"
-        />
-        <SkillsPanel
-          v-show="tab === 'skills'"
-          :api="api"
-          :active="tab === 'skills'"
-          @flash="flash"
-        />
         <!-- Always mounted, like agent-access: the nav lists it unconditionally,
              so its hash always has somewhere to land. Fetches on first reveal
              and re-reads on every return (the freshness rule). -->
@@ -2766,14 +2558,6 @@ export default {
              their own key. The citations tenant is gated by its toggle
              (checks-on), the index and performance cards by their data-source
              connections — no key opens or closes the room itself. -->
-        <!-- Always mounted so its hash always lands, like the screens above.
-             Reads on every reveal — a report has to be current when it is
-             looked at, not when it was first opened. -->
-        <ReportPanel
-          :api="api"
-          :active="tab === 'report'"
-          @navigate="goTo"
-        />
         <VisibilityPanel
           v-show="tab === 'visibility'"
           ref="visibilityPanel"

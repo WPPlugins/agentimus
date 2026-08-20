@@ -1,19 +1,6 @@
 /**
  * Thin REST helper. Uses the WordPress REST nonce; no extra dependency.
  */
-/**
- * The base address plus a route. ⛔ With plain permalinks the base is
- * "…/index.php?rest_route=/agentimus/v1", so a route's own "?" must become
- * "&": a second "?" made WordPress answer "No route was found" for every
- * screen that filters (found 2026-11-25 on a fresh install's Request Log).
- */
-export function joinUrl(base, path) {
-  const p = String(path || '');
-  const q = p.indexOf('?');
-  if (q === -1 || base.indexOf('?') === -1) return `${base}${p}`;
-  return `${base}${p.slice(0, q)}&${p.slice(q + 1)}`;
-}
-
 export function createApi(boot) {
   const base = (boot.restUrl || '').replace(/\/$/, '');
   const headers = {
@@ -21,86 +8,30 @@ export function createApi(boot) {
     'X-WP-Nonce': boot.nonce || '',
   };
 
-  // ⛔⛔ Every failure says what happened in plain words, never the browser's.
-  // 2026-10-22: another plugin's fatal error made every call answer 200 with
-  // an EMPTY body, and the screen showed "Failed to execute 'json' on
-  // 'Response': Unexpected end of JSON input". Each error carries:
-  //   status    — the HTTP status (0 when nothing answered), so callers can
-  //               react to CLASSES of failure (a 404 = the route is gone)
-  //               without matching message text;
-  //   kind      — 'network' | 'nonce' | 'http' | 'not_json';
-  //   uncertain — a WRITE whose answer could not be read: the server may well
-  //               have done it, so a caller must not roll the screen back as
-  //               if it had refused.
-  function fail(message, status, kind, uncertain = false) {
-    const err = new Error(message);
-    err.status = status;
-    err.kind = kind;
-    err.uncertain = uncertain;
-    return err;
-  }
-
   async function requestUrl(url, options = {}) {
-    const write = !!options.method && 'GET' !== String(options.method).toUpperCase();
-    let res;
-    try {
-      res = await fetch(url, {
-        credentials: 'same-origin',
-        headers,
-        ...options,
-      });
-    } catch (e) {
-      throw fail(
-        write
-          ? 'Couldn’t reach your site, so this change may not have been saved. Check your connection and try again.'
-          : 'Couldn’t reach your site. Check your connection and try again.',
-        0,
-        'network',
-        write,
-      );
-    }
-
-    // Read once, parse once: a body can only be consumed one way.
-    const text = await res.text();
-    let body;
-    let parsed = false;
-    try {
-      body = JSON.parse(text);
-      parsed = true;
-    } catch (e) {
-      /* named below */
-    }
-
+    const res = await fetch(url, {
+      credentials: 'same-origin',
+      headers,
+      ...options,
+    });
     if (!res.ok) {
-      if (parsed && body && 'rest_cookie_invalid_nonce' === body.code) {
-        throw fail('Your sign-in on this page has expired. Reload the page (you may need to log in again).', res.status, 'nonce');
+      let message = `Request failed (${res.status})`;
+      try {
+        const body = await res.json();
+        if (body && body.message) message = body.message;
+      } catch (e) {
+        /* ignore */
       }
-      if (parsed && body && body.message) {
-        throw fail(body.message, res.status, 'http');
-      }
-      // An HTML error page: a fatal error, a proxy, a firewall. Name the
-      // status and the usual cause; nothing here was done on purpose.
-      throw fail(
-        `Your site returned an error (HTTP ${res.status}) — often another plugin failing. Reload to check what happened.`,
-        res.status,
-        'http',
-        write,
-      );
+      // The status rides along so callers can react to CLASSES of failure
+      // (a 404 = the route is gone) without matching localized message text.
+      const err = new Error(message);
+      err.status = res.status;
+      throw err;
     }
-    if (!parsed) {
-      // A 2xx that isn't JSON: empty, or something printed into the reply.
-      throw fail(
-        'Your site answered, but not with anything Agentimus can read — usually another plugin or a PHP error printed into the reply.'
-          + (write ? ' The change may or may not have been saved; reload to see what’s stored.' : ''),
-        res.status,
-        'not_json',
-        write,
-      );
-    }
-    return body;
+    return res.json();
   }
 
-  const request = (path, options = {}) => requestUrl(joinUrl(base, path), options);
+  const request = (path, options = {}) => requestUrl(`${base}${path}`, options);
   return {
     saveSettings: (settings) =>
       request('/settings', { method: 'POST', body: JSON.stringify({ settings }) }),
@@ -134,14 +65,11 @@ export function createApi(boot) {
     // page number have to travel with the ask.
     // `issue` narrows the same list to one check's pages — the by-issue card's
     // "Show me all 60". Empty means the whole bucket.
-    getWorklist: (filter = 'fixable', page = 1, issue = '', sort = '') =>
+    getWorklist: (filter = 'fixable', page = 1, issue = '') =>
       request(
         `/worklist?filter=${encodeURIComponent(filter)}&page=${Number(page) || 1}`
           + (issue ? `&issue=${encodeURIComponent(issue)}` : '')
-          + (sort ? `&sort=${encodeURIComponent(sort)}` : '')
       ),
-    // One post's traffic in full — the opened Your Content row.
-    getPostTraffic: (post) => request(`/post-traffic?post=${Number(post) || 0}`),
     getWorklistRows: (ids) => request(`/worklist/rows?ids=${ids.map(Number).join(',')}`),
     // { id: modified } as the screen last saw it → rebuilt rows for whatever
     // has changed since, and nothing when nothing has.
@@ -173,22 +101,6 @@ export function createApi(boot) {
     getOauthGrants: () => request('/oauth/grants'),
     revokeOauthGrant: (clientId) =>
       request('/oauth/grants', { method: 'DELETE', body: JSON.stringify({ clientId }) }),
-    // Other plugins' abilities: every one with its switch, and turning some on or off.
-    getAbilities: () => request('/abilities'),
-    setAbilities: (names, on) =>
-      request('/abilities', { method: 'PUT', body: JSON.stringify({ names, on }) }),
-    // Saved skills: the owner's rules that every agent reads before a task.
-    getSkills: () => request('/skills'),
-    createSkill: (body) => request('/skills', { method: 'POST', body: JSON.stringify(body) }),
-    updateSkill: (id, body) => request(`/skills/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
-    setSkillOn: (id, on) => request(`/skills/${id}`, { method: 'PUT', body: JSON.stringify({ on }) }),
-    deleteSkill: (id) => request(`/skills/${id}`, { method: 'DELETE' }),
-    // Change ONE connection's access (an approved assistant, or the shared token).
-    changeConnectionAccess: (kind, clientId, access) =>
-      request('/connection-access', { method: 'PUT', body: JSON.stringify({ kind, clientId, access }) }),
-    // Pause or resume ONE connection (an approved assistant, or the shared token).
-    changeConnectionPause: (kind, clientId, paused) =>
-      request('/connection-pause', { method: 'PUT', body: JSON.stringify({ kind, clientId, paused }) }),
     getActivity: () => request('/activity'),
     getActivityDay: (date) => request(`/activity/day?date=${encodeURIComponent(date)}`),
     // The AI-traffic screen's own report: a day range (bounded by retention, not the
@@ -329,7 +241,7 @@ export function createApi(boot) {
     // fact as "we cannot see anything here", and the UI must never conflate them.
     // Cursor walk, same shape as the request log: `before` is the opaque "last_at~id" cursor of the
     // last row on the page you're leaving. Page numbers would be a lie on a log that grows under you.
-    getAgentAccess: (offset = 0) => request(`/agent-access${offset ? `?offset=${encodeURIComponent(offset)}` : ''}`),
+    getAgentAccess: (before = '') => request(`/agent-access${before ? `?before=${encodeURIComponent(before)}` : ''}`),
     markAgentAccessSeen: () => request('/agent-access/seen', { method: 'POST' }),
     clearAgentAccess: () => request('/agent-access', { method: 'DELETE' }),
 
@@ -346,11 +258,6 @@ export function createApi(boot) {
     // Cloudflare edge data source. The token goes IN through connect and never
     // comes back in any response; status/summary report metadata and numbers only.
     getCloudflareStatus: () => request('/cloudflare'),
-    getEdgeBlocks: () => request('/cloudflare/edge-block'),
-    addEdgeBlock: (token, force = false) =>
-      request('/cloudflare/edge-block', { method: 'POST', body: JSON.stringify({ token, force }) }),
-    addEdgeBlocks: (tokens) =>
-      request('/cloudflare/edge-block/bulk', { method: 'POST', body: JSON.stringify({ tokens }) }),
     connectCloudflare: (token) =>
       request('/cloudflare', { method: 'POST', body: JSON.stringify({ token }) }),
     disconnectCloudflare: () => request('/cloudflare', { method: 'DELETE' }),
@@ -389,13 +296,6 @@ export function createApi(boot) {
     // some sites, an archive). Returns the refreshed report.
     ignoreSearch: (ident, ignored) =>
       request('/search/ignore', { method: 'POST', body: JSON.stringify({ ...ident, ignored }) }),
-    // Set aside (dismissed=true) or restore (false) a SEARCH — the string, not a
-    // page. The other three ledgers all excuse a page from a kind of work; this
-    // excuses a question from being asked of any page, for when the reported
-    // search is the problem and setting aside the page it landed on would
-    // silence good writing. Returns the refreshed report.
-    dismissSearch: (query, dismissed) =>
-      request('/search/dismiss', { method: 'POST', body: JSON.stringify({ query, dismissed }) }),
     getBingSummary: (days = 30) => request(`/bing/summary?days=${Math.max(1, days | 0)}`),
     // Ask Bing about ONE page, live — the Bing twin of Google's per-URL Re-check.
     checkBingUrl: (url) => request('/bing/url-check', { method: 'POST', body: JSON.stringify({ url }) }),
@@ -408,10 +308,6 @@ export function createApi(boot) {
     // The Google index watch: stored answers, and an inline "Check now" sweep.
     getGoogleIndex: () => request('/google/index'),
     refreshGoogleIndex: () => request('/google/index', { method: 'POST' }),
-    // Stop the run. The queue lives on the server, so the stop has to as well:
-    // a cancel that only ended this tab's loop left the continuation event to
-    // finish the run anyway.
-    cancelGoogleIndex: () => request('/google/index/cancel', { method: 'POST' }),
     lookupGoogleIndex: (url) => request(`/google/index/lookup?url=${encodeURIComponent(url)}`),
     googleIndexProblems: (state, page) => request(`/google/index/problems?state=${encodeURIComponent(state)}&page=${Math.max(1, Number(page) || 1)}`),
     // ONE live inspection, on an explicit click — spends one of the day's 2,000.
@@ -429,24 +325,7 @@ export function createApi(boot) {
     getVisibilityConfig: () => request('/visibility/config'),
     saveVisibilityConfig: (config) =>
       request('/visibility/config', { method: 'POST', body: JSON.stringify(config) }),
-    // The Report screen — one window's worth of what AI did here, from the same
-    // producers the weekly email reads.
-    // Called with no dates for "today" — the server owns which day that is,
-    // because the rows are counted in UTC days and the browser's clock is not.
-    // `live: true` asks for the slice that can change minute to minute — reads,
-    // visits, impostors, assistant actions — and skips the score, search and
-    // citation work behind the rest. Same collector, same window: it is what the
-    // dashboard's Today line polls, so it can never drift from the full screen.
-    getReport: ({ from, to, live } = {}) => {
-      const params = [];
-      if (from && to) params.push(`from=${encodeURIComponent(from)}`, `to=${encodeURIComponent(to)}`);
-      if (live) params.push('live=1');
-      return request(params.length ? `/report?${params.join('&')}` : '/report');
-    },
     getVisibilityDashboard: () => request('/visibility/dashboard'),
-    // One stored check in full — asked for only when someone opens it, so the
-    // dashboard read stays a summary.
-    getVisibilityAnswer: (id) => request(`/visibility/answer/${encodeURIComponent(id)}`),
     runVisibility: () => request('/visibility/run', { method: 'POST' }),
     testVisibilityKey: (payload) =>
       request('/visibility/test', { method: 'POST', body: JSON.stringify(payload) }),
@@ -457,5 +336,10 @@ export function createApi(boot) {
       request('/visibility/suggest', { method: 'POST', body: JSON.stringify(payload) }),
     suggestVisibilityAi: (payload) =>
       request('/visibility/suggest-ai', { method: 'POST', body: JSON.stringify(payload) }),
+
+    // Put a suggestion away, or bring it back. Returns the rebuilt findings
+    // payload so the row and the ledger count change in the same beat.
+    dismissFinding: (id, hidden) =>
+      request('/findings/dismiss', { method: 'POST', body: JSON.stringify({ id, hidden }) }),
   };
 }

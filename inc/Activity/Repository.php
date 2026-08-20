@@ -13,7 +13,6 @@ use Agentimus\Settings;
 use Agentimus\Guard;
 use Agentimus\ReviewBadge;
 use Agentimus\VerifierRegistry;
-use Agentimus\Search\Pages;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -26,10 +25,6 @@ final class Repository {
 	/** Default rows in each dashboard breakdown; each filterable (see stats()). */
 	const TOP_CLIENTS   = 8;
 	const TOP_ENDPOINTS = 12;
-
-	/** Recent Requests: rows shown, and how many of the newest served hits they are grouped from. */
-	const RECENT_ROWS = 50;
-	const RECENT_SPAN = 2000;
 
 	/** Max distinct values offered per filter dropdown {@see log_facets()}. */
 	const FACET_LIMIT = 200;
@@ -147,9 +142,6 @@ final class Repository {
 
 		return array(
 			'enabled'    => (bool) $settings->enabled( 'enable_activity' ),
-			// Whether ordinary page reads are recorded — then every count below holds
-			// pages too, not only the agent files. {@see Audience::limits()}
-			'pageViews'  => (bool) $settings->enabled( 'log_page_views' ),
 			// Two different numbers once an owner keeps more than the dashboard shows: `window`
 			// is what these cards cover, `retention` is what still exists (and what the Request
 			// log can page through). The UI must not use one where it means the other.
@@ -167,9 +159,6 @@ final class Repository {
 				'today'  => self::count_since( $today ),
 				'week'   => self::count_since( $week ),
 				'month'  => self::count_since( $month ),
-				// Of `month`, the ordinary page reads; the rest are agent files. Same rules
-				// as `month`, so the Machines card's split adds up to its headline.
-				'pages'  => (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM $table WHERE refused = 0 AND hit_at >= %s AND endpoint = %s", $month, PageViews::LABEL ) ), // phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is our own prefix-derived table name; every value is bound via prepare().
 				'all'    => (int) $wpdb->get_var( "SELECT COUNT(*) FROM $table" ), // phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is our own prefix-derived table name (not user input); SQL identifiers can't be bound via prepare().
 				'agents' => (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(DISTINCT agent) FROM $table WHERE refused = 0 AND hit_at >= %s", $month ) ), // phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is our own prefix-derived table name; the value is bound via prepare().
 				// ⭐⭐ COUNTED HERE, BESIDE THE NUMBERS IT SITS NEXT TO — his rule,
@@ -189,7 +178,7 @@ final class Repository {
 			'byAgent'      => self::group_counts( 'agent', $month, self::clamp_limit( apply_filters( 'agentimus_activity_clients_limit', self::TOP_CLIENTS ) ) ),
 			'byEndpoint'   => self::group_counts( 'endpoint', $month, self::clamp_limit( apply_filters( 'agentimus_activity_endpoints_limit', self::TOP_ENDPOINTS ) ) ),
 			'daily'        => self::daily(),
-			'recent'       => self::recent( self::RECENT_ROWS ),
+			'recent'       => self::recent( 50 ),
 			'threats'      => self::threats( $settings ),
 			'referrals'    => Referrals::summary( $window ),
 			// What the referral map could NOT name. An empty, disabled shell unless the
@@ -474,61 +463,21 @@ final class Repository {
 	}
 
 	/**
-	 * Most recent activity, grouped by client, address and User-Agent IN THE QUERY.
-	 * Grouping after a 50-hit cut let one crawler's burst fill the card: on heera.it
-	 * 10-27, 47 of 50 hits were one bot and "Latest 50" showed four rows. The groups
-	 * come from the newest RECENT_SPAN served hits — bounded so the query never walks
-	 * the whole log — and each is dated by its newest hit and shows the network of
-	 * its newest hit that has one.
+	 * Most recent hits.
 	 *
-	 * @param int $limit Rows (groups).
-	 * @return array<int,array{endpoint:string,agent:string,ua:string,network:string,verdict:int,at:string,hits:int}>
+	 * @param int $limit Rows.
+	 * @return array<int,array{endpoint:string,agent:string,ua:string,network:string,verdict:int,at:string}>
 	 */
 	private static function recent( $limit ) {
 		global $wpdb;
 		$table = Table::name();
-		// phpcs:disable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is our own prefix-derived table name; the values are bound via prepare().
-		$groups = $wpdb->get_results(
-			$wpdb->prepare(
-				"SELECT COUNT(*) AS hits, MAX(id) AS last_id, MAX(CASE WHEN network <> '' THEN id END) AS net_id
-				FROM ( SELECT id, endpoint, agent, ua, network FROM $table WHERE refused = 0 ORDER BY id DESC LIMIT %d ) AS h
-				GROUP BY agent, endpoint, ua ORDER BY last_id DESC LIMIT %d",
-				self::RECENT_SPAN,
-				$limit
-			),
+		// phpcs:disable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is our own prefix-derived table name; the value ($limit) is bound via prepare().
+		$rows  = $wpdb->get_results(
+			$wpdb->prepare( "SELECT endpoint, agent, ua, network, verdict, hit_at FROM $table WHERE refused = 0 ORDER BY id DESC LIMIT %d", $limit ),
 			ARRAY_A
 		);
-		$ids = array();
-		foreach ( (array) $groups as $g ) {
-			$ids[] = (int) $g['last_id'];
-			if ( null !== $g['net_id'] ) {
-				$ids[] = (int) $g['net_id'];
-			}
-		}
-		$by_id = array();
-		if ( $ids ) {
-			$in   = implode( ',', array_unique( $ids ) ); // Integers we cast above.
-			$rows = $wpdb->get_results( "SELECT id, endpoint, agent, ua, network, verdict, hit_at FROM $table WHERE id IN ( $in )", ARRAY_A );
-			foreach ( (array) $rows as $r ) {
-				$by_id[ (int) $r['id'] ] = $r;
-			}
-		}
 		// phpcs:enable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$out = array();
-		foreach ( (array) $groups as $g ) {
-			$last = (int) $g['last_id'];
-			if ( ! isset( $by_id[ $last ] ) ) {
-				continue; // Pruned between the two reads.
-			}
-			$row = $by_id[ $last ];
-			$net = null !== $g['net_id'] ? (int) $g['net_id'] : 0;
-			if ( '' === (string) $row['network'] && isset( $by_id[ $net ] ) ) {
-				$row['network'] = $by_id[ $net ]['network'];
-				$row['verdict'] = $by_id[ $net ]['verdict'];
-			}
-			$out[] = self::hit_row( $row ) + array( 'hits' => (int) $g['hits'] );
-		}
-		return $out;
+		return array_map( array( self::class, 'hit_row' ), (array) $rows );
 	}
 
 	/**
@@ -585,33 +534,6 @@ final class Repository {
 	}
 
 	/**
-	 * Every different user agent in the log, busiest first.
-	 *
-	 * ⚠️ Reads the whole table, so this belongs behind an owner's click and nowhere
-	 * on a public request. The table is capped, which keeps that bounded.
-	 *
-	 * @param int $limit Most different user agents to return.
-	 * @return array<int,array{ua:string,hits:int,verified:int,last:string}>
-	 */
-	public static function ua_index( $limit = 5000 ) {
-		global $wpdb;
-		$table = Table::name();
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- our own table name.
-		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT ua, COUNT(*) AS hits, SUM( verdict = 1 ) AS verified, MAX( hit_at ) AS last_at FROM {$table} GROUP BY ua ORDER BY hits DESC LIMIT %d", (int) $limit ), ARRAY_A );
-
-		$out = array();
-		foreach ( (array) $rows as $row ) {
-			$out[] = array(
-				'ua'       => (string) $row['ua'],
-				'hits'     => (int) $row['hits'],
-				'verified' => (int) $row['verified'],
-				'last'     => (string) $row['last_at'],
-			);
-		}
-		return $out;
-	}
-
-	/**
 	 * The distinct values the log's filters can offer, so the UI can present dropdowns
 	 * instead of asking an owner to type a crawler's exact name from memory.
 	 *
@@ -648,10 +570,6 @@ final class Repository {
 			'agents'    => $distinct( 'agent' ),
 			'endpoints' => $distinct( 'endpoint' ),
 			'networks'  => $distinct( 'network' ),
-			// Every operator that has ever signed to this site. Usually empty —
-			// almost nothing signs yet — and that emptiness is itself the answer
-			// the filter's "Any signature" option exists to deliver.
-			'signers'   => $distinct( 'signer' ),
 		);
 	}
 
@@ -670,46 +588,14 @@ final class Repository {
 			'network'  => (string) $r['network'], // '' unless "identify every bot" is on.
 			'verdict'  => (int) $r['verdict'],     // 1 = forward-confirmed; a network with verdict != 1 is self-declared (PTR only).
 			// Web Bot Auth face: with verdict 1, WHO the signature proves ("OpenAI agent");
-			// with verdict 0, WHO signed validly but is not an operator this site
-			// recognises ("agents.acme.example") — proof of identity that earns no
-			// standing, which is still worth showing; with verdict 2, WHO the failed
-			// signature claimed ("chatgpt.com"). '' = no signature was involved at all
-			// and the verdict came from DNS/ranges (or nothing).
+			// with verdict 2, WHO the failed signature claimed ("chatgpt.com"). '' = the
+			// verdict came from DNS/ranges (or nothing) — the pre-signature wording stands.
 			'signer'   => isset( $r['signer'] ) ? (string) $r['signer'] : '',
 			// TRUE = turned away at the door, never served. Counts toward no read total;
 			// the row exists so a proven impostor can't be refused in silence.
 			'refused'  => ! empty( $r['refused'] ),
-			// Which page a `page` row read, site-relative. '' for every other surface
-			// (its label already IS the address) and for rows recorded before 1.51.7.
-			'path'     => isset( $r['path'] ) ? (string) $r['path'] : '',
 			'at'       => gmdate( 'c', strtotime( $r['hit_at'] . ' UTC' ) ),
 		);
-	}
-
-	/**
-	 * A log row, with its page NAMED — the post's title, "Homepage", "Tag: x" —
-	 * by the same namer every search surface uses ({@see Pages::title()}), so a
-	 * page reads the same here as on the opportunity cards. '' when the row has
-	 * no path; the path itself when the site cannot name it (a gone post).
-	 *
-	 * @param array $r Raw row.
-	 * @return array
-	 */
-	private static function named_row( array $r ) {
-		$row  = self::hit_row( $r );
-		$path = $row['path'];
-		if ( '' === $path ) {
-			$row['title'] = '';
-			return $row;
-		}
-		// The stored path is host-relative (a subdirectory install's base is part
-		// of it), so the URL is the site's own origin plus the path — never
-		// home_url( $path ), which would add the base a second time.
-		$home         = wp_parse_url( home_url( '/' ) );
-		$origin       = ( isset( $home['scheme'] ) ? $home['scheme'] : 'https' ) . '://' . ( isset( $home['host'] ) ? $home['host'] : '' ) . ( isset( $home['port'] ) ? ':' . $home['port'] : '' );
-		$url          = $origin . $path;
-		$row['title'] = Pages::title( Pages::resolve( $url ), $url );
-		return $row;
 	}
 
 	/**
@@ -729,8 +615,7 @@ final class Repository {
 	 *
 	 * `ua` is a PREFIX match: `KEY ua(191)` can serve `LIKE 'x%'` but never `LIKE '%x%'`.
 	 *
-	 * @param array $args from, to (Y-m-d), agent, endpoint, network, verdict, signer
-	 *                    ('*' = signed by anyone), ua, before, per_page.
+	 * @param array $args from, to (Y-m-d), agent, endpoint, network, verdict, ua, before, per_page.
 	 * @return array{rows:array,total:int,perPage:int,cursor:?int,hasMore:bool,retentionDays:int,autoPrune:bool,maxRows:int,verifyOn:bool,identifyOn:bool}
 	 */
 	/**
@@ -770,16 +655,12 @@ final class Repository {
 		return $out;
 	}
 
-	/**
-	 * The WHERE clause every request-log read shares: the date window and the
-	 * value filters, as SQL fragments and their bound values. One place, so the
-	 * row list and the visit list can never disagree about what a filter means.
-	 *
-	 * @param array $args See {@see log()}.
-	 * @return array{0:string[],1:array} WHERE fragments (AND-ed) and their values.
-	 */
-	private static function filter( array $args ) {
+	public static function log( array $args = array() ) {
 		global $wpdb;
+		$table    = Table::name();
+		$per_page = self::clamp_limit( isset( $args['per_page'] ) ? $args['per_page'] : 50 );
+		$before   = isset( $args['before'] ) ? max( 0, (int) $args['before'] ) : 0;
+		$days     = self::retention_days();
 
 		// Nothing older than the floor exists, so asking for it would only scan. With
 		// auto-delete off there is no floor: older rows survive until the cap trims them, and
@@ -849,57 +730,11 @@ final class Repository {
 				$where[] = '(' . implode( ' OR ', $parts ) . ')';
 			}
 		}
-		// ⭐⭐ THE SIGNATURE FILTER, AND ITS WILDCARD. The first question an owner
-		// asks about Web Bot Auth is "has ANYTHING signed to me yet?" — and no list
-		// of exact names can ask it, because you cannot pick the name of an
-		// operator you have never seen. `*` means "carried a signature at all";
-		// exact values narrow to one signer. The two mix inside one OR'd group,
-		// exactly like verdict/refused above, so picking more widens this control
-		// and never the query.
-		// ⛔ `*` cannot collide with a stored value: a signer is a bare host or a
-		// catalog label, and neither can ever be a lone asterisk.
-		$signers = self::as_list( isset( $args['signer'] ) ? $args['signer'] : '' );
-		if ( $signers ) {
-			$parts = array();
-			$names = array();
-			foreach ( $signers as $s ) {
-				if ( '*' === $s ) {
-					$parts[] = "signer <> ''";
-					continue;
-				}
-				$names[] = $s;
-			}
-			if ( $names ) {
-				$names   = array_values( array_unique( $names ) );
-				$parts[] = 1 === count( $names )
-					? 'signer = %s'
-					: 'signer IN (' . implode( ', ', array_fill( 0, count( $names ), '%s' ) ) . ')';
-				$params  = array_merge( $params, $names );
-			}
-			if ( $parts ) {
-				$where[] = '(' . implode( ' OR ', $parts ) . ')';
-			}
-		}
 		if ( ! empty( $args['ua'] ) ) {
 			// esc_like, or a needle of "%x" silently becomes a full-table contains-search.
 			$where[]  = 'ua LIKE %s';
 			$params[] = $wpdb->esc_like( (string) $args['ua'] ) . '%';
 		}
-		if ( ! empty( $args['post'] ) ) {
-			// One post's reads, on the `post_hit` index — the same rows its traffic counts.
-			$where[]  = 'post_id = %d';
-			$params[] = (int) $args['post'];
-		}
-
-		return array( $where, $params );
-	}
-
-	public static function log( array $args = array() ) {
-		global $wpdb;
-		$table    = Table::name();
-		$per_page = self::clamp_limit( isset( $args['per_page'] ) ? $args['per_page'] : 50 );
-		$before   = isset( $args['before'] ) ? max( 0, (int) $args['before'] ) : 0;
-		list( $where, $params ) = self::filter( $args );
 
 		$filter_sql    = implode( ' AND ', $where );
 		$filter_params = $params;
@@ -937,17 +772,11 @@ final class Repository {
 			// Status is two columns on screen — refused first, then the verdict —
 			// so it is two columns in the ORDER BY, in that reading order.
 			'status'   => 'refused, verdict',
-			'network'  => 'network',
 		);
 		$sort_by  = isset( $args['orderby'] ) && isset( $sortable[ $args['orderby'] ] ) ? (string) $args['orderby'] : 'at';
 		$sort_dir = ( isset( $args['order'] ) && 'asc' === strtolower( (string) $args['order'] ) ) ? 'ASC' : 'DESC';
-		// An EXPLICIT offset opts out of keyset even on the default sort — the
-		// numbered pager jumps to "page 7", which no cursor can address. Keyset
-		// stays for cursor callers (MCP walks by `before`) and for page one,
-		// where the two modes return the same rows anyway.
-		$offset_req = max( 0, (int) ( isset( $args['offset'] ) ? $args['offset'] : 0 ) );
-		$keyset     = ( 'at' === $sort_by && 'DESC' === $sort_dir && 0 === $offset_req );
-		$offset     = $keyset ? 0 : $offset_req;
+		$keyset   = ( 'at' === $sort_by && 'DESC' === $sort_dir );
+		$offset   = $keyset ? 0 : max( 0, (int) ( isset( $args['offset'] ) ? $args['offset'] : 0 ) );
 
 		if ( $keyset ) {
 			$order_sql = 'id DESC';
@@ -969,7 +798,7 @@ final class Repository {
 		// Fetch one extra row to learn whether another page exists, without a second query.
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT id, endpoint, agent, ua, network, verdict, signer, refused, path, hit_at FROM $table WHERE $page_sql ORDER BY $order_sql $tail_sql",
+				"SELECT id, endpoint, agent, ua, network, verdict, signer, refused, hit_at FROM $table WHERE $page_sql ORDER BY $order_sql $tail_sql",
 				array_merge( $params, $tail_args )
 			),
 			ARRAY_A
@@ -985,7 +814,7 @@ final class Repository {
 		$last = end( $rows );
 
 		return array(
-			'rows'          => array_map( array( self::class, 'named_row' ), $rows ),
+			'rows'          => array_map( array( self::class, 'hit_row' ), $rows ),
 			'total'         => $total,
 			'perPage'       => $per_page,
 			// ⛔ A cursor ONLY in keyset mode. Handing one back from a sorted page
@@ -996,188 +825,9 @@ final class Repository {
 			// own header state from the answer rather than from what it hoped.
 			'sort'          => array( 'by' => $sort_by, 'dir' => strtolower( $sort_dir ) ),
 			'offset'        => $offset,
-		) + self::log_meta();
-	}
-
-	/**
-	 * The request log read as visits: each visitor's requests grouped while no more
-	 * than {@see Visits::GAP} seconds pass between them. Newest visit first, always —
-	 * a visit has no single value to sort by in any other column.
-	 *
-	 * Two ways to page, like the row list: `offset` (visits to skip — the numbered
-	 * pager) or `before` (the previous page's `cursor`). Either way the answer counts
-	 * every visit in `visitTotal`, from one light pass that keeps only where each
-	 * visit starts; an offset then opens the page at that visit.
-	 *
-	 * The filters are the row list's own ({@see filter()}), applied BEFORE grouping:
-	 * filter to one page and a visit counts only its requests for that page.
-	 *
-	 * Reads newest-first in chunks until the page's visits are all complete. The
-	 * scan is bounded; on the rare log where one visitor never paused, the last
-	 * visit can end at the bound and says so with `partial`.
-	 *
-	 * @param array $args The {@see log()} filters, plus before and per_page.
-	 * @return array{visits:array,total:int,perPage:int,cursor:?int,hasMore:bool,gapSeconds:int}
-	 */
-	public static function visits( array $args = array() ) {
-		global $wpdb;
-		$table    = Table::name();
-		$per_page = self::clamp_limit( isset( $args['per_page'] ) ? $args['per_page'] : 25 );
-		$before   = isset( $args['before'] ) ? max( 0, (int) $args['before'] ) : 0;
-
-		list( $where, $params ) = self::filter( $args );
-		$filter_sql             = implode( ' AND ', $where );
-
-		$heads  = self::visit_heads( $filter_sql, $params );
-		$offset = isset( $args['offset'] ) ? max( 0, (int) $args['offset'] ) : 0;
-		if ( $offset > 0 ) {
-			// Past the last visit is an empty page, not the first one again.
-			$before = isset( $heads[ $offset ] ) ? $heads[ $offset ] + 1 : 1;
-		}
-
-		$chunk  = 500;
-		$budget = 20000;
-		$pager  = new Visits( $per_page );
-		$cursor = $before;
-		$read   = 0;
-		$done   = false;
-		$seeded = false;
-
-		// phpcs:disable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is our own prefix-derived name; every value is bound via prepare().
-		$total = (int) $wpdb->get_var(
-			$wpdb->prepare( "SELECT COUNT(*) FROM $table WHERE $filter_sql", $params )
-		);
-
-		while ( ! $done && $read < $budget ) {
-			$page_sql    = $filter_sql . ( $cursor > 0 ? ' AND id < %d' : '' );
-			$page_params = $cursor > 0 ? array_merge( $params, array( $cursor ) ) : $params;
-			$rows        = (array) $wpdb->get_results(
-				$wpdb->prepare(
-					"SELECT id, endpoint, agent, ua, network, verdict, signer, refused, path, hit_at FROM $table WHERE $page_sql ORDER BY id DESC LIMIT %d",
-					array_merge( $page_params, array( $chunk ) )
-				),
-				ARRAY_A
-			);
-			if ( ! $rows ) {
-				break;
-			}
-
-			// Page two onwards: the rows just above the cursor belong to visits an
-			// earlier page showed. Read the gap's worth of them, so a row below that
-			// chains onto one is skipped rather than shown as a visit of its own.
-			if ( ! $seeded && $before > 0 ) {
-				$top  = gmdate( 'Y-m-d H:i:s', strtotime( $rows[0]['hit_at'] . ' UTC' ) + Visits::GAP );
-				$seed = (array) $wpdb->get_results(
-					$wpdb->prepare(
-						"SELECT id, agent, ua, network, hit_at FROM $table WHERE $filter_sql AND id >= %d AND hit_at <= %s ORDER BY id DESC LIMIT %d",
-						array_merge( $params, array( $before, $top, $budget ) )
-					),
-					ARRAY_A
-				);
-				foreach ( $seed as $row ) {
-					$pager->seed( $row );
-				}
-			}
-			$seeded = true;
-
-			foreach ( $rows as $row ) {
-				++$read;
-				if ( $pager->add( $row ) ) {
-					$done = true;
-					break;
-				}
-			}
-			$cursor = (int) $rows[ count( $rows ) - 1 ]['id'];
-			if ( count( $rows ) < $chunk ) {
-				break;
-			}
-		}
-		// phpcs:enable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter
-
-		$page    = $pager->result();
-		$partial = ! $done && $read >= $budget;
-		$visits  = array();
-		foreach ( $page['visits'] as $i => $visit ) {
-			$visits[] = array(
-				'id'      => (int) $visit['head']['id'],
-				'agent'   => (string) $visit['head']['agent'],
-				'network' => (string) $visit['head']['network'],
-				'ua'      => (string) $visit['head']['ua'],
-				'count'   => (int) $visit['count'],
-				'first'   => gmdate( 'c', $visit['first'] ),
-				'last'    => gmdate( 'c', $visit['last'] ),
-				'seconds' => (int) ( $visit['last'] - $visit['first'] ),
-				'rows'    => array_map( array( self::class, 'named_row' ), $visit['rows'] ),
-				// Only the page's last visit can be cut by the scan bound.
-				'partial' => $partial && count( $page['visits'] ) - 1 === $i,
-			);
-		}
-
-		// The next page starts AT the first visit not taken, so `before` is one past it.
-		// A scan that hit its bound mid-visit resumes below the last row it read; the
-		// seed then carries that visit on, so its remaining rows are skipped, not
-		// shown again as a new visit.
-		$next = null !== $page['next'] ? $page['next'] + 1 : ( $partial ? $cursor : null );
-
-		return array(
-			'visits'     => $visits,
-			'visitTotal' => count( $heads ),
-			'total'      => $total,
-			'perPage'    => $per_page,
-			'offset'     => $offset,
-			'cursor'     => $next,
-			'hasMore'    => null !== $next,
-			'gapSeconds' => Visits::GAP,
-		) + self::log_meta();
-	}
-
-	/**
-	 * Every visit's head id under the filters, newest first — the counting pass
-	 * behind `visitTotal` and the numbered pager. Reads only the columns that say
-	 * who and when, in chunks, so the whole retained log never sits in memory.
-	 *
-	 * @param string $filter_sql WHERE fragments, AND-ed.
-	 * @param array  $params     Their values.
-	 * @return int[]
-	 */
-	private static function visit_heads( $filter_sql, array $params ) {
-		global $wpdb;
-		$table  = Table::name();
-		$chunk  = 5000;
-		$pager  = new Visits( 1, false );
-		$cursor = 0;
-
-		// phpcs:disable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is our own prefix-derived name; every value is bound via prepare().
-		do {
-			$sql  = $filter_sql . ( $cursor > 0 ? ' AND id < %d' : '' );
-			$rows = (array) $wpdb->get_results(
-				$wpdb->prepare(
-					"SELECT id, agent, ua, network, hit_at FROM $table WHERE $sql ORDER BY id DESC LIMIT %d",
-					array_merge( $params, $cursor > 0 ? array( $cursor ) : array(), array( $chunk ) )
-				),
-				ARRAY_A
-			);
-			foreach ( $rows as $row ) {
-				$pager->add( $row );
-			}
-			$cursor = $rows ? (int) $rows[ count( $rows ) - 1 ]['id'] : 0;
-		} while ( count( $rows ) === $chunk );
-		// phpcs:enable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter
-
-		return $pager->result()['visits'];
-	}
-
-	/**
-	 * What every request-log answer carries besides its rows: the limits of what
-	 * the log can show, and the switches that explain its blanks.
-	 *
-	 * @return array{retentionDays:int,autoPrune:bool,maxRows:int,verifyOn:bool,identifyOn:bool,pageViewsOn:bool}
-	 */
-	private static function log_meta() {
-		return array(
 			// So the UI can say what it cannot show. `autoPrune` decides whether
 			// `retentionDays` is a deletion horizon at all, or merely the setting's value.
-			'retentionDays' => self::retention_days(),
+			'retentionDays' => $days,
 			'autoPrune'     => self::auto_prune(),
 			'maxRows'       => self::max_rows(),
 			// So the Status column can explain a dash HONESTLY: "nothing to check
@@ -1186,10 +836,6 @@ final class Repository {
 			// Same reason: "not looked up" and "looked up, nothing to attribute" are
 			// different facts, and the dash must not blur them.
 			'identifyOn'    => (bool) ( new Settings() )->enabled( 'identify_bots' ),
-			// ⭐ So the screen can say WHICH SITE it is describing. With page views off
-			// the log covers the generated files only, and "no crawler read this
-			// article" would be a conclusion drawn from a question never asked.
-			'pageViewsOn'   => (bool) ( new Settings() )->enabled( 'log_page_views' ),
 		);
 	}
 

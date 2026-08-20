@@ -65,7 +65,7 @@ final class Collisions {
 				continue; // Site-wide rows describe the same traffic without a page.
 			}
 			$query = strtolower( trim( isset( $row['query'] ) ? (string) $row['query'] : '' ) );
-			if ( '' === $query || Noise::is_noise( $query ) ) {
+			if ( '' === $query || Opportunities::is_operator_query( $query ) ) {
 				continue;
 			}
 			$id = isset( $row['page_id'] ) ? (int) $row['page_id'] : 0;
@@ -250,7 +250,7 @@ final class Collisions {
 				static function ( $page ) {
 					$id = (int) $page['page_id'];
 					return array(
-						'title'       => Pages::title( $id, (string) $page['url'] ),
+						'title'       => $id > 0 ? html_entity_decode( (string) get_the_title( $id ), ENT_QUOTES, 'UTF-8' ) : (string) wp_parse_url( (string) $page['url'], PHP_URL_PATH ),
 						'url'         => (string) $page['url'],
 						'postId'      => $id,
 						'editUrl'     => $id > 0 ? (string) get_edit_post_link( $id, 'raw' ) : '',
@@ -259,10 +259,6 @@ final class Collisions {
 						'position'    => (float) $page['position'],
 						'share'       => (float) $page['share'],
 						'winner'      => ! empty( $page['winner'] ),
-						// A tag or category page only lists posts. Splitting a
-						// search with a post it lists, it is never the answer,
-						// whatever the share says — both doors need to know.
-						'archive'     => 0 === $id && null !== Pages::term( (string) $page['url'] ),
 					);
 				},
 				$collision['pages']

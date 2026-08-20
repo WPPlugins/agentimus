@@ -33,13 +33,6 @@ use WP\McpSchema\Server\Lifecycle\Union\ServerResultInterface;
 class CancelTaskResult extends Result implements ClientResultInterface, ServerResultInterface
 {
     /**
-     * Wire keys this class models. Anything else is kept in $additionalProperties.
-     *
-     * @var array<int, string>
-     */
-    private const KNOWN_KEYS = ['_meta', 'taskId', 'status', 'statusMessage', 'createdAt', 'lastUpdatedAt', 'ttl', 'pollInterval'];
-
-    /**
      * The task identifier.
      *
      * @since 2025-11-25
@@ -115,7 +108,6 @@ class CancelTaskResult extends Result implements ClientResultInterface, ServerRe
      * @param array<string, mixed>|null $_meta @since 2025-11-25
      * @param string|null $statusMessage @since 2025-11-25
      * @param int|null $pollInterval @since 2025-11-25
-     * @param array<string, mixed>|null $additionalProperties @since 2025-11-25
      */
     public function __construct(
         string $taskId,
@@ -125,10 +117,9 @@ class CancelTaskResult extends Result implements ClientResultInterface, ServerRe
         int $ttl,
         ?array $_meta = null,
         ?string $statusMessage = null,
-        ?int $pollInterval = null,
-        ?array $additionalProperties = null
+        ?int $pollInterval = null
     ) {
-        parent::__construct($_meta, $additionalProperties);
+        parent::__construct($_meta);
         $this->taskId = $taskId;
         $this->status = $status;
         $this->statusMessage = $statusMessage;
@@ -159,8 +150,7 @@ class CancelTaskResult extends Result implements ClientResultInterface, ServerRe
             self::asInt($data['ttl']),
             self::asArrayOrNull($data['_meta'] ?? null),
             self::asStringOrNull($data['statusMessage'] ?? null),
-            self::asIntOrNull($data['pollInterval'] ?? null),
-            self::additionalFields($data, self::KNOWN_KEYS)
+            self::asIntOrNull($data['pollInterval'] ?? null)
         );
     }
 

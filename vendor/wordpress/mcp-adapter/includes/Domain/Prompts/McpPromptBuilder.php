@@ -85,12 +85,10 @@ abstract class McpPromptBuilder implements McpPromptBuilderInterface {
 	protected ?array $icons = null;
 
 	/**
-	 * Additional metadata for MCP clients.
+	 * Additional metadata passed through to MCP clients.
 	 *
 	 * Use this to attach purpose-specific metadata that MCP clients can consume.
-	 * Key names are kept as written. MCP declares `_meta` an object, so {@see self::build()}
-	 * emits this only when it is a non-empty associative array; a list or an empty array
-	 * would serialize as a JSON array and is omitted instead.
+	 * Keys are passed through unchanged.
 	 *
 	 * @since 0.5.0
 	 *
@@ -165,9 +163,8 @@ abstract class McpPromptBuilder implements McpPromptBuilderInterface {
 			'arguments'   => $argument_dtos,
 		);
 
-		$prompt_meta = McpValidator::normalize_meta( $this->meta );
-		if ( null !== $prompt_meta ) {
-			$prompt_data['_meta'] = $prompt_meta;
+		if ( ! empty( $this->meta ) ) {
+			$prompt_data['_meta'] = $this->meta;
 		}
 
 		// Only include icons if valid ones exist.
@@ -261,8 +258,7 @@ abstract class McpPromptBuilder implements McpPromptBuilderInterface {
 	/**
 	 * Set additional metadata.
 	 *
-	 * Key names are kept as written. MCP declares `_meta` an object, so {@see self::build()}
-	 * emits this only when it is a non-empty associative array.
+	 * This metadata is passed through to MCP clients unchanged.
 	 *
 	 * @param array<string, mixed> $meta Additional metadata key-value pairs.
 	 *

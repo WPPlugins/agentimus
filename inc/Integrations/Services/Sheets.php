@@ -560,10 +560,10 @@ final class Sheets {
 
 			case Events::AGENT_WROTE_CONTENT:
 				$message = sprintf(
-					/* translators: 1: the post title, 2: created/updated/trashed/restored. */
+					/* translators: 1: the post title, 2: created/updated. */
 					__( '“%1$s” %2$s by an AI assistant.', 'agentimus' ),
 					isset( $data['title'] ) ? (string) $data['title'] : '',
-					Events::wrote_words( isset( $data['action'] ) ? (string) $data['action'] : '' )['verb']
+					'update' === ( isset( $data['action'] ) ? (string) $data['action'] : '' ) ? __( 'updated', 'agentimus' ) : __( 'created', 'agentimus' )
 				);
 				if ( ! empty( $data['ability'] ) ) {
 					$message .= ' ' . sprintf(

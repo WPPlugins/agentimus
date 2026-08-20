@@ -22,15 +22,13 @@ defined( 'ABSPATH' ) || exit;
 final class Envelope {
 
 	/**
-	 * Wire-format version of the Discovery Document — major.minor, NOT semver. A
-	 * consumer selects its parser on this exact string (spec §02). "1.1" is the
-	 * additive minor that specified the optional identity fields this envelope
-	 * already sends (not_description, audience, projects); the spec's versioning
-	 * rule makes every new optional field a minor bump, and each version keeps
-	 * its own immutable schema URL. The plugin's own release version is separate
-	 * (see the header in agentimus.php).
+	 * Frozen wire-format version of the Discovery Document — major.minor, NOT
+	 * semver. A consumer selects its parser on this exact string (spec §02), so it
+	 * stays "1.0" for the life of the 1.x wire format; additive, backward-compatible
+	 * changes do not bump it. The plugin's own release version is separate (see the
+	 * header in agentimus.php).
 	 */
-	const SPEC_VERSION = '1.1';
+	const SPEC_VERSION = '1.0';
 
 	/**
 	 * Home of the JSON Schema. A `$schema` is fundamentally an identifier, so it
@@ -382,7 +380,7 @@ final class Envelope {
 	 */
 	public function site() {
 		return array(
-			'name'        => $this->clean( $this->settings->display_name() ),
+			'name'        => $this->clean( $this->settings->identity( 'name', get_bloginfo( 'name' ) ) ),
 			'url'         => home_url( '/' ),
 			'description' => $this->clean( get_bloginfo( 'description' ) ),
 			'lang'        => get_bloginfo( 'language' ),
@@ -413,7 +411,7 @@ final class Envelope {
 		}
 		$identity = array(
 			'type'         => 'Person' === $type ? 'person' : 'organization',
-			'name'         => $this->settings->display_name(),
+			'name'         => $this->settings->identity( 'name', get_bloginfo( 'name' ) ),
 			'role'         => (string) $this->settings->identity( 'role', '' ),
 			'about'        => (string) $this->settings->identity( 'about', '' ),
 			'url'          => home_url( '/' ),
@@ -430,43 +428,7 @@ final class Envelope {
 		if ( '' !== $audience ) {
 			$identity['audience'] = $audience;
 		}
-		$projects = $this->projects();
-		if ( ! empty( $projects ) ) {
-			$identity['projects'] = $projects;
-		}
 		return $identity;
-	}
-
-	/**
-	 * The software the owner listed as theirs, each row with only the fields they
-	 * filled. Additive like `not_description`: a site that lists none keeps the
-	 * document it had.
-	 *
-	 * @return array[]
-	 */
-	private function projects() {
-		$out = array();
-		foreach ( (array) $this->settings->identity( 'projects', array() ) as $project ) {
-			$name = is_array( $project ) && isset( $project['name'] ) ? $this->clean( $project['name'] ) : '';
-			if ( '' === $name ) {
-				continue;
-			}
-			$row = array( 'name' => $name );
-			foreach ( array( 'description', 'version' ) as $field ) {
-				$value = isset( $project[ $field ] ) ? $this->clean( $project[ $field ] ) : '';
-				if ( '' !== $value ) {
-					$row[ $field ] = $value;
-				}
-			}
-			foreach ( array( 'url', 'repo', 'download' ) as $field ) {
-				$link = isset( $project[ $field ] ) ? esc_url_raw( (string) $project[ $field ] ) : '';
-				if ( '' !== $link ) {
-					$row[ $field ] = $link;
-				}
-			}
-			$out[] = $row;
-		}
-		return $out;
 	}
 
 	/**
@@ -704,10 +666,12 @@ final class Envelope {
 	}
 
 	/**
-	 * The Agent Skills index at /.well-known/agent-skills/index.json, in the
-	 * agentskills.io discovery format — lists the site's own SKILL.md.
+	 * The Agent Skills index at /.well-known/agent-skills/index.json — the executable
+	 * skills agents can invoke, projected from the per-namespace `agent.skills[]` the
+	 * Abilities adapter already builds (respecting owner suppression). Served ONLY
+	 * when real skills exist; otherwise '' → a clean 404.
 	 *
-	 * @return string JSON.
+	 * @return string JSON, or '' when no skills are exposed.
 	 */
 	public function agent_skills_index_json() {
 		return $this->docs_builder()->agent_skills_index_json();
@@ -819,12 +783,6 @@ final class Envelope {
 	private function wire_resource( $resource ) {
 		$resource = $this->absolutize_resource( $resource );
 		unset( $resource['public'] );
-		// `agent` is optional and, when present, an object (an AgentCard). A
-		// resource with no agent carries an empty PHP array, which encodes as
-		// `[]` and fails the schema — so it leaves the document instead.
-		if ( empty( $resource['agent'] ) ) {
-			unset( $resource['agent'] );
-		}
 		// Each tool's `kind` (the admin's tool/document split) and `uri` (the
 		// admin's link to a document) are internal for the same reason `public`
 		// is, so they come off here rather than in normalize().
@@ -843,14 +801,6 @@ final class Envelope {
 				array_map(
 					static function ( $tool ) {
 						unset( $tool['kind'], $tool['uri'], $tool['public'] );
-						// Objects on the wire, even when empty: a tool that takes no
-						// input has an empty PHP array here, which encodes as `[]`
-						// and fails the schema. Cast, as the envelope does for trust.
-						foreach ( array( 'inputSchema', 'outputSchema', 'annotations' ) as $key ) {
-							if ( isset( $tool[ $key ] ) && array() === $tool[ $key ] ) {
-								$tool[ $key ] = (object) array();
-							}
-						}
 						return $tool;
 					},
 					$advertised

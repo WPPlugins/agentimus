@@ -40,7 +40,7 @@ final class Grades {
 	 *    the WHOLE site from this table instead of over a 25-post sample taken
 	 *    fresh in a page load. The sweep already ran every one of those checks
 	 *    and threw the result away.
-	 * 3: ruleset — WHICH checks produced each verdict {@see ruleset()}.
+	 * 3: ruleset — WHICH checks produced each verdict {@see \Agentimus\PageCheck::ruleset()}.
 	 *    A grade is an answer, and the store kept it while forgetting the
 	 *    question: adding a check or moving a threshold changed what every
 	 *    stored verdict meant, and nothing re-read a page.
@@ -70,53 +70,6 @@ final class Grades {
 	 * leaves this set for good and no page can be queued for ever.
 	 */
 	const UNREADABLE_SQL = "(g.flags > 0 AND g.flag_ids = '' AND g.points = 0)";
-
-	/**
-	 * THE WORKLIST'S POPULATION, in one place.
-	 *
-	 * ⭐⭐ HIS LAW, 2026-08-25: one thing, one number, everywhere. A page whose
-	 * citability grade does not cover it — a Blog index, a Subscribe page, a
-	 * product — was counted as "worth fixing" and listed as such, while the
-	 * Readiness content list, the Optimized score and "Set all aside" all
-	 * required `gradeable = 1` and could not see it. So the owner was told to
-	 * fix a page that appears on no Readiness row, whose repair moves no number
-	 * they can read, and that the bulk action cannot clear either. On wpftest,
-	 * 19 of 119 flagged rows; on heera.it, two of the four left after a full
-	 * clean-up — "Blog" and "Subscribe".
-	 *
-	 * ⛔ The set-aside bucket is deliberately NOT narrowed by this. That list is
-	 * the owner's own ledger of decisions, not a measurement: a page they parked
-	 * before this rule existed must stay visible and restorable, whatever the
-	 * grade says about it.
-	 *
-	 * ⛔ Nor is the sweep queue ({@see ungraded()}, {@see remaining()}): a page
-	 * nobody has read yet HAS no gradeable value, so "still to read" is honestly
-	 * a count over everything, and it already says the number may move.
-	 */
-	const COVERED_SQL = 'g.gradeable = 1';
-
-	/**
-	 * WHICH RULES PRODUCED A STORED ROW — both halves of it.
-	 *
-	 * ⛔ A row here carries TWO verdicts: the content checks
-	 * ({@see \Agentimus\PageCheck::ruleset()}) and whether the page answers its
-	 * search ({@see \Agentimus\Search\Coverage::ruleset()}). The column that
-	 * decides "has this been re-read under the current rules?" has to cover both,
-	 * or a change to one of them is a change nothing is ever re-read under —
-	 * the fault 1.46.0 named, and the reason a coverage fix would otherwise never
-	 * reach a single existing install.
-	 *
-	 * ⚠️ Changing either half re-reads every page on every site, in the
-	 * background, at {@see SWEEP_CHUNK} a run, with the old verdicts on screen
-	 * throughout. That is the designed cost of being honest about what a stored
-	 * verdict means; the alternative is ranking pages by a question nobody asks
-	 * any more.
-	 *
-	 * @return string 12 hex characters.
-	 */
-	public static function ruleset() {
-		return substr( md5( PageCheck::ruleset() . '|' . Search\Coverage::ruleset() ), 0, 12 );
-	}
 
 	/** @var string The sweep's cron hook. */
 	const CRON = 'agentimus_grade_sweep';
@@ -343,7 +296,7 @@ final class Grades {
 			// caller is recording the result of a reading that just happened, so
 			// the answer is always "the checks as they are right now", and asking
 			// callers to state it would only create a way to state it wrongly.
-			self::ruleset(),
+			PageCheck::ruleset(),
 			(string) ( isset( $grade['hash'] ) ? $grade['hash'] : '' ),
 			gmdate( 'Y-m-d H:i:s' )
 		) );
@@ -369,12 +322,6 @@ final class Grades {
 	 *
 	 * Called on save, where the owner is waiting for the editor to come back and
 	 * rendering their page again would be felt. The sweep picks it up.
-	 *
-	 * ⭐ And called when the SEARCH a verdict was measured against has changed
-	 * under it {@see \Agentimus\Worklist::rows()} — nothing the owner did, and
-	 * the same remedy: the reading is owed again. This is the only way that
-	 * state reaches the queues, which can compare a ruleset or an emptied
-	 * fingerprint but cannot know which search a page is found for today.
 	 *
 	 * ⭐⭐ THE LAST READING IS KEPT. Only the fingerprint is cleared, which is
 	 * what puts the page back in {@see ungraded()}'s queue.
@@ -415,7 +362,7 @@ final class Grades {
 	 * by a schema migration (its columns are defaults, not measurements), one
 	 * whose fingerprint a save emptied ({@see mark_stale()}), one judged by a
 	 * different set of checks than the ones this site runs now
-	 * ({@see ruleset()}), and one whose verdict this schema
+	 * ({@see \Agentimus\PageCheck::ruleset()}), and one whose verdict this schema
 	 * cannot read ({@see UNREADABLE_SQL}) — the last two being how a store
 	 * repairs itself instead of quietly ranking pages by a question nobody asks
 	 * any more. The last three still HAVE a
@@ -458,7 +405,7 @@ final class Grades {
 				AND (g.post_id IS NULL OR g.graded_at IS NULL OR g.content_hash = '' OR g.ruleset <> %s OR " . self::UNREADABLE_SQL . ")
 			ORDER BY (g.post_id IS NULL OR g.graded_at IS NULL) DESC, p.post_modified DESC
 			LIMIT %d",
-			array_merge( $types, array( self::ruleset(), $limit ) )
+			array_merge( $types, array( PageCheck::ruleset(), $limit ) )
 		) );
 
 		return array_map( 'intval', (array) $ids );
@@ -601,7 +548,7 @@ final class Grades {
 			INNER JOIN $table g ON g.post_id = p.ID
 			WHERE p.post_status = 'publish' AND p.post_type IN ($holders)
 				AND g.graded_at IS NOT NULL $only AND (g.content_hash = '' OR g.ruleset <> %s OR " . self::UNREADABLE_SQL . ')',
-			array_merge( $types, array( self::ruleset() ) )
+			array_merge( $types, array( PageCheck::ruleset() ) )
 		) );
 	}
 
@@ -621,12 +568,9 @@ final class Grades {
 	 * @param string            $issue  Only rows flagging this check id. Empty = the whole
 	 *                                  bucket, which is what every caller but the by-issue
 	 *                                  hand-off wants.
-	 * @param string            $sort   '' for the ranked order, or one of
-	 *                                  {@see PostTraffic::SORTS} — busiest first,
-	 *                                  ties falling back to the ranked order.
 	 * @return array{ids:array<int,int>,total:int}
 	 */
-	public static function page( $filter, array $types, array $aside, $page, $per, $issue = '', $sort = '' ) {
+	public static function page( $filter, array $types, array $aside, $page, $per, $issue = '' ) {
 		global $wpdb;
 
 		$per  = max( 1, (int) $per );
@@ -648,9 +592,6 @@ final class Grades {
 		if ( 'setAside' === $filter ) {
 			$where .= " AND g.post_id IN ($in)";
 		} else {
-			// ⛔ The same population counts() counts, or the list and the chip
-			// above it are two answers to one question {@see COVERED_SQL}.
-			$where .= ' AND ' . self::COVERED_SQL;
 			$where .= " AND g.post_id NOT IN ($in)";
 			$where .= 'fixable' === $filter ? ' AND g.needs_work = 1' : ' AND g.needs_work = 0';
 		}
@@ -684,16 +625,10 @@ final class Grades {
 			$args
 		) );
 
-		// ⭐ A traffic order is the SAME bucket, re-ordered: the LEFT JOIN adds a
-		// number to each row and removes none, so `total` above still describes it.
-		// Its values are bound inside join_sql(), before this prepare() sees them.
-		$join  = in_array( (string) $sort, PostTraffic::SORTS, true ) ? PostTraffic::join_sql( (string) $sort, 'g.post_id' ) : '';
-		$order = '' === $join ? '' : 'COALESCE(pt.n, 0) DESC, ';
-
 		$ids = $wpdb->get_col( $wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- our own table; ids cast to int, everything else bound.
-			"SELECT g.post_id FROM $table g INNER JOIN {$wpdb->posts} p ON p.ID = g.post_id$join
+			"SELECT g.post_id FROM $table g INNER JOIN {$wpdb->posts} p ON p.ID = g.post_id
 			WHERE $where
-			ORDER BY {$order}g.needs_work DESC, g.stake DESC, g.post_id DESC
+			ORDER BY g.needs_work DESC, g.stake DESC, g.post_id DESC
 			LIMIT %d OFFSET %d",
 			array_merge( $args, array( $per, ( $page - 1 ) * $per ) )
 		) );
@@ -727,8 +662,8 @@ final class Grades {
 		$rows = $wpdb->get_results( $wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- our own table; ids cast to int, everything else bound.
 			"SELECT
 				SUM(CASE WHEN g.post_id IN ($in) THEN 1 ELSE 0 END) AS parked,
-				SUM(CASE WHEN " . self::COVERED_SQL . " AND g.post_id NOT IN ($in) AND g.needs_work = 1 THEN 1 ELSE 0 END) AS fixable,
-				SUM(CASE WHEN " . self::COVERED_SQL . " AND g.post_id NOT IN ($in) AND g.needs_work = 0 THEN 1 ELSE 0 END) AS clear
+				SUM(CASE WHEN g.post_id NOT IN ($in) AND g.needs_work = 1 THEN 1 ELSE 0 END) AS fixable,
+				SUM(CASE WHEN g.post_id NOT IN ($in) AND g.needs_work = 0 THEN 1 ELSE 0 END) AS clear
 			FROM $table g INNER JOIN {$wpdb->posts} p ON p.ID = g.post_id
 			WHERE p.post_status = 'publish' AND p.post_type IN ($holders)",
 			$types
@@ -989,7 +924,7 @@ final class Grades {
 		if ( '' === (string) ( isset( $r['content_hash'] ) ? $r['content_hash'] : '' ) ) {
 			return true; // Saved since it was read {@see mark_stale()}.
 		}
-		if ( self::ruleset() !== (string) ( isset( $r['ruleset'] ) ? $r['ruleset'] : '' ) ) {
+		if ( PageCheck::ruleset() !== (string) ( isset( $r['ruleset'] ) ? $r['ruleset'] : '' ) ) {
 			return true; // Judged by a different set of checks than this site runs.
 		}
 		// Written by an older schema: flags counted, and not one of them named.
@@ -1010,19 +945,11 @@ final class Grades {
 	 *
 	 * ⚠️ `stale` is the honesty of every row built from this, and it means ONE
 	 * thing to whoever reads it: do not repeat this verdict, read the page
-	 * again. Three states earn it here — the owner saved the page since it was
-	 * read {@see mark_stale()}, the page has never been read (a migration
-	 * cleared the stamp), or the verdict was written by an older schema and
-	 * cannot be read now {@see UNREADABLE_SQL}. ⛔ Never drop those rows to hide
-	 * it: a page missing from a list reads as a page with nothing wrong.
-	 *
-	 * ⭐ A FOURTH earns it, and only a caller can see it: the verdict was
-	 * measured against a DIFFERENT SEARCH than the one this page is found for
-	 * now. That cannot be a test in this file, because the question a coverage
-	 * verdict answered is per post and the engines move it without anybody
-	 * touching the page — so the row hands back `hash` and the one caller that
-	 * holds both halves compares them {@see \Agentimus\Worklist::rows()}, then
-	 * marks the row the ordinary way so the queues can see it too.
+	 * again. Three states earn it — the owner saved the page since it was read
+	 * {@see mark_stale()}, the page has never been read (a migration cleared the
+	 * stamp), or the verdict was written by an older schema and cannot be read
+	 * now {@see UNREADABLE_SQL}. ⛔ Never drop those rows to hide it: a page
+	 * missing from a list reads as a page with nothing wrong.
 	 *
 	 * @param array<int,int> $post_ids Post IDs.
 	 * @return array<int,array<string,mixed>> post_id => stored verdict.
@@ -1062,14 +989,6 @@ final class Grades {
 				'points'    => (int) $r['points'],
 				'flagIds'   => self::unpack_ids( isset( $r['flag_ids'] ) ? $r['flag_ids'] : '' ),
 				'stale'     => self::is_stale_row( $r ),
-				// ⭐ THE QUESTION THIS VERDICT ANSWERED {@see hash()} — the title,
-				// the content AND the search it was measured against. Handed back
-				// so a caller holding the post can ask whether any of the three
-				// has moved since. SQL cannot: the search a page is found for
-				// lives per post, so `content_hash = ''` catches a save and
-				// nothing catches a search changing underneath a stored verdict
-				// {@see \Agentimus\Worklist::rows()}.
-				'hash'      => (string) $r['content_hash'],
 				'gradedAt'  => $read ? (string) $r['graded_at'] : '',
 			);
 		}
@@ -1113,7 +1032,7 @@ final class Grades {
 				SUM(CASE WHEN g.flags = 0 THEN 1 ELSE 0 END) AS unanswered
 			FROM $table g INNER JOIN {$wpdb->posts} p ON p.ID = g.post_id
 			WHERE p.post_status = 'publish' AND p.post_type IN ($holders)
-				AND " . self::COVERED_SQL . " AND g.needs_work = 1 AND g.post_id NOT IN ($in)",
+				AND g.needs_work = 1 AND g.post_id NOT IN ($in)",
 			$types
 		), ARRAY_A );
 
@@ -1141,8 +1060,7 @@ final class Grades {
 
 		return (int) $wpdb->get_var( $wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- our own table; every value bound.
 			"SELECT COUNT(*) FROM $table g INNER JOIN {$wpdb->posts} p ON p.ID = g.post_id
-			WHERE p.post_status = 'publish' AND p.post_type IN ($holders)
-				AND " . self::COVERED_SQL . " AND g.has_focus = 0",
+			WHERE p.post_status = 'publish' AND p.post_type IN ($holders) AND g.has_focus = 0",
 			$types
 		) );
 	}
