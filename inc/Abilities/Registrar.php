@@ -87,7 +87,7 @@ final class Registrar {
 	 * so renaming one here still fails a test instead of silently changing the
 	 * public tool name.
 	 */
-	const WRITE_SLUGS = array( 'create-content', 'update-content', 'write-description', 'write-topics', 'write-search-fields', 'apply-fix' );
+	const WRITE_SLUGS = array( 'create-content', 'update-content', 'write-description', 'write-topics', 'write-search-fields', 'apply-fix', 'set-aside-page' );
 
 	/** @var Settings */
 	private $settings;
@@ -387,13 +387,19 @@ final class Registrar {
 				array(
 					'from'     => self::date( 'Start date (YYYY-MM-DD).' ),
 					'to'       => self::date( 'End date (YYYY-MM-DD).' ),
-					'agent'    => self::s( 'Exact detected agent name.' ),
-					'endpoint' => self::s( 'Exact endpoint path.' ),
-					'network'  => self::s( 'Exact owning network (only populated when "identify every bot" is on).' ),
+					'agent'    => self::slist( 'Exact detected agent name, or a list of them (OR-ed).' ),
+					'endpoint' => self::slist( 'Exact endpoint path, or a list of them (OR-ed).' ),
+					'network'  => self::slist( 'Exact owning network, or a list of them (OR-ed). Only populated when "identify every bot" is on.' ),
 					'verdict'  => array(
-						'type'        => 'integer',
-						'enum'        => array( 0, 1, 2 ),
-						'description' => '0 = unchecked, 1 = verified real engine, 2 = spoofed impersonator.',
+						// ⛔ NO enum: it would reject the list form. The handler keeps
+						// only 0, 1, 2 and "refused" and drops anything else, so a bad
+						// value narrows nothing rather than erroring.
+						'type'        => array( 'integer', 'string', 'array' ),
+						'items'       => array( 'type' => array( 'integer', 'string' ) ),
+						'description' => '0 = unchecked, 1 = verified real engine, 2 = spoofed impersonator, '
+							. 'or "refused" = turned away at the door and never served. One value or a list (OR-ed). '
+							. '⚠️ "refused" is an OUTCOME, not a verdict, and lives in its own column — mixing it with '
+							. 'a verdict in one list is allowed and means exactly what it reads like.',
 					),
 					'ua'       => self::s( 'User-agent prefix to match.' ),
 					'before'   => self::i( 'Pagination cursor: return rows with id below this (use the previous page’s "cursor").' ),
@@ -442,13 +448,53 @@ final class Registrar {
 			),
 			function ( $input ) {
 				$args = array();
-				foreach ( array( 'from', 'to', 'agent', 'endpoint', 'network', 'ua' ) as $k ) {
+				// Single-value filters, unchanged.
+				foreach ( array( 'from', 'to', 'ua' ) as $k ) {
 					if ( isset( $input[ $k ] ) && '' !== (string) $input[ $k ] ) {
 						$args[ $k ] = (string) $input[ $k ];
 					}
 				}
-				if ( isset( $input['verdict'] ) && '' !== (string) $input['verdict'] ) {
-					$args['verdict'] = (int) $input['verdict'];
+				// ⭐ ONE VALUE OR A LIST. The store reads both — a scalar becomes
+				//    `col = %s`, a list becomes IN (...) — so this hands the shape
+				//    straight through rather than flattening it.
+				// ⛔ AN EMPTY LIST IS NOT A FILTER. `IN ()` is a MySQL syntax error,
+				//    and "the caller cleared the picker" must mean no narrowing, not
+				//    a 500. Dropping empties here keeps that true before the store
+				//    ever sees it.
+				foreach ( array( 'agent', 'endpoint', 'network' ) as $k ) {
+					if ( ! isset( $input[ $k ] ) ) {
+						continue;
+					}
+					if ( is_array( $input[ $k ] ) ) {
+						$vals = array_values( array_filter( array_map( 'strval', $input[ $k ] ), 'strlen' ) );
+						if ( $vals ) {
+							$args[ $k ] = $vals;
+						}
+						continue;
+					}
+					if ( '' !== (string) $input[ $k ] ) {
+						$args[ $k ] = (string) $input[ $k ];
+					}
+				}
+				// ⭐ THE VERDICT IS A CLOSED SET, so it is normalised here rather than
+				//    by an enum — an enum on the property would have rejected the list
+				//    form outright. 0/1/2 are verdicts; "refused" is an outcome in
+				//    another column, and the store OR's the two inside one group.
+				// ⚠️ A scalar still arrives as a scalar, so an existing caller sending
+				//    `verdict: 0` gets the identical query it always did.
+				if ( isset( $input['verdict'] ) ) {
+					$raw  = is_array( $input['verdict'] ) ? $input['verdict'] : array( $input['verdict'] );
+					$keep = array();
+					foreach ( $raw as $v ) {
+						if ( 'refused' === $v ) {
+							$keep[] = 'refused';
+						} elseif ( is_numeric( $v ) && in_array( (int) $v, array( 0, 1, 2 ), true ) ) {
+							$keep[] = (int) $v;
+						}
+					}
+					if ( $keep ) {
+						$args['verdict'] = is_array( $input['verdict'] ) ? $keep : $keep[0];
+					}
 				}
 				if ( isset( $input['before'] ) ) {
 					$args['before'] = (int) $input['before'];
@@ -2190,6 +2236,71 @@ final class Registrar {
 			$manage,
 			false
 		);
+
+		$this->add(
+			'set-aside-page',
+			__( 'Set a page aside, or put it back', 'agentimus' ),
+			'Marks ONE page as not-cited content — a landing page, a utility page, an index — so no content '
+				. 'check grades it and it stops appearing on the worklist. Or puts it back, with aside=false. '
+				. 'This is the THIRD thing to do with a row from read-content-issues: fix it, leave it, or say '
+				. 'it is fine as it is. Use it when a flagged page is not meant to be quoted in the first place, '
+				. 'so the flags are describing a page doing its job. '
+				. 'Nothing about the page changes — it stays published exactly as it is; what changes is whether '
+				. 'it is judged, and therefore the site’s content score. Set-aside pages are not hidden: the '
+				. 'owner sees them in their own list with a live count. '
+				. '⛔ NOT A WAY TO CLEAR THE LIST. Setting a page aside because fixing it is hard, or to make a '
+				. 'number look better, quietly removes real work from the owner’s view — the count they read '
+				. 'afterwards is one you changed. Set aside only what the OWNER would call not-cited content, '
+				. 'and when unsure, leave the page flagged and say why you are unsure. '
+				. 'One page per call, both directions. There is no bulk form: setting aside every page a check '
+				. 'flags is a large, quiet action, and it stays with the owner, behind the confirmation their '
+				. 'own screen shows them. '
+				. 'Returns the page’s state now and the three worklist counts — the same counts '
+				. 'read-content-issues reports, so quote these rather than adjusting a number yourself.',
+			self::obj(
+				array(
+					'post_id' => self::i( 'The page to set aside or put back — the `id` from any read-content-issues row.' ),
+					'aside'   => array(
+						'type'        => 'boolean',
+						'description' => 'True (the default) sets the page aside; false puts it back into grading.',
+						'default'     => true,
+					),
+				),
+				array( 'post_id' )
+			),
+			self::obj(
+				array(
+					'postId'  => self::i( 'The page acted on.' ),
+					'title'   => self::s( 'Its title, for saying out loud which page this was.' ),
+					'aside'   => self::b( 'Whether it is set aside NOW — the state after the call, not the change.' ),
+					'changed' => self::b( 'Whether THIS call is what put it there. False means it was already in that state and nothing was written; report that honestly rather than as a change.' ),
+					'message' => self::s( 'What happened, in the site’s own words.' ),
+					'counts'  => self::obj(
+						array(
+							'fixable'  => self::i( 'Pages asking for something.' ),
+							'clear'    => self::i( 'Pages read with nothing to fix.' ),
+							'setAside' => self::i( 'Pages the owner excused.' ),
+						),
+						array(),
+						false
+					),
+				)
+			),
+			function ( $input ) {
+				$in = is_array( $input ) ? $input : array();
+				return ( new Triage( $this->settings ) )->set_aside(
+					isset( $in['post_id'] ) ? (int) $in['post_id'] : 0,
+					isset( $in['aside'] ) ? (bool) $in['aside'] : true
+				);
+			},
+			// ⭐ manage_options, NOT can_edit_post — deliberately unlike the authoring
+			// tools beside it. This does not edit a page; it changes what the SITE's
+			// content score is measured over. The REST route the owner's own click
+			// takes ({@see Rest::optimize_ignore}) requires the same capability, so
+			// the ability is exactly as reachable as the button, and no more.
+			$manage,
+			false
+		);
 	}
 
 	/* ---------------------------------------------------------------------- *
@@ -2521,6 +2632,32 @@ final class Registrar {
 	/** A string property, optionally described. */
 	private static function s( $description = '' ) {
 		return '' === $description ? array( 'type' => 'string' ) : array( 'type' => 'string', 'description' => $description );
+	}
+
+	/**
+	 * A filter that takes ONE value or a LIST of them.
+	 *
+	 * ⭐ HIS CALL, 2026-08-21: the screens have taken lists on these controls since
+	 * 1.40.0, and the tool an assistant uses still took a single value — so an
+	 * agent could not ask a question the owner's own screen answers.
+	 * ⛔ BACKWARD COMPATIBLE BY CONSTRUCTION: `string` stays in the type union and
+	 * comes FIRST, so every existing caller passing one value validates and
+	 * behaves exactly as before. Activity\Repository::log() has compiled a scalar
+	 * to `col = %s` and a list to `IN (...)` since the same release, so the store
+	 * needed nothing — this was only ever the declared contract lagging behind.
+	 * ⚠️ No top-level `enum` here: an enum would reject the array form outright.
+	 * Where the values are closed (verdict) the handler normalises instead, which
+	 * is checked by a test rather than by the schema.
+	 *
+	 * @param string $description Human description.
+	 * @return array
+	 */
+	private static function slist( $description ) {
+		return array(
+			'type'        => array( 'string', 'array' ),
+			'items'       => array( 'type' => 'string' ),
+			'description' => $description,
+		);
 	}
 
 	/** An integer property, optionally described. */

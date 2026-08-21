@@ -31,6 +31,59 @@ final class SchemeInk {
 	const BRIGHT_MENU_L = 0.42;
 
 	/**
+	 * HSL saturation below which a colour is a GREY — it can be read, but it
+	 * cannot MEAN anything.
+	 *
+	 * ⭐ ONE QUANTITY, ONE OWNER — his law. This number was tuned once, on the
+	 * brighter ocean ({@see verdict_can_take()}), by listing every ink and
+	 * surface the app can emit and reading where the line had to fall: ocean's
+	 * #738e96 at 14.3% is a colour, WP 7.1's midnight at 12.6% and coffee's
+	 * older bar at 7.7% are greys. Two callers now ask the same question — may
+	 * this colour stand in for the green, and may it stand in for the accent —
+	 * and both read it from here.
+	 */
+	const COLOUR_FLOOR = 0.14;
+
+	/**
+	 * Is there enough colour in this to carry a MEANING, rather than only enough
+	 * contrast to be seen?
+	 *
+	 * ⛔ THE GUARD THAT WAS MISSING, and his catch 2026-08-21 on the DEFAULT
+	 * scheme: `modern` registers #1e1e1e, a pure near-black, so the accent
+	 * re-key in {@see Admin::scheme_css()} emitted `--ar-accent:#1e1e1e` and
+	 * every accent-driven thing in the app went black — the traffic chart's
+	 * bars, the links, the tab underlines, the numbers, the readiness ring.
+	 * ⚠️ The existing gate asked the wrong question. `carries_text()` asks
+	 * whether the colour can be READ, and a near-black on cream reads better
+	 * than anything: 18:1. It passed exactly because it has no colour in it.
+	 * ⭐ So the accent needs BOTH gates — readable AND coloured — and this is
+	 * the second one. It is the same judgement `verdict_can_take()` already
+	 * makes about a grey verdict mark ("we did not look", not "this is fine"),
+	 * applied one level up: a grey accent is not the scheme's flavour, it is the
+	 * absence of one, and the honest answer there is to emit nothing and leave
+	 * the designed teal standing.
+	 *
+	 * @param string $hex Colour.
+	 * @return bool
+	 */
+	public static function carries_colour( $hex ) {
+		$hex = ltrim( strtolower( trim( (string) $hex ) ), '#' );
+		if ( ! preg_match( '/\A[0-9a-f]{6}\z/', $hex ) ) {
+			return false;
+		}
+		$rgb = array_map( 'hexdec', str_split( $hex, 2 ) );
+		$max = max( $rgb ) / 255;
+		$min = min( $rgb ) / 255;
+		$d   = $max - $min;
+		if ( $d <= 0 ) {
+			return false;
+		}
+		$l = ( $max + $min ) / 2;
+
+		return ( $l > 0.5 ? $d / ( 2 - $max - $min ) : $d / ( $max + $min ) ) >= self::COLOUR_FLOOR;
+	}
+
+	/**
 	 * The scheme-flavoured surface for the buttons, chips and readiness rug,
 	 * KEYED BY colors[0] — the first swatch WordPress registers.
 	 *
@@ -80,67 +133,92 @@ final class SchemeInk {
 		'#6f2724' => '#8a312d', // sunrise   — his pick 2026-08-20: the EXACT bar (8.07:1)
 
 		// ---- unchanged across both ----
-		'#e5e5e5' => '#ebeaea', // light  — HIS PICK 2026-08-20, a shade above the
-		                        //          scheme's own grey: this IS the rail's ground
-		'#1e1e1e' => '#1e1e1e', // modern — its own menu colour, already card-depth
+		// ⭐ fresh — RULE 10 AGAIN, his pick 2026-08-21. This scheme used to return
+		//    before the map was ever read, so its slabs wore the app's own warm
+		//    near-black #1b1913 by day and the designed night card #262d31 after
+		//    dark. It now wears the night card in both, like `modern` below.
+		// ⛔ #262d31 IS NOT A FRESH COLOUR — it is app.css's dark --ar-surface, and
+		//    he named it directly (over #1d2327, fresh's own bar, which he asked
+		//    for first and replaced). So this entry is keyed by fresh's colors[0]
+		//    like every other row, but the VALUE answers "what is this slab at
+		//    night", not "what colour is this scheme". ⚠️ Which means a WordPress
+		//    retune of fresh moves the KEY here and nothing else.
+		// ⚠️ THE OTHER COPY is the base dark --ar-surface in app.css (:root
+		//    [data-ar-theme="dark"]). Both move together or the slab reads two
+		//    colours again — the same pairing as modern's, noted below.
+		// ⛔ AND FRESH STILL ADOPTS NOTHING ELSE — see Admin::scheme_css(). It
+		//    lends its slab a depth; the accent, the greens and the rug stay the
+		//    designed ones, because this is the scheme they were designed on.
+		'#1d2327' => '#262d31', // fresh  — the designed night card, his call 2026-08-21
+		// ⭐ light — HIS PICK 2026-08-21, replacing the #ebeaea slab of 08-20 and
+		//    returning to the MID GREY this scheme wore before it. ⛔ Read the
+		//    rug section in schemes.css before touching it: on #6e6e6e nothing
+		//    coloured reaches 4.5:1 (green 2.27, teal 2.10, amber 2.58), which is
+		//    why the first #6e6e6e attempt was abandoned. It works now because
+		//    the rug went MONOCHROME with it — the white-rug treatment he wrote
+		//    for the scheme-coloured grounds later the same day.
+		// ⚠️ 0.4314 vs BRIGHT_MENU_L 0.42 — eleven thousandths. That margin is
+		//    what keeps is_bright() true here, and is_bright() is what keeps this
+		//    scheme's accent on the designed teal instead of its #c64606 orange
+		//    highlight. ⭐⭐ THAT LANDMINE IS DEFUSED as of the same evening: he
+		//    asked for #656363, which measures 0.3922 and WOULD have flipped it,
+		//    so the exemption moved off is_bright() and onto the slug in
+		//    Admin::scheme_css() — where it always belonged, since "this is the
+		//    scheme schemes.css dresses by hand" is an identity, not a
+		//    brightness. The ink is now free to be any depth.
+		'#e5e5e5' => '#656363', // light  — his call 2026-08-21, a step down from #6e6e6e
+		// ⭐ modern (the DEFAULT scheme) — ONE CARD, NOT TWO. His call 2026-08-21:
+		//    "make the rail's bg as its dark mode looks". This scheme's ink
+		//    surfaces used to be its menu colour #1e1e1e by day and its night
+		//    card #242424 after dark — one slab, two colours, for no reason
+		//    anybody could see. It now wears the night card in both modes.
+		// ⚠️ THE OTHER HALF OF THIS VALUE lives in schemes.css, as --ar-surface
+		//    in the MODERN section. This file's own convention is to write a
+		//    shared hex out in both places rather than share one rule (see the
+		//    note gold, in four sections) — so if WordPress retunes `modern`,
+		//    BOTH have to move, and neither is the copy.
+		// ⛔ It stays a GREY, which is the point: carries_colour() still refuses
+		//    it, so the app keeps its designed teal accent on the Default scheme.
+		'#1e1e1e' => '#242424', // modern — its night card, by his call 2026-08-21
 	);
 
-	/**
-	 * The BRIGHT surface for a scheme whose menu is bright — the colour the app's
-	 * ink surfaces take instead of a dark.
-	 *
-	 * ⭐ HIS CALL, 2026-08-20, settled by pointing at it rather than describing
-	 * it: on the brighter blue the buttons AND the readiness rug are the menu's
-	 * own colour, with the light text they already had. Every dark I derived to
-	 * "go with" a bright menu landed somewhere nobody chose, and both halves of
-	 * my compromise were wrong too — flipping the rug's text dark stranded its
-	 * greens and golds, and leaving the rug out dropped it to the app's neutral
-	 * #1b1913, a colour belonging to no scheme at all.
-	 *
-	 * ⚠️ The rug still needs two of its own tokens re-keyed WHITE alongside this
-	 * ({@see Admin::scheme_css()}): --rail-face and --rail-good are mixed against
-	 * a dark card, and on a bright one the band word, the kicker and the ring all
-	 * disappear into the ground. The gold "N to fix" is left alone — it reads.
-	 *
-	 * ⚠️ SCHEME_INKS keeps its dark value for these schemes, and is still used:
-	 * the GHOST button paints `color: var(--ar-ink)` on the PAGE, not on the ink,
-	 * so it needs the dark one or it is 2.4:1 text.
-	 *
-	 * Keyed by colors[0], like SCHEME_INKS.
-	 */
-	const SCHEME_SURFACES = array(
-		// ⛔ EMPTY, AND THAT IS THE FINISHED STATE — his call across three sittings
-		// on 2026-08-20: "just one for all". Blue, ocean and sunrise each wore a
-		// bright pre-7.1 menu and each has been collapsed onto its own 7.1 bar, so
-		// no scheme dresses its surfaces in a bright menu any more.
-		// ⚠️ The array is kept rather than deleted because card_surface_for() is
-		// this table's only reader and returning '' for everything is exactly what
-		// the dark-menu path expects. A scheme that ever needs the bright treatment
-		// again adds one line here and nothing else changes.
-		// ⚠️ Which does mean the BRIGHT branch of Admin::scheme_css() is now
-		// unreachable. Left standing deliberately, and flagged to him — it is a
-		// separate deletion, not a side effect of this one.
-	);
-
-
+	/* ⛔ SCHEME_SURFACES AND card_surface_for() ARE GONE — 2026-08-21, his call.
+	 * They answered "which schemes dress their surfaces in a BRIGHT menu colour
+	 * instead of a dark ink". Three did (blue, ocean, sunrise) until 2026-08-20,
+	 * when he collapsed each onto its own 7.1 bar — "just one for all" — and the
+	 * table emptied. An empty table meant card_surface_for() could only answer '',
+	 * which meant the branch in Admin::scheme_css() that consumed it was
+	 * unreachable, which is why that branch went too.
+	 * ⚠️ RESTORING THE BEHAVIOUR IS NOT ONE LINE. It needs the table, the reader
+	 * AND the branch back together; a row on its own would now do nothing. The
+	 * branch's own note in Admin::scheme_css() records what it did.
+	 * ⛔ is_bright() SURVIVES and is unrelated — it still decides whether a hover
+	 * lifts or deepens, and still fences the Light scheme off the accent re-key. */
 
 	/**
 	 * The card surface for a scheme: the curated map for the core schemes
 	 * (exact, hand-picked), the {@see scheme_ink()} derivation for anything
-	 * else (a third-party scheme the map can't know about), and '' for the
-	 * default "fresh" — which keeps the designed warm ink.
+	 * else (a third-party scheme the map can't know about), and '' when there
+	 * is no scheme to read.
+	 *
+	 * ⚠️ "fresh" USED TO RETURN '' HERE, and stopped on 2026-08-21 when he gave
+	 * that scheme a light ink of its own (#262d31, the designed night card).
+	 * It is now an ordinary row in the map. What fresh still does NOT do is
+	 * adopt an accent, a green or a white rug — that exemption moved to
+	 * {@see Admin::scheme_css()}, which is where adoption is decided.
 	 *
 	 * @param string $scheme Scheme slug from the user's profile, e.g. "coffee".
-	 *                       Used ONLY to spot the default "fresh"; the ink itself
-	 *                       is chosen by colour, never by slug.
+	 *                       Used only to spot an empty choice and to hand the
+	 *                       derivation a menu; the ink itself is chosen by
+	 *                       colour, never by slug.
 	 * @param string $base   The scheme's registered base colour (colors[0]) —
 	 *                       what this install actually paints, and the key the
 	 *                       curated map is looked up by.
-	 * @return string Card-depth hex, or '' (default scheme / nothing usable).
+	 * @return string Card-depth hex, or '' (no scheme / nothing usable).
 	 */
 	public static function card_ink_for( $scheme, $base ) {
 		$scheme = (string) $scheme;
-		if ( '' === $scheme || 'fresh' === $scheme ) {
+		if ( '' === $scheme ) {
 			return '';
 		}
 		$base = strtolower( trim( (string) $base ) );
@@ -173,6 +251,7 @@ final class SchemeInk {
 	 * these colours (it already has, twice) and a list would quietly go stale:
 	 *
 	 *   saturation >= 14%   or the mark is grey and says nothing
+	 *                       (COLOUR_FLOOR — the accent gate reads the same one)
 	 *   lightness 15–62%    or it cannot be seen on the card
 	 *   >= 25deg from BOTH --ar-warn (40) and --ar-bad (7)
 	 *
@@ -223,7 +302,7 @@ final class SchemeInk {
 			return false;
 		}
 		$sat = $l > 0.5 ? $d / ( 2 - $max - $min ) : $d / ( $max + $min );
-		if ( $sat < 0.14 || $l < 0.15 || $l > 0.62 ) {
+		if ( $sat < self::COLOUR_FLOOR || $l < 0.15 || $l > 0.62 ) {
 			return false;
 		}
 		$hue = self::hue_of( $rgb );
@@ -237,24 +316,6 @@ final class SchemeInk {
 		return true;
 	}
 
-	/**
-	 * The bright surface for a scheme, or '' when the ink serves.
-	 *
-	 * @param string $base colors[0].
-	 * @return string
-	 */
-	public static function card_surface_for( $base ) {
-		$base = strtolower( trim( (string) $base ) );
-
-		return isset( self::SCHEME_SURFACES[ $base ] ) ? self::SCHEME_SURFACES[ $base ] : '';
-	}
-
-	/**
-	 * The warn colour paired with a bright surface, or '' to keep the default.
-	 *
-	 * @param string $base colors[0].
-	 * @return string
-	 */
 	/**
 	 * The scheme's menu tone, best-effort: colors[1] where it exists, else the
 	 * given fallback. ⚠️ Only used for schemes the curated map has never seen —
