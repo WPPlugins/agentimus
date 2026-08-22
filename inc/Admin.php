@@ -972,33 +972,40 @@ final class Admin {
 				// they have already read, under a heading claiming it is new — the
 				// fault he caught on the 1.40.0-dev4 build, where 1.39.0's items sat
 				// under a 1.40.0 title.
-				// ⭐ His call for 1.41.0: the colour fix leads. It is the one thing
-				// here that every owner on WordPress 7.1's default scheme actually
-				// saw, and it went wrong in the release before this one.
+				// ⭐ THE LAST SLOT IS THE FIXES, and it is a SINGLE item — his call,
+				// 2026-08-23. A release ships more fixes than a card has room for, and
+				// listing them one per row would push the two things that are genuinely
+				// different off the top. One row that says "these were wrong and now
+				// are" is the honest shape, and it goes LAST: nobody opens a plugin to
+				// read what used to be broken.
+				// ⛔ A LINK WHERE THERE WAS DEAD TEXT IS NOT A FEATURE. The plugin cards
+				// on Integrations grew a link to each plugin's own site, and that had a
+				// row here until he cut it: the owner did not lose anything before, and
+				// a card that announces every improvement teaches people to stop reading
+				// it. The Discovery one survives because it changes what the owner can
+				// SEE — one click and the page an assistant fetches is on screen.
+				// ⛔ The internal-names fix is NOT in the fixes row either. "We stopped
+				// showing you our own key names" is an apology for a thing the owner
+				// never had a word for — the changelog carries it.
 				array(
-					// ⭐ The APPEARANCE mark for the appearance item — and it also
-					// keeps four tiles on four different marks. The icon is the only
-					// thing telling one tile from the next here (they all share the
-					// one accent, by design), so a repeat inside a set of four spends
-					// the only distinction the card has.
-					'icon'  => 'image',
-					'title' => 'Agentimus Keeps Its Colour on the Default Scheme',
-					'text'  => 'If the plugin looked black and grey after the last update, that is fixed — your charts, links and numbers have their colour back.',
+					'icon'  => 'link',
+					'title' => 'See What an AI Assistant Actually Fetches',
+					'text'  => 'On Discovery, any address open to everyone is now a link — click it and you see exactly what an assistant sees. Addresses that need a sign-in stay plain text, so a link never sends you to a refusal.',
 				),
 				array(
 					'icon'  => 'shield',
-					'title' => 'Your Assistant Can Set a Page Aside',
-					'text'  => 'A connected assistant can now mark a page as one you never meant to be quoted — a contact page, an index — so it stops counting against your content score. It can do one page at a time; clearing a whole check at once is still yours alone.',
+					'title' => 'Your Assistant Can See What Is Connected',
+					'text'  => 'A connected assistant can now read your announcement record — including why one failed — and check whether each channel is still delivering. It is never handed an address or a key, and the four actions your own screen asks you to confirm stay yours.',
 				),
 				array(
 					'icon'  => 'search',
-					'title' => 'Sharper Questions for Your Crawler Log',
-					'text'  => 'An assistant can ask about several crawlers at once, or everything spoofed and everything refused together — the same way your own screen filters.',
+					'title' => 'The Sidebar Says What Its Files Are For',
+					'text'  => 'The two lists in the sidebar are named for what they hold rather than for the machinery behind them, and the files on your dashboard read in plain words.',
 				),
 				array(
 					'icon'  => 'page',
-					'title' => 'Titles You Type Stay as You Typed Them',
-					'text'  => 'The assistant capitalises the titles it writes for you. It had been recapitalising the ones you typed yourself, and it leaves those alone now.',
+					'title' => 'And a Round of Fixes',
+					'text'  => 'Real logos in the post editor\'s Share tab, a Readiness tip that pointed at a setting no longer called that, a page title that could reach an assistant still written in code, and a case where another plugin\'s change to your settings could be saved as your own. The changelog has the full list.',
 				),
 			),
 		);
