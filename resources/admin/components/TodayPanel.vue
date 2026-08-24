@@ -120,10 +120,39 @@ export default {
       // work needs to see that it registered.
       const held = this.waiting.length ? ` ${this.waitingLine}` : '';
       if (!this.open.length) {
-        if (this.later.length) return `Nothing is costing you anything today. There are a couple of things worth knowing below.${held}`;
+        // ⚠️ ONE LINE, same measured cap as the ranked line below: .ar-today__sub
+        // stops at 62ch, which is 507.7px at 13px, and that cap does not depend
+        // on the viewport — so "There are a couple of things worth knowing
+        // below." needed 538.4px and wrapped on EVERY screen, orphaning the word
+        // "below." on a line of its own.
+        // ⛔ AND "a couple" WAS NOT TRUE. Only two findings can ever be
+        // `later`-tier (never_measured, checking_off), and they rarely coincide,
+        // so the band almost always holds exactly ONE row while the sentence
+        // said two. Counted now, in the screen's own voice — the same spell()
+        // and the same capitalisation waitingLine() uses, so the two sentences
+        // that can sit side by side count the same way.
+        // ⚠️ Not capped at two: the payload is filterable, so an add-on can put
+        // a third `later` row on the screen. spell() gives words to five and
+        // digits after, which is the rule the rest of this file follows.
+        if (this.later.length) {
+          const n = this.later.length;
+          const word = this.spell(n);
+          const count = `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
+          return `Nothing is costing you anything today. ${count} thing${1 === n ? '' : 's'} below ${1 === n ? 'is' : 'are'} worth knowing.${held}`;
+        }
+        // Already one line at every width — left alone.
         return `Every check passes and no page is waiting on a fix.${held}`;
       }
-      return `Ranked by what each one costs — visitors lost, AI assistants turned away, or a page underselling itself.${held}`;
+      // ⚠️ ONE LINE, and that is a measured constraint rather than a stylistic
+      // wish: .ar-today__sub caps at 62ch, which is 507.7px at 13px. The three
+      // costs used to be verb phrases ("visitors lost, AI assistants turned
+      // away, or a page underselling itself") and needed 617.3px — always two
+      // lines, on every screen, since the cap does not depend on the viewport.
+      // As bare nouns the same three costs measure 449.1px, leaving ~59px of
+      // slack for a font fallback or a translation. Anything that reads well
+      // but measures over ~500px is back to two lines, so measure before
+      // rewording — do not count characters, the glyphs are not equal widths.
+      return `Ranked by what each one costs — visitors, AI assistants, undersold pages.${held}`;
     },
     // "Your side is done" said once, in the screen's own voice.
     waitingLine() {
@@ -242,26 +271,31 @@ export default {
               <p v-if="row.evidence && row.evidence.length" class="ar-today__ev">
                 <span v-for="e in row.evidence" :key="e" class="ar-today__chip">{{ e }}</span>
               </p>
+              <!-- ⛔ Only on "later" rows, and the server enforces it too. A hide
+                   control on an urgent finding would be a way to bury a live
+                   problem; on a suggestion it is simply an answer.
+                   ⭐ INSIDE .ar-today__main, and named. His call 2026-08-24, and
+                   it fixes two things at once. It was a bare − icon pinned to
+                   `grid-column: 3` and revealed on hover: invisible until you
+                   went looking, unnamed when you found it, and — because it
+                   claimed the third column — it pushed this row's ACTION out of
+                   the column every other row's action sits in, onto a second
+                   grid row in the 18px marker track. Living in the text column
+                   it cannot collide with anything, and a row with no action
+                   still has somewhere to put it. -->
+              <button
+                v-if="row.tier === 'later'"
+                type="button"
+                class="ar-linkbtn ar-today__hide"
+                :aria-label="`Put away: ${row.title}`"
+                :disabled="busy"
+                @click="$emit('dismiss', { id: row.id, hidden: true })"
+              >Put this away</button>
             </div>
             <!-- Same button in every band. An optional or waiting finding is
                  still somewhere to go, and a text link beside five solid buttons
                  reads as a different KIND of thing rather than a quieter one —
                  the waiting rows say "look", not "fix", in their label. -->
-            <!-- ⛔ Only on "later" rows, and the server enforces it too. A hide
-                 control on an urgent finding would be a way to bury a live
-                 problem; on a suggestion it is simply an answer. -->
-            <button
-              v-if="row.tier === 'later'"
-              v-tip="'Put this suggestion away'"
-              type="button"
-              class="ar-iconbtn ar-today__hide"
-              :aria-label="`Put away: ${row.title}`"
-              :disabled="busy"
-              @click="$emit('dismiss', { id: row.id, hidden: true })"
-            >
-              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor"
-                   stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 8h10" /></svg>
-            </button>
             <div v-if="row.action" class="ar-today__act">
               <!-- ⚠️ `ar-btn--small`, not `ar-btn--sm`. The short form was a
                    class that exists nowhere in the stylesheet, so every finding's
