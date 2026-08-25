@@ -25,6 +25,16 @@ export default {
     api: { type: Object, required: true },
     // The dashboard is the landing screen; this only reads when it is showing.
     active: { type: Boolean, default: false },
+    // Whether live updates are armed (the bell menu's opt-in, owned by App).
+    // Drives the passive marker only — the reloading itself rides `tick`.
+    live: { type: Boolean, default: false },
+    // ⭐⭐ ONE CLOCK, NOT A SECOND ONE. App bumps this on every live tick and
+    // on a manual Refresh; this card reloads when it changes and owns no timer
+    // of its own. A card about TODAY that sits above a card that auto-refreshes
+    // and does not is how the two came to disagree on his screen (19 here, 21
+    // below, 2026-08-25) — an interval of our own would only have made the two
+    // numbers drift by a different amount.
+    tick: { type: Number, default: 0 },
   },
   emits: ['navigate'],
   data() {
@@ -68,12 +78,17 @@ export default {
     active(on) {
       if (on) this.load();
     },
+    // A tick that lands while another screen is showing is dropped, not queued:
+    // returning to the dashboard flips `active` and reads afresh anyway.
+    tick() {
+      if (this.active) this.load({ silent: true });
+    },
   },
   created() {
     if (this.active) this.load();
   },
   methods: {
-    async load() {
+    async load({ silent = false } = {}) {
       if (this.loading) return;
       this.loading = true;
       try {
@@ -82,13 +97,22 @@ export default {
         // counted in UTC days — a laptop six hours ahead would otherwise ask
         // for a day the log has not reached and be told, truthfully, that
         // nothing had happened. His site, 2026-08-25.
-        this.data = await this.api.getReport({});
+        //
+        // ⭐ `live: true` asks the same collector for the same window, minus the
+        // blocks this card never shows — the score (which re-runs the whole
+        // readiness report), search and citations. None of them can move
+        // between two ticks, and this read happens every 15 seconds.
+        this.data = await this.api.getReport({ live: true });
         this.failed = false;
       } catch (e) {
         // ⛔ A line that cannot read its numbers shows nothing rather than
         // zeros: on this screen a zero is a real answer, and a failed fetch
         // must never be able to imitate one.
-        this.failed = true;
+        //
+        // ⛔ But a background tick that blips must not DELETE a card the owner
+        // is reading: numbers already on screen were true when they were
+        // fetched, and they stay, until a foreground load says otherwise.
+        if (!silent) this.failed = true;
       } finally {
         this.loading = false;
       }
@@ -101,7 +125,16 @@ export default {
       const was = Number(prev) || 0;
       if (now > was) return { tone: 'up', arrow: '↑', text: `${now - was} more than yesterday` };
       if (now < was) return { tone: 'down', arrow: '↓', text: `${was - now} fewer than yesterday` };
-      return { tone: 'flat', arrow: '·', text: 'same as yesterday' };
+      // ⭐ HIS CALL, 2026-08-25: nothing at all when the figure did not move.
+      // An arrow earns its place by saying which WAY — a sideways one says only
+      // "there was a comparison", which is not news, and it put a mark on the
+      // end of a label for a day where nothing happened.
+      //
+      // ⚠️ The cost, accepted knowingly: an unchanged figure now looks the same
+      // as one with no yesterday to compare with (`prev` null, which also
+      // returns null here). Both are quiet, and quiet is the honest look for
+      // both.
+      return null;
     },
   },
 };
@@ -111,7 +144,14 @@ export default {
   <section v-if="data && !failed" class="ar-card ar-today-line" aria-label="Today so far">
     <div class="ar-today-line__head">
       <div class="ar-today-line__heading">
-        <h2 class="ar-today-line__title">Today</h2>
+        <div class="ar-today-line__titlerow">
+          <h2 class="ar-today-line__title">Today</h2>
+          <!-- The same marker AI Activity wears, because it is the same clock:
+               both cards move on one tick or neither does. -->
+          <span v-if="live" class="ar-live-mark" v-tip="`Auto-refresh is on — this line updates on its own, on the same clock as the AI Activity card below.`">
+            <span class="ar-live-mark__dot" aria-hidden="true"></span>Auto-refresh
+          </span>
+        </div>
         <!-- ⭐ "UTC day" appears only when the site's own date is not the day
              being counted — the hours when this card would otherwise look a day
              stale to the person reading it. His site at 01:47 local, 2026-08-25:
@@ -125,19 +165,22 @@ export default {
     </div>
 
     <div v-if="!quiet" class="ar-today-line__figs">
+      <!-- ⭐ HIS CALL, 2026-08-25: the comparison is an ARROW at the end of the
+           label, not a coloured sentence under it. A whole red line for "4
+           fewer than yesterday" read as an alarm about a number that moved by
+           four, and it made the row three lines deep for a figure worth one.
+           ⛔ The sentence is not deleted, it is MOVED: the arrow carries it on
+           the tooltip and to a screen reader, so the day's direction still says
+           how far it moved to anyone who asks. -->
       <div class="ar-today-line__fig">
         <span class="ar-today-line__val">{{ reads }}</span>
-        <span class="ar-today-line__label">{{ reads === 1 ? 'AI read' : 'AI reads' }}</span>
-        <span v-if="move(data.reads)" class="ar-today-line__move" :class="'is-' + move(data.reads).tone">
-          <span aria-hidden="true">{{ move(data.reads).arrow }}</span>{{ move(data.reads).text }}
-        </span>
+        <span class="ar-today-line__label">{{ reads === 1 ? 'AI read' : 'AI reads'
+          }}<span v-if="move(data.reads)" class="ar-today-line__move" :class="'is-' + move(data.reads).tone" v-tip="move(data.reads).text"><span aria-hidden="true">{{ move(data.reads).arrow }}</span><span class="screen-reader-text">{{ move(data.reads).text }}</span></span></span>
       </div>
       <div class="ar-today-line__fig">
         <span class="ar-today-line__val">{{ visits }}</span>
-        <span class="ar-today-line__label">{{ visits === 1 ? 'visit AI sent you' : 'visits AI sent you' }}</span>
-        <span v-if="move(data.visits)" class="ar-today-line__move" :class="'is-' + move(data.visits).tone">
-          <span aria-hidden="true">{{ move(data.visits).arrow }}</span>{{ move(data.visits).text }}
-        </span>
+        <span class="ar-today-line__label">{{ visits === 1 ? 'visit AI sent you' : 'visits AI sent you'
+          }}<span v-if="move(data.visits)" class="ar-today-line__move" :class="'is-' + move(data.visits).tone" v-tip="move(data.visits).text"><span aria-hidden="true">{{ move(data.visits).arrow }}</span><span class="screen-reader-text">{{ move(data.visits).text }}</span></span></span>
       </div>
       <div class="ar-today-line__fig">
         <span class="ar-today-line__val">{{ actions }}</span>
@@ -192,6 +235,7 @@ export default {
 .ar-today-line__heading { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 /* Titled like every other card on the dashboard — same serif, same size — so
    it reads as a section of the page rather than a strip stuck on top of it. */
+.ar-today-line__titlerow { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
 .ar-today-line__title { margin: 0; font-family: var(--ar-serif); font-weight: 600; font-size: 19px; letter-spacing: -0.01em; color: var(--ar-ink); }
 .ar-today-line__when { margin: 0; font-family: var(--ar-mono); font-size: 10.5px; letter-spacing: 0.04em; color: var(--ar-ink-faint); }
 .ar-today-line__utc { border-bottom: 1px dotted currentColor; cursor: help; }
@@ -236,10 +280,17 @@ export default {
    second line is one line, so both must set the same size and leading or their
    baselines land a few pixels apart. */
 .ar-today-line__label { font-size: 12.5px; line-height: 1.6; color: var(--ar-ink-soft); }
-.ar-today-line__move { margin-top: 3px; font-size: 12px; display: inline-flex; align-items: baseline; gap: 5px; }
+/* ⭐ Inline, at the END of the label, not a line of its own: a small glyph the
+   eye can skip, next to the words it is about. ⛔ `cursor: help` because the
+   tooltip is where the size of the move now lives — the arrow says which way,
+   and hovering says how far. */
+/* ⚠️ `margin-inline-start`, not `margin-left`: this sits after the label, and
+   wp-admin runs right-to-left in Arabic, Hebrew and Urdu — a physical margin
+   would put the gap on the wrong side of the arrow there. The glyphs are
+   vertical (↑ ↓), so they need no flipping themselves. */
+.ar-today-line__move { margin-inline-start: 5px; font-size: 11px; line-height: 1; cursor: help; }
 .ar-today-line__move.is-up { color: var(--ar-good); }
 .ar-today-line__move.is-down { color: var(--ar-bad); }
-.ar-today-line__move.is-flat { color: var(--ar-ink-faint); }
 .ar-today-line__quiet { margin: 0; font-size: 13px; line-height: 1.6; color: var(--ar-ink-soft); }
 
 /* Narrow: the cells stack, and the dividers become the rules between rows —
