@@ -22,6 +22,7 @@ export default {
     // Only for /worklist/rows — the list itself stays App-owned and arrives
     // as `data`, so this panel cannot drift into loading two truths.
     api: { type: Object, default: null },
+    dismissingSearch: { type: String, default: '' },
     data: { type: Object, default: () => ({ items: [], counts: {}, capped: false, total: 0, noSearchData: 0, searchState: '', engine: '', pageCap: 0, waiting: 0 }) },
     // Cheap counts from the boot payload — no page parsed. They let the opening
     // state say something true about the site instead of just offering a button.
@@ -39,7 +40,7 @@ export default {
     // and what it does. The gear edits it; the line under the head states it.
     checkTypes: { type: Array, default: () => [] },
   },
-  emits: ['load', 'set-aside', 'open-scope', 'clear-issue'],
+  emits: ['load', 'set-aside', 'dismiss-search', 'open-scope', 'clear-issue'],
   data() {
     return {
       // Post IDs a finding asked for. Null means "show everything".
@@ -389,6 +390,47 @@ export default {
     // unchanged after the click, looking like the button did nothing. Flip
     // it here, optimistically: the parent toasts any failure, and the next
     // fetch corrects the rare miss.
+    // WHEN "this isn't a question for my site" is an honest thing to offer.
+    //
+    // ⛔ ONLY on a search an ENGINE chose. If the owner typed the focus
+    // themselves, setting it aside means overruling their own decision — there
+    // the honest action is to change it, which the editor's own field and
+    // write-search-fields already do. The two situations look identical on a
+    // row, and conflating them is how somebody sets aside a search they meant
+    // to aim at.
+    //
+    // ⛔ And only while the coverage half is actually asking for something. On
+    // "answered" there is nothing to excuse; on "unreadable" nothing was
+    // measured, so the row is not asking on that account either.
+    canDismissSearch(i) {
+      const f = i.focus;
+      const state = (i.coverage && i.coverage.state) || '';
+      if (!f || !f.query || f.chosen) return false;
+      return !!state && 'answered' !== state && 'unreadable' !== state;
+    },
+    // ⛔ Through v-tip, never title="…" — the native one ignores this admin's
+    // styling and its own timing, which is why main.js registers a replacement.
+    //
+    // ⛔⛔ AND IT MUST NOT SOUND LIKE SEO ADVICE. This said "stops any page being
+    // MARKED DOWN for not answering…", which reads as a penalty in Google — the
+    // one thing a reader has most reason to fear and the one thing that is not
+    // happening. It also opened in the passive, so nobody was named as doing it.
+    // Now: who stops (Agentimus), what stops (checking pages against it), and the
+    // two reassurances that decide the click — nothing real changes, and it is
+    // reversible. The search is named because the bubble covers the row above it.
+    dismissTip(i) {
+      const q = (i.focus && i.focus.query) || '';
+      return `Agentimus stops checking any page against “${q}”. Nothing on your site or in Google changes — you can put it back any time.`;
+    },
+    isDismissing(i) {
+      return this.dismissingSearch && i.focus && this.dismissingSearch === i.focus.query;
+    },
+    // Site-wide, so the parent reloads the whole list rather than tweaking this
+    // row: the same search may be judging other pages, and they all stop at once.
+    dismissSearchRow(i) {
+      if (!this.canDismissSearch(i) || this.dismissingSearch) return;
+      this.$emit('dismiss-search', { query: i.focus.query });
+    },
     setAsideRow(i) {
       this.$emit('set-aside', { id: i.id, aside: !i.setAside });
       if (this.extraRows.some((r) => r.id === i.id)) i.setAside = !i.setAside;
@@ -421,11 +463,17 @@ export default {
     needsWork(i) {
       return 'nothing to fix' !== this.stateChip(i);
     },
+    // 'unreadable' is NOT a verdict about the page — the search itself held no
+    // word the grader could look for (a non-Latin script, or only common
+    // words). Neutral mark, and a label that says so. See Coverage::UNREADABLE.
     coverMark(state) {
-      return { answered: '●', scattered: '◐', barely: '○', missing: '✕' }[state] || '';
+      return { answered: '●', scattered: '◐', barely: '○', missing: '✕', unreadable: '○' }[state] || '';
     },
     coverLabel(state) {
-      return { answered: 'Answered', scattered: 'Scattered', barely: 'Barely', missing: 'Missing' }[state] || '';
+      return {
+        answered: 'Answered', scattered: 'Scattered', barely: 'Barely', missing: 'Missing',
+        unreadable: 'Not measured',
+      }[state] || '';
     },
     /* "Google mostly shows it for" — named from the row's own source, never
        assumed. A Bing-only site must not be told Google said it. */
@@ -491,7 +539,16 @@ export default {
       if ('barely' === c.state) {
         return 'Some of the search is here, most of it isn’t.';
       }
-      return 'None of it is on the page — either the wrong search for this one, or an opening.';
+      if ('missing' === c.state) {
+        return 'None of it is on the page — either the wrong search for this one, or an opening.';
+      }
+      if ('unreadable' === c.state) {
+        return 'This search gives the check no word it can look for, so this page has not been judged on it.';
+      }
+      // ⛔ NEVER a fall-through. Every unrecognised state used to arrive at the
+      // "none of it is on the page" sentence above — a verdict about the page,
+      // handed out for a word we do not understand.
+      return '';
     },
     // Who decided this is the page's search, in as few words as will carry it.
     focusLabel(i) {
@@ -508,6 +565,7 @@ export default {
         scattered: 'Words are on the page, never together',
         barely: 'Some of the words are here',
         missing: 'None of it is on the page',
+        unreadable: 'Not measured — this search has no words the check can read',
       }[state] || '';
     },
     // Put this card under the sticky header. Instant, not smooth: a smooth
@@ -800,6 +858,27 @@ export default {
                   <span class="ar-work__cover-t">{{ coverLabel(i.coverage.state) }}</span>
                 </span>
                 <span v-if="coverDetail(i)" class="ar-work__why">— {{ coverDetail(i) }}</span>
+                <!-- ⛔ BESIDE THE VERDICT IT OVERRULES, not down in the row's action
+                     bar. Sat there it was one word from "Set this aside" and the two
+                     read as the same thing twice — he said so, and he was right:
+                     adjacency was the confusion, not the wording. Up here there is
+                     nothing to confuse it with, and what it acts on is the thing it
+                     is standing next to. The vocabulary stays the site's own: this
+                     screen has a Set Aside tab and the Search screen a "Searches set
+                     aside" fold, so the same words mean the same thing throughout. -->
+                <button
+                  v-if="canDismissSearch(i)"
+                  type="button"
+                  class="ar-linkbtn ar-linkbtn--mute ar-work__aside-q"
+                  :disabled="!!dismissingSearch"
+                  v-tip="dismissTip(i)"
+                  @click="dismissSearchRow(i)"
+                >
+                  {{ isDismissing(i) ? 'Setting aside…' : 'Set this search aside' }}
+                  <svg width="13" height="13" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                    <circle cx="10" cy="10" r="7.25" /><path d="M7.6 7.6l4.8 4.8M12.4 7.6l-4.8 4.8" stroke-linecap="round" />
+                  </svg>
+                </button>
               </div>
             </div>
 
