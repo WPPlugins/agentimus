@@ -384,11 +384,15 @@ final class Registrar {
 		$this->add(
 			'read-request-log',
 			__( 'Get the AI request log', 'agentimus' ),
-			'Returns individual requests AI crawlers and agents made to this site’s discovery endpoints '
-				. '(llms.txt, the .md twins, JSON-LD, sitemaps), newest first and cursor-paginated. Each row has '
+			'Returns individual requests AI crawlers and agents made to this site — the discovery endpoints '
+				. '(llms.txt, the .md twins, JSON-LD, sitemaps) and, unless the owner turned that stream off, '
+				. 'ordinary pages too, which arrive under the endpoint label "page" (one label for every URL, '
+				. 'as "markdown" is one label for every .md twin). Newest first and cursor-paginated. Each row has '
 				. 'the endpoint, the detected agent, its user-agent, the owning network, and a verdict '
 				. '(0=unchecked, 1=verified real engine, 2=spoofed impersonator). Filter by agent, endpoint, '
-				. 'network, verdict, or a user-agent prefix.',
+				. 'network, verdict, signer, or a user-agent prefix. To answer "has any AI signed its requests '
+				. 'to this site?", pass signer="*" — the rows that come back are the ones that carried a '
+				. 'cryptographic signature, and none coming back is a real answer, not a missing feature.',
 			self::obj(
 				array(
 					'from'     => self::date( 'Start date (YYYY-MM-DD).' ),
@@ -407,6 +411,12 @@ final class Registrar {
 							. '⚠️ "refused" is an OUTCOME, not a verdict, and lives in its own column — mixing it with '
 							. 'a verdict in one list is allowed and means exactly what it reads like.',
 					),
+					'signer'   => self::slist(
+						'Web Bot Auth. Exact signer, or a list of them (OR-ed) — and the wildcard "*" meaning '
+						. '"carried a cryptographic signature at all", which is how you ask whether ANYTHING has '
+						. 'signed to this site yet (you cannot name an operator you have never seen). Mixing "*" '
+						. 'with exact names is allowed and reads as it looks.'
+					),
 					'ua'       => self::s( 'User-agent prefix to match.' ),
 					'before'   => self::i( 'Pagination cursor: return rows with id below this (use the previous page’s "cursor").' ),
 					'per_page' => self::i( 'Rows per page (the store clamps this).' ),
@@ -421,7 +431,12 @@ final class Registrar {
 							'ua'       => self::s(),
 							'network'  => self::s(),
 							'verdict'  => self::i(),
-							'signer'   => self::s( 'Web Bot Auth: who the signature proves (verdict 1) or claimed (verdict 2); empty when the verdict came from DNS/ranges or nothing.' ),
+							'signer'   => self::s(
+								'Web Bot Auth: who the signature proves (verdict 1), who signed validly but is not an '
+								. 'operator this site recognises, so it earned no standing (verdict 0), or who a failed '
+								. 'signature claimed to be (verdict 2). Empty when no signature was involved and the '
+								. 'verdict came from DNS/ranges or nothing.'
+							),
 							'refused'  => self::b( 'True = turned away at the door, never served.' ),
 							'at'       => self::s(),
 						)
@@ -438,6 +453,11 @@ final class Registrar {
 					// 1.30.0 shipped exactly that bug (verifyOn arrived, the schema never did).
 					'verifyOn'      => self::b( 'Whether Web Bot Auth signature verification is on.' ),
 					'identifyOn'    => self::b( 'Whether "identify every bot" (network attribution) is on.' ),
+					'pageViewsOn'   => self::b(
+						'Whether visits to ORDINARY PAGES are recorded (endpoint "page"), or only the generated '
+						. 'agent files. False means the absence of page rows says nothing about whether crawlers '
+						. 'read the content — the question was never asked.'
+					),
 					// ⛔ AND THE SORT, for the same reason — 1.40.0 shipped the same bug a
 					// second time: sorting added `sort`/`offset` to the response and this
 					// schema did not learn them, so the ability rejected its own output.
@@ -467,7 +487,7 @@ final class Registrar {
 				//    and "the caller cleared the picker" must mean no narrowing, not
 				//    a 500. Dropping empties here keeps that true before the store
 				//    ever sees it.
-				foreach ( array( 'agent', 'endpoint', 'network' ) as $k ) {
+				foreach ( array( 'agent', 'endpoint', 'network', 'signer' ) as $k ) {
 					if ( ! isset( $input[ $k ] ) ) {
 						continue;
 					}
@@ -570,21 +590,42 @@ final class Registrar {
 					),
 					'conflicts'   => self::arr(
 						array(
-							'id'    => self::s(),
-							'level' => self::s( 'warn = the edge contradicts the declared policy; info = a declared preference is not enforced.' ),
-							'title' => self::s(),
-							'body'  => self::s(),
-							'url'   => self::s( 'Cloudflare dashboard deep link where the owner can act.' ),
+							'id'     => self::s(),
+							'level'  => self::s( 'warn = the edge contradicts the declared policy; info = a declared preference is not enforced.' ),
+							'title'  => self::s(),
+							'body'   => self::s(),
+							'url'    => self::s( 'Cloudflare dashboard deep link where the owner can act.' ),
+							'since'  => self::i( 'Unix time this conflict was first seen. It is forgotten when the conflict stops, so a situation that ends and returns is dated from the return. 0 = not yet stamped.' ),
+							'sinceOf' => self::s( 'What the timestamp above MEANS: "started" = derived from the stored hourly data, the day the conflict actually began; "atleast" = the condition held on every day we still keep, so it began then or earlier and we cannot say which; "noticed" = no usable history, so this is only when the plugin first saw it; "unknown" = no date at all.' ),
+							'sinceText' => self::s( 'The one sentence the owner\'s screens show, in the site\'s date format and timezone, with the wording that matches sinceOf — e.g. "Started August 26, 2026", "Running since at least July 30, 2026", "First seen August 29, 2026". Quote this rather than re-formatting `since`, so a machine and a human make the same claim.' ),
+							'counts' => self::obj(
+								array(
+									'blocked'  => self::i( 'warn only: requests the edge turned away in the window.' ),
+									'requests' => self::i( 'warn only: requests that operator made in the window.' ),
+									'passed'   => self::i( 'info only: training-crawler requests the edge let through.' ),
+								)
+							),
 						)
 					),
 					'hiddenConflicts' => self::arr(
 						array(
-							'id'    => self::s(),
-							'level' => self::s(),
-							'title' => self::s(),
-							'body'  => self::s(),
-							'url'   => self::s(),
-						)
+							'id'     => self::s(),
+							'level'  => self::s(),
+							'title'  => self::s(),
+							'body'   => self::s(),
+							'url'    => self::s(),
+							'since'      => self::i(),
+							'sinceOf'    => self::s(),
+							'sinceText'  => self::s(),
+							'counts'     => self::obj(
+								array(
+									'blocked'  => self::i(),
+									'requests' => self::i(),
+									'passed'   => self::i(),
+								)
+							),
+						),
+						'Conflicts the owner folded to a slim row on their Request Log. Still ACTIVE, and still counted by read-findings — a fold is tidiness, not a resolution. A conflict leaves both lists only when its situation really ends.'
 					),
 					'dashUrl'     => self::s(),
 				)
@@ -1348,15 +1389,19 @@ final class Registrar {
 			__( 'List the clients waiting on a decision', 'agentimus' ),
 			'Returns who has been fetching this site and what the owner has already decided about them — the '
 				. 'review queue first. A queue row is a client the site wants a verdict on: brand new, unusually '
-				. 'heavy, or caught claiming an identity that is not its own. `flags` says which of those it is '
-				. 'and `severity` how loud, `hits` is the volume behind the row, and `suggestedRule` is the exact '
-				. 'user-agent fragment a block or allow would match on — pass it nothing, pass review-client the '
-				. '`ua`. Then the standing decisions: `blocked` (turned away at the door), `allowed` (never '
-				. 'blocked, never queued again) and `ignored` (a not-now, no policy either way, which returns if '
-				. 'the client changes materially). `verifiers` is the separate list of crawlers whose identity '
-				. 'CAN be proved by reverse DNS or published IP ranges — recheck-client only works on those. '
-				. 'Empty queue plus enabled=true means nothing needs a verdict; enabled=false means the site is '
-				. 'not recording visits at all, which is not the same as nobody visiting.',
+				. 'heavy, or caught claiming an identity that is not its own. A client the owner already blocked '
+				. 'is handled and never listed here, so `reviewTotal` is the same count the owner’s own bell '
+				. 'shows. `flags` says why a row is queued and `severity` how loud; `hits` is every request under '
+				. 'the row’s name — on a row whose verdict is spoofed, read `spoofHits`/`spoofLastSeen` for the '
+				. 'impostor’s own volume and recency, because the genuine engine can share the exact same '
+				. 'user-agent string and `verifiedHits` of those requests proved to be really it. `suggestedRule` '
+				. 'is the exact user-agent fragment a block or allow would match on — pass it nothing, pass '
+				. 'review-client the `ua`. Then the standing decisions: `blocked` (turned away at the door), '
+				. '`allowed` (never blocked, never queued again) and `ignored` (a not-now, no policy either way, '
+				. 'which returns if the client changes materially). `verifiers` is the separate list of crawlers '
+				. 'whose identity CAN be proved by reverse DNS or published IP ranges — recheck-client only works '
+				. 'on those. Empty queue plus enabled=true means nothing needs a verdict; enabled=false means the '
+				. 'site is not recording visits at all, which is not the same as nobody visiting.',
 			self::no_input(),
 			self::obj(
 				array(
@@ -1367,10 +1412,10 @@ final class Registrar {
 							'ua'            => self::s( 'The client’s user-agent, as sent. Pass this to review-client and recheck-client.' ),
 							'name'          => self::s( 'What it is, when this site recognises it; empty when nothing does.' ),
 							'operator'      => self::s( 'Who runs it, when recognised.' ),
-							'hits'          => self::i( 'Requests behind this row.' ),
+							'hits'          => self::i( 'Every request under this row’s name, verified and failing alike — on a spoofed row, `spoofHits` is the impostor’s own share.' ),
 							'recentHits'    => self::i( 'How many of those are recent — the burst that raised it.' ),
 							'firstSeen'     => self::s( 'ISO 8601.' ),
-							'lastSeen'      => self::s( 'ISO 8601.' ),
+							'lastSeen'      => self::s( 'ISO 8601 — the newest request under this name, whoever sent it. On a spoofed row the impostor’s own recency is `spoofLastSeen`.' ),
 							'severity'      => self::i( 'How loud the row is; higher wants attention sooner.' ),
 							'isNew'         => self::b( 'First seen recently. Leaves the queue on its own if nothing else is wrong.' ),
 							'isHeavy'       => self::b( 'Fetching far more than the rest.' ),
@@ -1378,11 +1423,24 @@ final class Registrar {
 							'verdict'       => self::s( 'What the identity check makes of it: unchecked, verified or spoofed.' ),
 							'verifiable'    => self::b( 'Whether its claimed identity CAN be proved — recheck-client only works on these.' ),
 							'refused'       => self::b( 'Whether requests from it are already being turned away at the door.' ),
-							'blocked'       => self::b( 'Already on the block list.' ),
 							'suggestedRule' => self::s( 'The user-agent fragment a block or allow would match on. Empty means no safe rule can be derived, and review-client will refuse block and allow for this row.' ),
+							'spoofHits'     => self::i( 'Requests that FAILED the identity check — the impostor’s own volume. Never read `hits` as the impostor’s: the genuine engine can share this exact name.' ),
+							'spoofLastSeen' => self::s( 'ISO 8601 — when the last FAILING request was seen: the date the spoofed verdict rests on. Can be far older than `lastSeen`. Empty when the verdict came from an admin re-check rather than logged requests.' ),
+							'verifiedHits'  => self::i( 'Requests under this same name that forward-confirmed as the genuine engine. Non-zero on a spoofed row means the real engine also visits — only the failing requests are the impostor.' ),
+							'ips'           => array(
+								'type'        => 'array',
+								'items'       => self::obj(
+									array(
+										'ip'       => self::s( 'The captured source address.' ),
+										'hits'     => self::i( 'Requests seen from it.' ),
+										'lastSeen' => self::s( 'ISO 8601.' ),
+									)
+								),
+								'description' => 'The captured source addresses behind this row — what a host/CDN block would target; the owner’s Details drawer shows the same list. Filled only when the owner stores IPs for flagged clients: empty means "not captured", never "no address".',
+							),
 						)
 					),
-					'reviewTotal' => self::i( 'Rows in the queue.' ),
+					'reviewTotal' => self::i( 'Rows in the queue — the same count the owner’s bell shows (already-blocked clients are handled, not queued).' ),
 					'blocked'     => self::arr(
 						array(
 							'rule'      => self::s( 'The user-agent fragment being matched.' ),
@@ -1432,8 +1490,26 @@ final class Registrar {
 
 				$review = array();
 				foreach ( $threats as $row ) {
-					$known    = isset( $row['known'] ) && is_array( $row['known'] ) ? $row['known'] : array();
-					$flags    = isset( $row['flags'] ) && is_array( $row['flags'] ) ? $row['flags'] : array();
+					// An already-blocked client is handled — the owner's bell and popup both
+					// exclude it (ReviewBadge: "one number, one meaning"), so the tool must
+					// too, or an agent reports a queue the owner's screen contradicts.
+					if ( ! empty( $row['blocked'] ) ) {
+						continue;
+					}
+					$known = isset( $row['known'] ) && is_array( $row['known'] ) ? $row['known'] : array();
+					$flags = isset( $row['flags'] ) && is_array( $row['flags'] ) ? $row['flags'] : array();
+
+					// The captured addresses (opt-in store; absent key = capture off). Re-keyed
+					// to the declared shape only — the ability's own schema is the whitelist.
+					$ips = array();
+					foreach ( ( isset( $row['ips'] ) && is_array( $row['ips'] ) ) ? $row['ips'] : array() as $ip ) {
+						$ips[] = array(
+							'ip'       => (string) ( isset( $ip['ip'] ) ? $ip['ip'] : '' ),
+							'hits'     => (int) ( isset( $ip['hits'] ) ? $ip['hits'] : 0 ),
+							'lastSeen' => (string) ( isset( $ip['lastSeen'] ) ? $ip['lastSeen'] : '' ),
+						);
+					}
+
 					$review[] = array(
 						'ua'            => (string) ( isset( $row['ua'] ) ? $row['ua'] : '' ),
 						'name'          => (string) ( isset( $known['name'] ) ? $known['name'] : ( isset( $row['agent'] ) ? $row['agent'] : '' ) ),
@@ -1449,8 +1525,11 @@ final class Registrar {
 						'verdict'       => (string) ( isset( $row['verdict'] ) ? $row['verdict'] : '' ),
 						'verifiable'    => ! empty( $row['verifiable'] ),
 						'refused'       => ! empty( $row['refused'] ),
-						'blocked'       => ! empty( $row['blocked'] ),
 						'suggestedRule' => (string) ( isset( $row['token'] ) ? $row['token'] : '' ),
+						'spoofHits'     => (int) ( isset( $row['spoofHits'] ) ? $row['spoofHits'] : 0 ),
+						'spoofLastSeen' => (string) ( isset( $row['spoofLastSeen'] ) ? $row['spoofLastSeen'] : '' ),
+						'verifiedHits'  => (int) ( isset( $row['verifiedHits'] ) ? $row['verifiedHits'] : 0 ),
+						'ips'           => $ips,
 					);
 				}
 
