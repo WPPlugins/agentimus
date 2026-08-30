@@ -1655,24 +1655,6 @@ export default {
         this.refreshingFindings = false;
       }
     },
-    // Put a suggestion away, or bring it back.
-    //
-    // The server returns the whole rebuilt findings payload rather than an
-    // acknowledgement, so the row leaving and the "N put away" count changing
-    // land together. Rebuilding locally would have been two guesses about what
-    // the server thinks, and the two would eventually disagree.
-    async dismissFinding({ id, hidden }) {
-      if (this.refreshingFindings) return;
-      this.refreshingFindings = true;
-      try {
-        const res = await this.api.dismissFinding(id, hidden);
-        if (res && res.findings) this.findings = res.findings;
-      } catch (e) {
-        this.flash('error', e.message);
-      } finally {
-        this.refreshingFindings = false;
-      }
-    },
     // Open the drawer, and re-read what it can write on the way in.
     //
     // The boot payload carries this state, but a payload is a photograph: tick a
@@ -2396,7 +2378,6 @@ export default {
           :score="aeo"
           :busy="refreshingFindings"
           @navigate="goTo"
-          @dismiss="dismissFinding"
           @refresh="refreshFindings"
           @seen="dismissResolved"
         />
@@ -2521,19 +2502,6 @@ export default {
             assistants read, the log of AI visits and identity checks, and your AI-usage signals.
           </p>
         </section>
-        <!-- ⭐ Above everything: what happened TODAY. The cards below say what
-             the site IS — a standing description that reads the same all week —
-             and this is the one line about the day you are actually in. Only
-             the live numbers appear here; anything that cannot honestly mean
-             "today" lives on the Report screen, where each block dates itself. -->
-        <TodayLine
-          v-show="tab === 'dashboard'"
-          :api="api"
-          :active="tab === 'dashboard'"
-          :live="live"
-          :tick="liveTick"
-          @navigate="goTo"
-        />
         <!-- What the site exposes — the first thing on the page, because the
              page's own subtitle asks "what you expose" before "who is reading
              it". Lives here rather than inside ActivityPanel so it can sit
@@ -2541,6 +2509,23 @@ export default {
         <SurfaceTiles
           v-show="tab === 'dashboard'"
           :summary="dashSummary"
+          @navigate="goTo"
+        />
+        <!-- What happened TODAY — first of the full-width cards, under the
+             tiles. His call 2026-08-30: it used to sit above the tiles, but the
+             tile row is a different shape, and splitting the cards with it cut
+             the group in two — the small row leads, then every card runs
+             consecutively. The cards below say what the site IS — a standing
+             description that reads the same all week — and this is the one
+             line about the day you are actually in. Only the live numbers
+             appear here; anything that cannot honestly mean "today" lives on
+             the Report screen, where each block dates itself. -->
+        <TodayLine
+          v-show="tab === 'dashboard'"
+          :api="api"
+          :active="tab === 'dashboard'"
+          :live="live"
+          :tick="liveTick"
           @navigate="goTo"
         />
         <!-- What the site RUNS — the systems roll-up, between "what you expose"
