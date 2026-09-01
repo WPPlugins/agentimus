@@ -255,7 +255,7 @@ export default {
           recommend: {
             cat: 'host',
             tip: enforced
-              ? `Already refused at this site’s AI endpoints. To stop it site-wide, ${ipAdvice} — it can’t be blocked by name.`
+              ? `Already refused at this site’s AI files. To stop it site-wide, ${ipAdvice} — it can’t be blocked by name.`
               : `It can’t be blocked by name — ${ipAdvice}.`,
           },
         };
@@ -529,10 +529,10 @@ export default {
       const first = new Date(s.firstSeen).getTime();
       if (sticky || !first) return 'New';
       const left = first + this.newSecs * 1000 - Date.now();
-      if (left <= 0) return 'New · leaves soon';
+      if (left <= 0) return 'New · card disappears soon';
       const m = Math.round(left / 60000);
-      if (m < 60) return `New · leaves in ${Math.max(1, m)}m`;
-      return `New · leaves in ${Math.round(m / 60)}h`;
+      if (m < 60) return `New · card disappears in ${Math.max(1, m)}m`;
+      return `New · card disappears in ${Math.round(m / 60)}h`;
     },
     kindLabel(kind) {
       return { ai: 'AI crawler', seo: 'SEO crawler', search: 'Search engine', social: 'Social preview' }[kind] || 'Crawler';
@@ -810,7 +810,7 @@ export default {
           their own — their requests stay in the log. Flagged clients don't leave on a timer:
           they stay until you Allow, Block or Ignore them.
         </p>
-        <button type="button" class="ar-linkbtn ar-rev-foot__manage" @click="$emit('manage'); close()">Manage clients</button>
+        <button type="button" class="ar-linkbtn ar-linkbtn--act ar-rev-foot__manage" @click="$emit('manage'); close()">Manage clients</button>
       </div>
     </div>
 

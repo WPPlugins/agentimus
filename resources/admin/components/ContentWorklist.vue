@@ -15,6 +15,7 @@
  * Fetched on demand, not shipped with the page: every row parses a page.
  */
 import { formatDate, relTimeShort } from '../js/wpDate.js';
+import PagerBar from './PagerBar.vue';
 
 export default {
   name: 'ContentWorklist',
@@ -40,6 +41,7 @@ export default {
     // and what it does. The gear edits it; the line under the head states it.
     checkTypes: { type: Array, default: () => [] },
   },
+  components: { PagerBar },
   emits: ['load', 'set-aside', 'dismiss-search', 'open-scope', 'clear-issue'],
   data() {
     return {
@@ -371,19 +373,6 @@ export default {
       if (want === this.page) return;
       this.$emit('load', { filter: this.filter, page: want });
     },
-    // The window of page numbers worth drawing. A site with sixty pages of
-    // content should not get sixty buttons — the ends and the neighbours are
-    // what anyone actually clicks.
-    pageWindow() {
-      const out = [];
-      const last = this.pages;
-      const here = this.page;
-      for (let n = 1; n <= last; n++) {
-        if (n === 1 || n === last || Math.abs(n - here) <= 1) out.push(n);
-        else if (out[out.length - 1] !== '…') out.push('…');
-      }
-      return out;
-    },
     // Set aside / bring back, with one wrinkle: the parent flips the row's
     // state on success by finding it in ITS list — but a row fetched for a
     // finding (extraRows) is ours, not the parent's, and used to sit there
@@ -613,7 +602,7 @@ export default {
         <button
           v-if="loaded"
           type="button"
-          class="ar-linkbtn"
+          class="ar-linkbtn ar-linkbtn--act"
           :disabled="busy"
           @click="$emit('load')"
         >{{ busy ? 'Checking…' : 'Check again' }}</button>
@@ -722,7 +711,7 @@ export default {
       <p v-if="stale && loaded" class="ar-work__stale">
         Pages you edited have been re-read. The counts above them cover the whole
         site, so those may still be behind.
-        <button type="button" class="ar-linkbtn" :disabled="busy" @click="$emit('load')">
+        <button type="button" class="ar-linkbtn ar-linkbtn--act" :disabled="busy" @click="$emit('load')">
           {{ busy ? 'Reading…' : 'Read everything again' }}
         </button>
       </p>
@@ -740,7 +729,7 @@ export default {
           The pages that finding counted aren't here any more — re-graded clean,
           set aside, or no longer published. The finding catches up on its next check.
         </template>
-        <button type="button" class="ar-linkbtn" @click="showEverything">Show everything</button>
+        <button type="button" class="ar-linkbtn ar-linkbtn--act" @click="showEverything">Show everything</button>
       </p>
 
       <!-- ⚠️ NARROWED, AND IT SAYS SO. The chips above count the whole bucket
@@ -754,7 +743,7 @@ export default {
              them and it is one too many — said here rather than left to be
              noticed, and the row itself stays put and marked. -->
         <template v-if="fixedHere"> {{ fixedHere === 1 ? 'One of them is' : `${fixedHere} of them are` }} fixed since you opened it.</template>
-        <button type="button" class="ar-linkbtn" @click="$emit('clear-issue')">Show everything</button>
+        <button type="button" class="ar-linkbtn ar-linkbtn--act" @click="$emit('clear-issue')">Show everything</button>
       </p>
 
       <div v-else class="ar-work__tabs">
@@ -869,7 +858,7 @@ export default {
                 <button
                   v-if="canDismissSearch(i)"
                   type="button"
-                  class="ar-linkbtn ar-linkbtn--mute ar-work__aside-q"
+                  class="ar-linkbtn ar-linkbtn--act ar-linkbtn--mute ar-work__aside-q"
                   :disabled="!!dismissingSearch"
                   v-tip="dismissTip(i)"
                   @click="dismissSearchRow(i)"
@@ -969,7 +958,7 @@ export default {
               </a>
               <button
                 type="button"
-                class="ar-linkbtn ar-linkbtn--mute ar-work__undo"
+                class="ar-linkbtn ar-linkbtn--act ar-linkbtn--mute ar-work__undo"
                 :disabled="isSettingAside(i)"
                 @click="setAsideRow(i)"
               >
@@ -1009,22 +998,7 @@ export default {
           Showing {{ ((page - 1) * per + 1).toLocaleString() }}–{{ Math.min(page * per, data.total).toLocaleString() }}
           of {{ Number(data.total).toLocaleString() }}
         </p>
-        <div class="ar-work__pager-nav">
-          <button type="button" class="ar-work__pg" :disabled="busy || page <= 1" @click="goPage(page - 1)">‹ Previous</button>
-          <template v-for="(n, idx) in pageWindow()">
-            <span v-if="n === '…'" :key="'gap' + idx" class="ar-work__pg-gap" aria-hidden="true">…</span>
-            <button
-              v-else
-              :key="n"
-              type="button"
-              class="ar-work__pg"
-              :class="{ 'is-here': n === page }"
-              :disabled="busy"
-              @click="goPage(n)"
-            >{{ n }}</button>
-          </template>
-          <button type="button" class="ar-work__pg" :disabled="busy || page >= pages" @click="goPage(page + 1)">Next ›</button>
-        </div>
+        <PagerBar :page="page" :pages="pages" :busy="busy" label="Content pages" @go="goPage" />
       </div>
 
       <!-- The footer describes the list as shipped ("the 30 most worth looking
