@@ -4,7 +4,7 @@
 
 namespace Composer\Autoload;
 
-class ComposerStaticInit85f056f4d3b72498df885fdfd16c1364
+class ComposerStaticInitec2bf5c015f9e8d00ddf407f1db96562
 {
     public static $prefixLengthsPsr4 = array (
         'W' =>
@@ -43,7 +43,6 @@ class ComposerStaticInit85f056f4d3b72498df885fdfd16c1364
         'WP\\MCP\\Abilities\\DiscoverAbilitiesAbility' => __DIR__ . '/..' . '/wordpress/mcp-adapter/includes/Abilities/DiscoverAbilitiesAbility.php',
         'WP\\MCP\\Abilities\\ExecuteAbilityAbility' => __DIR__ . '/..' . '/wordpress/mcp-adapter/includes/Abilities/ExecuteAbilityAbility.php',
         'WP\\MCP\\Abilities\\GetAbilityInfoAbility' => __DIR__ . '/..' . '/wordpress/mcp-adapter/includes/Abilities/GetAbilityInfoAbility.php',
-        'WP\\MCP\\Abilities\\McpAbilityExposure' => __DIR__ . '/..' . '/wordpress/mcp-adapter/includes/Abilities/McpAbilityExposure.php',
         'WP\\MCP\\Abilities\\McpAbilityHelperTrait' => __DIR__ . '/..' . '/wordpress/mcp-adapter/includes/Abilities/McpAbilityHelperTrait.php',
         'WP\\MCP\\Autoloader' => __DIR__ . '/..' . '/wordpress/mcp-adapter/includes/Autoloader.php',
         'WP\\MCP\\Cli\\McpCommand' => __DIR__ . '/..' . '/wordpress/mcp-adapter/includes/Cli/McpCommand.php',
@@ -296,9 +295,9 @@ class ComposerStaticInit85f056f4d3b72498df885fdfd16c1364
     public static function getInitializer(ClassLoader $loader)
     {
         return \Closure::bind(function () use ($loader) {
-            $loader->prefixLengthsPsr4 = ComposerStaticInit85f056f4d3b72498df885fdfd16c1364::$prefixLengthsPsr4;
-            $loader->prefixDirsPsr4 = ComposerStaticInit85f056f4d3b72498df885fdfd16c1364::$prefixDirsPsr4;
-            $loader->classMap = ComposerStaticInit85f056f4d3b72498df885fdfd16c1364::$classMap;
+            $loader->prefixLengthsPsr4 = ComposerStaticInitec2bf5c015f9e8d00ddf407f1db96562::$prefixLengthsPsr4;
+            $loader->prefixDirsPsr4 = ComposerStaticInitec2bf5c015f9e8d00ddf407f1db96562::$prefixDirsPsr4;
+            $loader->classMap = ComposerStaticInitec2bf5c015f9e8d00ddf407f1db96562::$classMap;
 
         }, null, ClassLoader::class);
     }

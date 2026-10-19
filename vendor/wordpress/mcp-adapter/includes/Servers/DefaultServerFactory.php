@@ -9,7 +9,6 @@ declare( strict_types=1 );
 
 namespace WP\MCP\Servers;
 
-use WP\MCP\Abilities\McpAbilityExposure;
 use WP\MCP\Core\McpAdapter;
 use WP\MCP\Infrastructure\ErrorHandling\ErrorLogMcpErrorHandler;
 use WP\MCP\Infrastructure\Observability\NullMcpObservabilityHandler;
@@ -18,7 +17,7 @@ use WP\MCP\Transport\HttpTransport;
 /**
  * Factory for creating the default WordPress MCP server.
  *
- * This server automatically discovers and exposes abilities with effective MCP public exposure:
+ * This server automatically discovers and exposes abilities with mcp.public=true metadata:
  * - discover-abilities: Lists all publicly available WordPress abilities
  * - get-ability-info: Gets detailed information about specific abilities
  * - execute-ability: Executes WordPress abilities with provided parameters
@@ -147,7 +146,7 @@ class DefaultServerFactory {
 			$meta         = $ability->get_meta();
 
 			// Skip if not publicly exposed
-			if ( ! McpAbilityExposure::is_public( $ability ) ) {
+			if ( ! ( $meta['mcp']['public'] ?? false ) ) {
 				continue;
 			}
 

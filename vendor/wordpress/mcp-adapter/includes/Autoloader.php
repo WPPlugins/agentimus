@@ -13,9 +13,6 @@ declare( strict_types=1 );
 
 namespace WP\MCP;
 
-// Exit if accessed directly.
-defined( 'ABSPATH' ) || exit;
-
 /**
  * Class - Autoloader
  */
@@ -40,8 +37,7 @@ final class Autoloader {
 			return self::$is_loaded;
 		}
 
-		// Jetpack Autoloader uses `autoload_packages.php` instead of `autoload.php`.
-		$autoloader      = WP_MCP_DIR . '/vendor/autoload_packages.php';
+		$autoloader      = WP_MCP_DIR . '/vendor/autoload.php';
 		self::$is_loaded = self::require_autoloader( $autoloader );
 
 		return self::$is_loaded;

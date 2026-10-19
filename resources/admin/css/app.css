@@ -177,15 +177,13 @@
      at the very top of the page") because the rail column is 742px of cards and
      needs the whole viewport under the header to show its last line. */
   --ar-bar-h: 72px;
-  /* The page-head strip below the nav bar. ⭐ 66px, not the nav's 72: the title,
-     an 8px gap and its one-line intro measure ~50px, so this centres them with
-     8px of air either side. It was 60px with NO gap — the intro sat on the
-     title's descenders (his catch 2026-10-27); a 4px gap inside 60px was too
-     small to see, so the strip grew by the gap instead.
+  /* The page-head strip below the nav bar. ⭐ 60px, not the nav's 72: the title
+     and its one-line intro measure 44px together, so this still centres them
+     with 8px of air either side, and the 12px it gives back go to the rail.
      ⛔ ANY RULE THAT POSITIONS SOMETHING BELOW BOTH STRIPS MUST ADD THE TWO
      TOKENS, never double one of them — the sticky rail offset and the anchor
      scroll-margin both did exactly that and are updated with this. */
-  --ar-head-h: 66px;
+  --ar-head-h: 60px;
   /* The air between the header and the first row of content. ⛔ IT IS A TOKEN
      BECAUSE TWO RULES NEED IT: .ar__body sets it as padding, and the sticky rail
      has to ADD it to its own offset or it pins flush to the header while every
@@ -1339,9 +1337,7 @@ body { --ar-bar: var(--ar-accent); }
   background: var(--ar-surface);
   border-bottom: 1px solid var(--ar-line);
 }
-/* A breath between the title and its line: with no gap the description sat on the
-   title's descenders (heera.it 10-27). See --ar-head-h for the arithmetic. */
-.ar__pagehead-text { display: flex; flex-direction: column; justify-content: center; gap: 8px; min-width: 0; }
+.ar__pagehead-text { display: flex; flex-direction: column; justify-content: center; min-width: 0; }
 .ar__pagehead-tools { margin-left: auto; flex: 0 1 auto; min-width: 0; }
 .ar__pagehead-tools .ar-about-toc .ar-input { width: 230px; max-width: 30vw; }
 /* #agentimus-app lifts specificity (1,1,0) above wp-admin's core .wrap h1
@@ -1353,8 +1349,8 @@ body { --ar-bar: var(--ar-accent); }
   line-height: 1.1; letter-spacing: -0.01em; color: var(--ar-ink);
 }
 .ar__pagehead-desc {
-  margin: 0; font-size: 13px; line-height: 1.35; color: var(--ar-ink-soft);
-  /* Keep to one line so the header height stays locked to --ar-head-h;
+  margin: 0; font-size: 13px; line-height: 1.5; color: var(--ar-ink-soft);
+  /* Keep to one line so the header height stays locked to the nav's 72px;
      truncates with an ellipsis only on very narrow viewports. */
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
@@ -2384,46 +2380,6 @@ body { --ar-bar: var(--ar-accent); }
 /* Connection token — the primary connect path: one revocable secret, then a
    card per assistant. The cards stay visible (dimmed) before a token exists so
    the shape of the work is legible before the owner commits to anything. */
-/* "What can agents do on this site?": one choice, then what it can't do, then extras. */
-.ar-level { margin: 6px 0 4px; }
-/* The public tool list sits between the lead and the level choice, ruled off from both. */
-.ar-mcp-public { margin: 4px 0 18px; padding: 12px 0; border-top: 1px solid var(--ar-line); border-bottom: 1px solid var(--ar-line); }
-.ar-level__title { margin: 0 0 3px; font-size: 14px; font-weight: 600; color: var(--ar-ink); }
-.ar-level__lead { margin: 0 0 12px; font-size: 12.5px; color: var(--ar-ink-soft); }
-.ar-level__list { border: 1px solid var(--ar-line); border-radius: var(--ar-radius); overflow: hidden; }
-.ar-level__row {
-  display: grid; grid-template-columns: 18px 92px minmax(0, 1fr); gap: 10px; align-items: baseline;
-  padding: 11px 14px; border-top: 1px solid var(--ar-line);
-}
-.ar-level__row:first-child { border-top: 0; }
-.ar-level__row.is-sel { background: var(--ar-surface-2); box-shadow: inset 3px 0 0 var(--ar-accent); }
-/* WordPress draws its own radios and checkboxes in its blue, with appearance:none and a
-   ::before, so accent-color alone reports green and paints blue. Native controls paint it. */
-#agentimus-app .ar-level__row input, #agentimus-app .ar-level__extra input {
-  appearance: auto; -webkit-appearance: auto; width: 15px; height: 15px; min-width: 0; margin: 0;
-  border: 0; box-shadow: none; background: none; accent-color: var(--ar-accent); transform: translateY(2px);
-}
-#agentimus-app .ar-level__row input::before, #agentimus-app .ar-level__extra input::before { content: none; display: none; }
-/* Only the control and its name take a click, like .ar-toggle: a long description is
-   something to read, and this form saves the moment a control changes. */
-.ar-level__row, .ar-level__extra { pointer-events: none; cursor: default; }
-.ar-level__row input, .ar-level__row strong, .ar-level__extra input, .ar-level__extra strong { pointer-events: auto; cursor: pointer; }
-.ar-level__row strong { justify-self: start; }
-.ar-level__extra strong { display: block; width: fit-content; }
-.ar-level__row strong { font-size: 13.5px; font-weight: 600; color: var(--ar-ink); }
-.ar-level__row > span { font-size: 12.5px; line-height: 1.45; color: var(--ar-ink-soft); }
-/* A warning somebody must read, so not the note's usual faint ink. */
-.ar-level__now { margin: 10px 0 0; color: var(--ar-ink-soft); }
-.ar-level__extras { margin-top: 16px; }
-.ar-level__extras[inert] { opacity: 0.5; }
-.ar-level__extras-title { margin: 0 0 6px; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; font-weight: 600; color: var(--ar-ink-soft); }
-.ar-level__extra { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 10px; align-items: baseline; padding: 6px 0; }
-.ar-level__extra strong { display: block; font-size: 13px; font-weight: 600; color: var(--ar-ink); }
-.ar-level__extra small { font-size: 12px; line-height: 1.45; color: var(--ar-ink-soft); }
-@media (max-width: 600px) {
-  .ar-level__row { grid-template-columns: 18px minmax(0, 1fr); }
-  .ar-level__row > span { grid-column: 2; }
-}
 .ar-mcp-token__lead { margin: -4px 0 12px; }
 .ar-mcp-scopes { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
 .ar-mcp-scope-opt {
@@ -2620,13 +2576,10 @@ body { --ar-bar: var(--ar-accent); }
 /* Card-mode glyphs for the request tables — invisible in the wide tables. */
 .ar-cardico { display: none; }
 td.ar-edge__n { color: var(--ar-ink-soft); }
+td.ar-edge__n.is-bad { color: var(--ar-bad); font-weight: 600; }
 .ar-edge__op { color: var(--ar-ink-faint); font-size: 12px; }
 .ar-edge__hot { color: var(--ar-warn); }
 .ar-edge__subnote { margin: -6px 0 12px; }
-/* "all probes" / "159 probes" under a Blocked count: a quiet aside, never the alarm. */
-.ar-edge__probes { display: block; font-size: 10.5px; font-weight: 400; color: var(--ar-ink-faint); white-space: nowrap; }
-/* "1 other": the alarm sits on the requests that earned it, not on the whole count. */
-.ar-edge__other { color: var(--ar-bad); font-weight: 600; }
 
 /* ── Found by AI Search (Bing) — same shrink discipline as .ar-edge ─────── */
 .ar-bing { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; }
@@ -3387,11 +3340,6 @@ a.ar-opp__title:hover { text-decoration: underline; }
 .ar-clsn__act:hover:not(:disabled) { color: var(--ar-accent); border-color: var(--ar-accent); }
 .ar-clsn__act:disabled { opacity: 0.5; cursor: default; }
 .ar-clsn__arch { margin: 8px 0 0; font-size: 12px; line-height: 1.5; color: var(--ar-ink-soft); }
-/* "Different on purpose" — a decision about the whole split, so it sits under
-   the rows, not inside one of them. */
-.ar-clsn__foot { display: flex; justify-content: flex-end; margin-top: 10px; }
-/* Kept apart: the group's pages stack, one per line, under one Undo. */
-.ar-keptapart .ar-optcheck__asided { display: flex; flex-direction: column; gap: 2px; }
 /* Narrow: the row stacks — page, numbers, then the verdict or the decision. */
 @container (max-width: 720px) {
   .ar-clsn__row { flex-wrap: wrap; gap: 8px 16px; }
@@ -3458,13 +3406,6 @@ a.ar-opp__title:hover { text-decoration: underline; }
 /* The shared token wears a different colour from an approved connection: one
    secret many assistants can hold is a different kind of thing. */
 .ar-grant__scope.is-token { border-color: var(--ar-warn); color: var(--ar-warn); }
-/* Change access dialog: two choices, and the boxes under Only some things. */
-.ar-access { display: grid; gap: 8px; margin: 4px 0 6px; }
-.ar-access__boxes { display: grid; gap: 6px; padding: 4px 0 0 28px; }
-.ar-access__box { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
-.ar-access__box input { margin: 3px 0 0; flex: none; accent-color: var(--ar-accent); }
-.ar-access__box strong { display: block; font-size: 12.5px; }
-.ar-access__box small { display: block; color: var(--ar-ink-soft); font-size: 12px; }
 .ar-grant .ar-btn--small { min-width: 140px; }
 @media screen and (max-width: 782px) {
   .ar-grant { flex-wrap: wrap; }
@@ -4293,10 +4234,6 @@ html { scrollbar-gutter: stable; }
   background: color-mix(in srgb, var(--ar-shade) 42%, transparent);
   -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px);
 }
-/* A confirmation can be asked from inside another dialog, so it must open on top. */
-.ar-modal--confirm {
-  z-index: 100002;
-}
 .ar-modal__panel {
   display: flex; flex-direction: column;
   margin: auto;
@@ -4346,7 +4283,6 @@ html { scrollbar-gutter: stable; }
 .ar-modal__chev { display: block; }
 .ar-modal__title { margin: 0 0 8px; font-size: 19px; letter-spacing: -0.01em; color: var(--ar-ink); }
 .ar-modal__lead { margin: 0; font-size: 13px; line-height: 1.55; color: var(--ar-ink-soft); }
-.ar-modal__lead + .ar-modal__lead { margin-top: 8px; }
 
 .ar-preview { display: grid; gap: 16px; }
 .ar-preview__group { display: grid; gap: 6px; }
@@ -4543,13 +4479,6 @@ html { scrollbar-gutter: stable; }
 }
 .ar-about-screen__purpose { margin: 6px 0 0; font-size: 13px; line-height: 1.6; color: var(--ar-ink); }
 .ar-about-screen__do { margin: 8px 0 0; font-size: 12.5px; line-height: 1.6; color: var(--ar-ink-soft); }
-/* Dark mode (his catch, 2026-11-30): body text here wore --ar-ink, the HEADING
-   white, and whole paragraphs of it glared. A step between ink and ink-soft keeps
-   the purpose line and bold phrases a notch above the rest without the glare.
-   Headings and names keep --ar-ink. */
-:root[data-ar-theme="dark"] .ar-about-screen__purpose,
-:root[data-ar-theme="dark"] .ar-about p strong,
-:root[data-ar-theme="dark"] .ar-about li strong { color: #c2c7cb; }
 .ar-about-screen__k { margin: 14px 0 6px; font-family: var(--ar-mono); font-size: 10.5px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ar-ink-faint); }
 .ar-about-screen__facts { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .ar-about-screen__facts li { display: flex; gap: 10px; font-size: 12.5px; line-height: 1.55; color: var(--ar-ink-soft); }
@@ -6176,21 +6105,6 @@ button.ar-verreg__chip { appearance: none; font-family: inherit; line-height: in
 .ar-cm__row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 2px 12px; min-width: 0; font-size: 13px; padding: 8px 0; border-top: 1px solid var(--ar-line); }
 .ar-cm__row:first-child { border-top: 0; }
 .ar-cm__who { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.ar-cf-edgeline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 8px 0 0; font-size: 13px; color: var(--ar-ink-soft); }
-/* Each blocked client's Cloudflare status: its own line under the row. */
-.ar-cm__actions { grid-column: 3; grid-row: 1 / span 2; display: flex; align-items: center; justify-content: flex-end; gap: 4px; min-width: 256px; }
-.ar-cm__undo--edge { min-width: 172px; text-align: center; }
-/* Beside a button that blocks more, Unblock must not read as its equal. */
-.ar-cm__undo.ar-cm__undo--quiet { background: none; border-color: transparent; box-shadow: none; color: var(--ar-ink-faint); }
-.ar-cm__undo.ar-cm__undo--quiet:hover:not(:disabled) { color: var(--ar-ink-soft); border-color: var(--ar-line-strong); }
-.ar-cm__row--blocked .ar-cm__meta { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
-.ar-cm__edgetext { grid-column: 1; grid-row: 2; font-size: 12px; line-height: 1.4; color: var(--ar-ink-faint); min-width: 0; }
-.ar-cm__edgetext.is-on { color: var(--ar-ink-soft); font-weight: 600; }
-.ar-cm__edgebar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; margin: 0 0 10px; padding: 10px 0; border-bottom: 1px solid var(--ar-line); }
-.ar-cm__edgecount { font-size: 13px; font-weight: 600; color: var(--ar-ink-soft); }
-.ar-cm__edgehint, .ar-cm__edgewarn { flex: 1 0 100%; margin: 0; font-size: 12px; }
-.ar-cm__edgehint { color: var(--ar-ink-faint); }
-.ar-cm__edgewarn { color: var(--ar-warn); }
 .ar-cm__token {
   font-family: var(--ar-mono); font-size: 12.5px; padding: 1px 6px; border-radius: 3px;
   background: var(--ar-surface-2); border: 1px solid var(--ar-line);
@@ -6238,9 +6152,6 @@ button.ar-verreg__chip { appearance: none; font-family: inherit; line-height: in
    button on the right spanning both (a taller, real tap target). */
 @media (max-width: 600px) {
   .ar-cm__row { grid-template-columns: minmax(0, 1fr) auto; }
-  .ar-cm__actions { grid-column: 1 / -1; grid-row: auto; margin-top: 4px; min-width: 0; }
-  .ar-cm__row--blocked .ar-cm__meta { grid-column: 1 / -1; grid-row: auto; align-self: start; }
-  .ar-cm__edgetext { grid-column: 1 / -1; grid-row: auto; }
   .ar-cm__who { flex-wrap: wrap; row-gap: 2px; }
   .ar-cm__meta { grid-column: 1; grid-row: 2; text-align: left; }
   .ar-cm__undo { grid-column: 2; grid-row: 1 / span 2; align-self: center; padding: 7px 11px; }
@@ -7372,17 +7283,13 @@ th.is-sorted .ar-log__sort { color: var(--ar-ink); }
     stroke-linecap: round; stroke-linejoin: round;
   }
   .ar-edge .ar-act-table--cards .ar-edge__v { order: 2; }
-  .ar-edge .ar-act-table--cards .ar-edge__probes { order: 4; margin-top: -4px; }
-  /* A third of a phone card can't hold "29 probes · 1 other": two lines, no dot. */
-  .ar-edge .ar-act-table--cards .ar-edge__sep { display: none; }
-  .ar-edge .ar-act-table--cards .ar-edge__other { display: block; }
   .ar-edge .ar-act-table--cards tbody td.ar-edge__n::before {
     order: 3; width: auto; font-family: var(--ar-mono); font-size: 9.5px;
     font-weight: 400; letter-spacing: 0.08em; text-transform: uppercase;
     color: var(--ar-ink-faint);
   }
-  /* Blocked for more than probes: the chip and the "1 other" note warm up together — the ONLY
-     color in the card row, so it stays an alarm. The number and label keep quiet. */
+  /* Blocked with a count: the chip and the number warm up together — the ONLY
+     color in the card row, so it stays an alarm. The label keeps quiet. */
   .ar-edge .ar-act-table--cards tbody td.ar-edge__n.is-bad .ar-edge__ico {
     color: var(--ar-bad);
     border-color: color-mix(in srgb, var(--ar-bad) 28%, var(--ar-line));
@@ -9404,20 +9311,13 @@ body {
    box, so the dashed line stopped at 82ch and read as a half-drawn border
    (his catch, 2026-08-15). Two boxes: the <p> spans the card and carries the
    rule, the <span> inside it keeps the reading width. */
-/* The notes under the tiles: one bordered box each, side by side at half
-   width (his layout, 1.53.3). Column flow makes a lone note the full row;
-   a narrow card stacks them. */
-.ar-rd__notes {
-  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 14px;
-  margin: 22px 0 0; padding-top: 18px; border-top: 1px dashed var(--ar-line-strong);
+.ar-rd__note {
+  margin: 20px 0 0; padding-top: 12px; border-top: 1px dashed var(--ar-line-strong);
+  font-size: 12px; line-height: 1.55; color: var(--ar-ink-faint);
 }
-.ar-rd__box {
-  margin: 0; padding: 12px 14px; border: 1px solid var(--ar-line); border-radius: 9px;
-  background: var(--ar-surface-2); font-size: 12px; line-height: 1.55; color: var(--ar-ink-soft);
-}
+.ar-rd__note > span { display: block; max-width: 82ch; }
 
 @container (max-width: 720px) {
-  .ar-rd__notes { grid-auto-flow: row; }
   .ar-rd__hero { font-size: 42px; }
   .ar-rd__cols { grid-template-columns: 1fr; gap: 22px; }
 }
@@ -10225,83 +10125,3 @@ summary.ar-linkbtn:focus-visible { text-decoration: none; background: none; }
 .ar-narrowed { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 24px; flex-wrap: wrap; }
 .ar-narrowed__text { flex: 1 1 320px; min-width: 0; }
 .ar-narrowed .ar-linkbtn { flex: none; margin-left: 0; padding: 0; white-space: nowrap; }
-
-/* Abilities: other plugins' abilities, one block per plugin, a switch per ability. */
-.ar-abil__error { color: var(--ar-bad); }
-.ar-abil__empty { margin: 12px 0 0; color: var(--ar-ink-soft); }
-.ar-abil__plugin { margin-top: 18px; border-top: 1px solid var(--ar-line); padding-top: 14px; }
-.ar-abil__plugin.is-first { margin-top: 0; border-top: 0; padding-top: 0; }
-.ar-abil__head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.ar-abil__name { margin: 0; font-size: 15px; }
-.ar-abil__name code { font-size: 11.5px; color: var(--ar-ink-faint); margin-left: 6px; }
-.ar-abil__count { font-family: var(--ar-mono); font-size: 11px; letter-spacing: 0.06em; color: var(--ar-ink-soft); margin-right: auto; }
-.ar-abil__list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 10px; }
-.ar-abil__meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
-.ar-abil__meta code { font-size: 11px; }
-/* A label, not a control (his catch, 2026-11-30: the bordered pill read as a
-   button). No box: a coloured dot and quiet small caps, so the switch beside it
-   stays the only thing that looks pressable. */
-.ar-abil__level { display: inline-flex; align-items: center; gap: 6px; font-family: var(--ar-mono); font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ar-ink-soft); }
-.ar-abil__level::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--ar-line-strong); flex: none; }
-.ar-abil__level.is-read::before { background: var(--ar-good); }
-.ar-abil__level.is-write::before { background: var(--ar-warn); }
-.ar-abil__level.is-delete::before { background: var(--ar-bad); }
-.ar-abil__wait { color: var(--ar-warn); font-size: 12px; }
-
-/* Skills: the owner's rules. Agent-saved ones waiting for the owner come first. */
-.ar-skills__error { color: var(--ar-bad); }
-.ar-skills__empty { margin: 0 0 12px; color: var(--ar-ink-soft); }
-.ar-skills__group { margin: 0 0 6px; font-size: 13px; color: var(--ar-warn); font-family: var(--ar-mono); letter-spacing: 0.08em; text-transform: uppercase; }
-.ar-skills__list { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 4px; }
-.ar-skills__list.is-waiting { border: 1px solid var(--ar-warn); border-radius: var(--ar-radius); padding: 6px 12px; }
-.ar-skills__row { display: flex; align-items: flex-start; gap: 12px; }
-.ar-skills__row .ar-toggle { flex: 1 1 auto; min-width: 0; }
-.ar-skills__actions { display: flex; gap: 8px; flex: none; padding-top: 10px; }
-.ar-skills__meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
-.ar-skills__by { font-family: var(--ar-mono); font-size: 10.5px; letter-spacing: 0.06em; padding: 1px 7px; border-radius: 3px; border: 1px solid var(--ar-line-strong); }
-.ar-skills__by.is-agent { color: var(--ar-warn); border-color: var(--ar-warn); }
-.ar-skills__wait { color: var(--ar-warn); font-size: 12px; }
-.ar-skills__steps { min-height: 160px; resize: vertical; font-family: inherit; }
-.ar-skills__on { margin-top: 14px; }
-@media (max-width: 720px) {
-  .ar-skills__row { flex-direction: column; }
-  .ar-skills__actions { padding: 0 0 10px 54px; }
-}
-
-/* ---- Connect wizard (ConnectWizard.vue, step F) ------------------------------
-   Four stations in the head; the body scrolls, the actions stay in view. */
-.ar-mcp-roster__add { margin-left: auto; font-family: inherit; }
-.ar-cwiz .ar-modal__head { padding-top: 20px; }
-.ar-cwiz__stepper { margin-bottom: 16px; }
-.ar-cwiz__step { display: flex; flex-direction: column; gap: 12px; padding: 6px 0 4px; }
-.ar-cwiz__step > * { margin: 0; }
-.ar-cwiz__step .ar-mcp-picker { margin: 0; }
-/* The whole command, wrapped: Copy takes it all, but the owner should read it. */
-.ar-cwiz__step .ar-mcp-addr__url { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
-.ar-cwiz__wait { display: flex; align-items: center; gap: 10px; font-size: 13.5px; color: var(--ar-ink); }
-.ar-cwiz__spin {
-  flex: 0 0 auto; width: 16px; height: 16px; border-radius: 50%;
-  border: 2px solid var(--ar-line-strong); border-top-color: var(--ar-accent);
-  animation: ar-spin 0.9s linear infinite;
-}
-.ar-cwiz__done { align-items: center; text-align: center; }
-.ar-cwiz__done .ar-wiz__done-check { width: 52px; height: 52px; margin: 0 auto; }
-.ar-cwiz__access { font-size: 13px; color: var(--ar-ink-soft); display: flex; gap: 10px; align-items: baseline; justify-content: center; flex-wrap: wrap; }
-.ar-cwiz__access strong { color: var(--ar-ink); }
-.ar-cwiz__try { width: 100%; text-align: left; border-left: 2px solid var(--ar-accent); padding: 2px 0 2px 14px; }
-.ar-cwiz__try .ar-mcp-eyebrow { margin: 0 0 4px; }
-.ar-cwiz__ask { margin: 0; font-size: 14px; color: var(--ar-ink); }
-@media (prefers-reduced-motion: reduce) {
-  .ar-cwiz__spin { animation: none; }
-}
-.ar-wiz__connect { margin: 16px auto 0; max-width: 52ch; font-size: 13px; color: var(--ar-ink-soft); }
-.ar-wiz__connect .ar-linkbtn { margin-left: 6px; }
-
-/* ---- Step G: pause and the call limit ---------------------------------------- */
-.ar-grant__dot.is-paused { background: var(--ar-warn); }
-.ar-grant__scope.is-paused { border-color: var(--ar-warn); color: var(--ar-warn); }
-.ar-grant .ar-btn--small.ar-grant__pause { min-width: 104px; }
-.ar-level__limit { display: flex; align-items: center; gap: 16px; margin: 14px 0 4px; flex-wrap: wrap; }
-.ar-level__limit-text { flex: 1 1 280px; min-width: 0; }
-.ar-level__limit-text strong { display: block; font-size: 13px; }
-.ar-level__limit-text small { display: block; font-size: 12px; color: var(--ar-ink-soft); line-height: 1.5; }

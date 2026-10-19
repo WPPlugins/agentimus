@@ -523,12 +523,6 @@ final class Rest {
 	}
 
 	/**
-	 * Settings keys only their own routes may change — never the settings form.
-	 * {@see save_settings()}.
-	 */
-	const LEDGERS = array( 'search_kept_apart', 'search_dismissed', 'search_ignored', 'search_ignored_urls', 'optimize_ignored' );
-
-	/**
 	 * POST /settings.
 	 *
 	 * @param \WP_REST_Request $request Request.
@@ -551,21 +545,6 @@ final class Rest {
 			update_option( 'blog_public', 1 );
 		}
 		unset( $input['make_public'] );
-
-		// ⛔ LEDGERS ARE NOT THE FORM'S TO WRITE. These lists change only through
-		// their own routes (set aside, dismiss a search, keep pages apart), but the
-		// screen saves the WHOLE settings object it loaded with the page — so a save
-		// from a page opened before one of those clicks wrote the old list back.
-		// heera.it, 2026-11-30: "Different on purpose" was undone by a later
-		// settings save. The stored value always wins here.
-		$stored = $this->settings->stored();
-		foreach ( self::LEDGERS as $key ) {
-			if ( array_key_exists( $key, $stored ) ) {
-				$input[ $key ] = $stored[ $key ];
-			} else {
-				unset( $input[ $key ] );
-			}
-		}
 
 		$saved     = $this->settings->update( (array) $input );
 		$readiness = ( new Readiness( $this->settings ) )->report();
@@ -728,7 +707,7 @@ final class Rest {
 		if ( 'write' === $scope && ! $this->settings->enabled( 'enable_agent_writes' ) ) {
 			return new \WP_Error(
 				'agentimus_writes_off',
-				__( 'Choose Write under “What can agents do on this site?” first. A write token can’t do anything while writing is off.', 'agentimus' ),
+				__( 'Turn on “Let connected agents write” first — a write token can’t do anything while writing is off.', 'agentimus' ),
 				array( 'status' => 409 )
 			);
 		}
@@ -1287,7 +1266,7 @@ final class Rest {
 			$markdown  = Markdown::post( $post->ID );
 			$permalink = (string) get_permalink( $post );
 			// Mirrors Endpoints::markdown_alternate_url(): the permalink with `.md`.
-			$md_url = Endpoints::markdown_url( $permalink );
+			$md_url = '' !== $permalink ? untrailingslashit( $permalink ) . '.md' : '';
 		}
 
 		return rest_ensure_response(

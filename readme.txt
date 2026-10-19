@@ -4,7 +4,7 @@ Tags: ai-agents, mcp, agent-readiness, llms-txt, ai-seo
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.57.3
+Stable tag: 1.53.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -16,7 +16,7 @@ Agentimus is an all-in-one AI SEO plugin for the age of AI agents — AEO (Answe
 
 **It makes your site legible and citable.** It helps AI assistants like ChatGPT, Claude and Perplexity find your site, read it correctly and cite it in your own words — and shows you which AI bots are visiting. **You don't need to understand AI or web standards:** a setup wizard walks you through it in about a minute, then it runs on its own.
 
-**And it lets the AI tools you already use operate your site.** Turn on the built-in Model Context Protocol (MCP) server and Claude Code, Claude Desktop, Cursor or Codex can read your reports and — at the level you choose — **draft, edit and publish posts**. It is all off by default. Prefer wp-admin? A built-in **writing assistant** drafts and revises posts there.
+**And it lets the AI tools you already use operate your site.** Turn on the built-in Model Context Protocol (MCP) server and Claude Code, Claude Desktop, Cursor or Codex can read your reports and — behind two more opt-in switches — **draft, edit and publish posts**. All three are off by default. Prefer wp-admin? A built-in **writing assistant** drafts and revises posts there.
 
 By default it makes no outbound requests, collects no analytics and logs no IP addresses — everything runs on your own site. Three optional features change that only when you switch them on: **Citation checks**, **Verify bot identities** and **Store IP addresses**, each disclosed in full under *External services*.
 
@@ -35,11 +35,10 @@ By default it makes no outbound requests, collects no analytics and logs no IP a
 **Operate your site from your AI agent (MCP) — opt-in**
 
 * **A Model Context Protocol server on your own site** — one switch runs an MCP server at `/wp-json/agentimus/v1/mcp`; the library ships with the plugin, nothing extra to install.
-* **Connect by approving, not by pasting keys** — a short wizard, then the assistant asks *you* on your own site: **Allow**, or **Allow less**. Each connection has its own access, **Pause** and **Disconnect**. OAuth 2.1 with PKCE, no third party; a **shared token** covers clients that can't ask.
-* **Read your site's data** — score, AI traffic, request log, Site Health, updates, comments, page previews — and your llms.txt, discovery and agent card as readable **resources**.
-* **Draft, edit and publish posts — at the level you choose** — at **Write**, an agent can create and edit posts and pages fully dressed (categories, tags, featured image, AI topics and descriptions), apply Readiness fixes, organise terms and media, and trash or restore posts. An extra, **Publish without your review**, lets it publish and schedule; otherwise it leaves drafts.
-* **Your rules, other plugins' abilities** — agents read your saved **skills** first. Other plugins' abilities run only once you turn them on.
-* **Safe by construction** — every write runs as the signed-in user and shows under **More → Agent Access**. Below Write, write tools do not exist. Plugin files, users, keys and the site address stay off limits; scripts are refused; nothing is deleted for good.
+* **Connect by approving, not by pasting keys** — an assistant asks *you* for permission on a consent page on your own site; you choose **Read only** or **Read and write**, and each gets its own key and Disconnect. OAuth 2.1 with PKCE, nothing brokered by a third party; a revocable **shared token** covers clients that can't ask.
+* **Read your site's data** — connected agents run the read-only tools — score, AI traffic, request log, bot identification, page previews — and your llms.txt, discovery and agent-card documents are offered as readable **resources**.
+* **Draft, edit and publish posts — behind two more switches** — turn on **Let connected agents write** and an agent can create and edit posts and pages fully dressed (categories, tags, featured image, AI topics and descriptions), apply Readiness fixes, and reuse pictures from your media library. A third switch lets it publish; otherwise it leaves drafts for review.
+* **Safe by construction** — every write runs as the signed-in WordPress user, never exceeding their permissions, and is recorded under **More → Agent Access**. Nothing is public, and with the switch off the write tools do not exist.
 
 **Write with AI in wp-admin — the built-in assistant (opt-in)**
 
@@ -50,7 +49,7 @@ By default it makes no outbound requests, collects no analytics and logs no IP a
 **Tell your team — and announce what you publish**
 
 * **Reports where you already look (opt-in)** — send Agentimus's reports to Telegram, Slack, Discord, a Google Sheet or any address of your own. Choose the moments that matter: a new finding, an unfamiliar bot, the weekly digest. Every service stays yours, and nothing is sent until you switch it on.
-* **Announce a new post (opt-in)** — Agentimus offers the words for X and LinkedIn; you approve them or edit them first. Each connection is an app you own, so the post comes from you, not from us.
+* **Announce a new post (opt-in)** — Agentimus offers the words for X and LinkedIn; you approve them or edit them first. Each connection is an app you own, so the post comes from you, not from us. A ledger shows what went out, what is queued and what failed, with the reason.
 
 **Control — who may use your content**
 
@@ -60,7 +59,7 @@ By default it makes no outbound requests, collects no analytics and logs no IP a
 
 **Visibility — who is reading you**
 
-* **Report** — what AI did on your site between any two dates: reads, visits from AI answers, and where you stand.
+* **Report** — what AI did on your site between any two dates: reads, visits from AI answers, and where you stand. Today, a week, or dates you pick; every block says how fresh its numbers are.
 * **Agent activity log** — which AI crawlers and agents actually fetch your content and endpoints (GPTBot, Claude, Perplexity, Googlebot, …), recorded first-party, with no IP logging by default.
 * **Activity to review** — a nav-bar queue surfaces clients worth a second look, with one-click **Block** or **Allow**. Nothing is blocked unless you say so.
 * **Request Log** — every recorded request, one row each — or grouped into visits, so an assistant answering a question stands apart from a crawl. Filter by client, endpoint, network, user-agent and date.
@@ -94,11 +93,11 @@ By default it makes no outbound requests, collects no analytics and logs no IP a
 
 * A one-screen score of how machine-readable your site is, with a plain-English checklist of what's enabled and what's still missing.
 * **Agent preview** — see the exact JSON-LD *and* Markdown an AI agent receives for the whole site or any page, then copy it. It shows what would ship even when the feature is off, and a matching preview sits in the post editor.
-* **Readability tips** — as you write, a panel flags what makes a page hard to read, section and quote: thin content, missing headings, no opening summary, a nav-heavy page, images without alt text. Editor-only — nothing shows to visitors.
+* **Readability tips** — as you write, a panel flags what makes a page hard to read, section and quote: thin content, missing headings, no opening summary, a nav-heavy page, images without alt text. Most of those serve search engines and screen readers just as much, and the panel says so. Editor-only — nothing shows to visitors.
 
 **Machine discovery (forward-looking)**
 
-The conventions the agent ecosystem is converging on, with identity, capabilities and APIs in one predictable place:
+Everything above is read by search engines and AI tools **today**. This part is forward-looking — the conventions the agent ecosystem is converging on, putting identity, capabilities and APIs in one predictable place:
 
 * **/.well-known/discovery.json** — an owner-curated document describing the site's identity, capabilities, APIs and agent cards. Other plugins declare themselves through one hook.
 * **/.well-known/agent-card.json** and **/.well-known/mcp.json** — an A2A agent card and an MCP manifest, generated for you.
@@ -207,7 +206,7 @@ Yes — as an opt-in, on WordPress 6.9 or newer. Turn on **Settings → Discover
 
 = Can an AI agent write to my site? =
 
-Only if you say so. You choose what agents may do, one level at a time: **Read** changes nothing, and **Write** adds the write tools: draft and edit posts and pages complete with categories, tags and a featured image (searched from your media library by title or alt text, or imported from a URL), change one passage of a page rather than replacing it, describe an image for screen readers and image search — the one in your library, or one sitting inside a page, which is a different fix because the page keeps its own copy of the words — set their AI topics and descriptions, and apply Readiness fixes (a fixed list of safe switches that can only turn documented features on, never loosen a protection). It can also organise categories, tags and media, and move one post at a time to the trash or back, never permanently. Even then, agents can't publish: they leave drafts and pending posts for your review, unless you tick the extra **Publish without your review**. Writes are held to the site’s own quality bar too: the write tools show agents the same readability rules the in-admin assistant drafts to, and every create or update returns the post’s AI-readability grade. Every write runs as the signed-in user — an agent can never do more than that user could in the editor: filing under existing categories, creating new ones, and uploading images each follow that user's own permissions — and every call is recorded under **More → Agent Access**, attributed to the key that made it.
+Only if you say so, twice. The MCP server starts read-only; a second switch — **Let connected agents write** — adds the write tools: draft and edit posts and pages complete with categories, tags and a featured image (searched from your media library by title or alt text, or imported from a URL), change one passage of a page rather than replacing it, describe an image for screen readers and image search — the one in your library, or one sitting inside a page, which is a different fix because the page keeps its own copy of the words — set their AI topics and descriptions, and apply Readiness fixes (a fixed list of safe switches that can only turn documented features on, never loosen a protection). Even then, agents can't publish: they leave drafts and pending posts for your review, unless you flip a third switch that allows going live. Writes are held to the site’s own quality bar too: the write tools show agents the same readability rules the in-admin assistant drafts to, and every create or update returns the post’s AI-readability grade. Every write runs as the signed-in user — an agent can never do more than that user could in the editor: filing under existing categories, creating new ones, and uploading images each follow that user's own permissions — and every call is recorded under **More → Agent Access**, attributed to the key that made it.
 
 = Can AI help me write the description, topics and fixes? =
 
@@ -215,7 +214,7 @@ Yes, if you're on WordPress 7.0 and have set up an AI provider under Settings �
 
 = Can AI write a whole post for me? =
 
-Yes — the writing assistant (the spark button on Agentimus's own screens) turns a described idea into a complete draft. It proposes an outline you can edit first, then writes the title, body, AI description and topics with suggested categories and tags, and shows you everything before a single thing is saved. **Create draft** opens the post in the editor, where image placeholders arrive with their alt text ready — fill them from your library, or generate them with AI. Revising an existing post happens in the editor instead, where **Ask AI** works at three scopes: the block you are in, several blocks you select, or the whole post — the last returning a list of proposed edits, each with its reason, that you accept or reject one at a time. It needs agents set to **Write** and an AI provider under Settings → AI, and it never publishes: drafts and pending review only.
+Yes — the writing assistant (the spark button on Agentimus's own screens) turns a described idea into a complete draft. It proposes an outline you can edit first, then writes the title, body, AI description and topics with suggested categories and tags, and shows you everything before a single thing is saved. **Create draft** opens the post in the editor, where image placeholders arrive with their alt text ready — fill them from your library, or generate them with AI. Revising an existing post happens in the editor instead, where **Ask AI** works at three scopes: the block you are in, several blocks you select, or the whole post — the last returning a list of proposed edits, each with its reason, that you accept or reject one at a time. It needs the **Let connected agents write** switch on and an AI provider under Settings → AI, and it never publishes: drafts and pending review only.
 
 = Do citation checks use the AI provider I set up in WordPress? =
 
@@ -247,7 +246,7 @@ Yes. The discovery document implements the **WP_Discovery Protocol**, an openly-
 
 = Does Agentimus store IP addresses? =
 
-Not by default. The agent-activity log records who fetched your endpoints and pages with no IP addresses at all. One opt-in setting — *Store IP addresses for flagged clients* — records the IP only of clients flagged as impersonating or spoofed crawlers (never ordinary traffic), so you can block them at your host or CDN. When on, those IPs are personal data: stored on your own site only, kept for a short retention period, cleared when you clear the activity log, and deleted if you turn the setting back off. Nothing is ever sent off your server. If you enable it, disclose it in your privacy policy (Agentimus adds suggested text at Settings → Privacy).
+Not by default. The agent-activity log records who fetched your endpoints with no IP addresses at all. One opt-in setting — *Store IP addresses for flagged clients* — records the IP only of clients flagged as impersonating or spoofed crawlers (never ordinary traffic), so you can block them at your host or CDN. When on, those IPs are personal data: stored on your own site only, kept for a short retention period, cleared when you clear the activity log, and deleted if you turn the setting back off. Nothing is ever sent off your server. If you enable it, disclose it in your privacy policy (Agentimus adds suggested text at Settings → Privacy).
 
 = Is the admin interface built from source I can inspect? =
 
@@ -261,7 +260,7 @@ Yes — there is no minified-only code. Everything in `assets/` is built from so
 4. Readiness report — a plain-English pass/warn/fail checklist of what's enabled and what's still missing, grouped by rung, each row carrying its own fix in the site's own words. Buttons at the top preview your site the way an agent sees it, re-run every check live, and scan for files that shouldn't be public. Beneath the checklist your content is summarised rather than listed: how many pieces are graded, how many carry something worth fixing, and which issue is the most common — with a way in page by page, a way in by issue, and the set-aside list of everything you have deliberately left out of the score.
 5. Crawler policy & bot identity — declare your content-usage signals, block scanners and scrapers by name, turn away spoofed traffic, and verify bots against what each operator publishes: reverse DNS for the search engines, published IP ranges for GPTBot and PerplexityBot. The verified-bots registry is yours to edit.
 6. Request Log — every visit a machine made to your site, in one filterable table: which crawler or AI assistant it was, what it fetched — your own pages included, not just the AI files — and whether it was served or turned away. Narrow by client, address, verification verdict, signature, User-Agent or date. A Status column carries one honest mark per request — verified, signed, spoofed, forged, refused or unchecked. Your readers are never logged here.
-7. MCP server — one choice runs a Model Context Protocol server on your own site. Your server address leads: give it to an assistant and it asks you for approval — no keys to paste — and every approved assistant is listed with its scope, its last call and its own Disconnect. Above it, the access choice: Off, Read or Write, with extras such as publishing without your review.
+7. MCP server — one switch runs a Model Context Protocol server on your own site. Your server address leads: give it to an assistant and it asks you for approval — no keys to paste — and every approved assistant is listed with its scope, its last call and its own Disconnect. Above it, the trust ladder: a second switch lets agents write, a third decides whether they may publish or only leave drafts.
 8. Data sources — the outside services Agentimus reads from, all optional, each with one key held on your own server and no third-party proxy: Cloudflare for what the edge answered or blocked before your server saw it (and, with an optional extra permission, clearing its cache when you publish), Google Search Console for classic search and index coverage — with Analytics alongside it, on that same key, if you want visitor numbers too — and Bing Webmaster Tools, which can also announce every change you publish through IndexNow. Numbers land in your own database, so your history outlives each service's own reporting window.
 9. Visibility → Citations, set up — the opt-in check that asks ChatGPT, Perplexity, Gemini and Claude whether they mention and link each brand, product or person you track. Name the thing, say what kind of thing it is, name the rivals it competes with, and write the questions a real person would type — or have them suggested. Then switch on the assistants that should answer them: each runs on your own API key, kept on your own server and used for nothing but your checks, because a citation check is graded on the sources an assistant actually cited and WordPress's shared connector hands back the answer text without them. Choose how often the checks run and how long the history is kept. Results land on the tab beside this one: seen-in-answers and linked-your-site rates, rank against each item's own rivals, and question-by-question answers with the sources each engine cited.
 10. Discovery — everything your site offers AI assistants, in one place and in plain words: the things assistants can read, the things they can do, and what each of those rows actually allows. Beneath them the MCP connection, and every well-known document your site serves with its live status and one line saying what it is for — so none of it is a filename you have to go and look up. Any registration problem is listed with a plain-English fix.
@@ -279,7 +278,7 @@ Agentimus makes no outbound requests by default: no remote scripts, fonts or ana
 
 **Every outbound feature is opt-in and off by default.**
 
-**Data sources & IndexNow:** connecting Cloudflare, Google Search Console or Bing Webmaster Tools polls that service with your own key. An optional switch adds names of clients you block to a Cloudflare rule. The optional IndexNow switch announces changed and removed URLs to search engines via api.indexnow.org (https://www.indexnow.org/) — only the changed URL list is sent.
+**Data sources & IndexNow:** connecting Cloudflare, Google Search Console or Bing Webmaster Tools polls that service with your own key. The optional IndexNow switch announces published and removed URLs to search engines via api.indexnow.org (https://www.indexnow.org/) — only the changed URL list is sent.
 
 **Verify bot identities** makes DNS lookups and, once a day, downloads the IP-range files bot operators publish to verify their crawlers (Google, Microsoft, DuckDuckGo, Apple, OpenAI, Perplexity — or a URL you add yourself). Only those files are fetched; nothing about your site is sent.
 
@@ -298,126 +297,6 @@ The same setting verifies **Web Bot Auth** signatures — the standard where an 
 URL-like strings in the plugin's output are labels, not requests — the discovery documents' `$schema` value names the format (never fetched), and the `example.com` URLs in `examples/` are documentation placeholders.
 
 == Changelog ==
-
-= 1.57.3 =
-* New: a split search between pages you mean to keep separate, such as a budget list and a premium list that both show for the bare phrase, can be marked "Different on purpose". It stops being a finding, the pages and their numbers stay as they are, and it comes back if another page joins the split. The groups are listed under Kept apart, with Undo. AI agents get the same choice as the keep-pages-apart tool.
-* Changed: Never publish jobs that change something now also keeps Agentimus's own tools that change something off the public tool list. Signed-in assistants still see every tool they may run.
-* Fixed: allowing a crawler also let in anyone using its name. With Verify bot identities and Auto-deny spoofed crawlers on, a visit that claims a crawler you allowed but fails that crawler's identity check is now refused, the same as a fake of a crawler you never allowed. The real crawler still gets in, a check that can't decide still serves the visit, and allowed names that can't be checked work as before.
-* Fixed: the Abilities screen listed WordPress's own abilities under the name "core", on a card titled for plugins. They are now named WordPress, and the card says it covers WordPress and plugins.
-* Fixed: with the public tool list on, Discovery still said your public file listed no tools because every job needs a sign-in. It now shows the tools your files name, and says only running one needs a sign-in. WordPress's own jobs are named WordPress there too.
-* Fixed: saving Settings from a page opened earlier could undo a page set aside, a search set aside or pages kept apart. Those lists now change only through their own buttons.
-
-= 1.57.2 =
-* Fixed: IndexNow told search engines about a page only when the post itself was saved. A description, search title or cover image changed on its own, new alt text on a cover image, or an edited category or tag changed what search engines read without telling them. Each now announces its page: for alt text, every published post that uses the image as its cover. Drafts still send nothing.
-* Fixed: the change feed could list your homepage as deleted. Permanently deleting a draft that was never published recorded it at the site's home address, or at a leftover "__trashed" address. Only posts that were live are listed as deleted now, and the wrong entries already stored stop showing at once.
-
-= 1.57.1 =
-* Fixed: when the same pages split more than one search, such as a word and its plural, Findings showed an identical row for each search. They are now one finding that lists every search. Searches are still listed as the search engine reported them.
-
-= 1.57.0 =
-* New: Connect an assistant, a four-step guide on the MCP Server card. Pick your app, follow its steps, approve, and the guide moves on by itself once the app has signed in.
-* New: each connection has its own access. Allow gives everything your settings allow agents; Allow less lets you untick what it should not do. Change access on each row changes it later. Existing connections keep what they had.
-* New: Pause and Resume on each connection. A paused assistant keeps its key, but every call is refused until you resume it, with no new approval.
-* New: an optional limit on calls per minute for each connection, off by default. Over it, the assistant is told how long to wait.
-* New: skills, under More → Skills. A skill is your steps for a job, in plain text. Agents are told to read the skills that fit before a task. A skill an agent saves waits off until you turn it on, and an agent can never change yours.
-* New: other plugins' abilities, under More → Abilities. Turn them on one by one; every ability starts off, new ones too. At the Read level only read-only abilities run.
-* New: four read tools for agents: the site's basic facts, Site Health, waiting updates, and comments (no email or IP address).
-* New: agents and MCP directories can see your tool list before they connect. Using a tool still needs your approval or a key. Turn it off at the top of the MCP Server card.
-* Security: during every agent call, some things stay off whatever the login: editing plugin or theme files, WordPress updates, users and application passwords, the site address, secret keys and admin email, and turning off or deleting Agentimus. Agents may install plugins and themes only from WordPress.org.
-* Security: with the tool list shown before sign-in, the write tools carried your content guidelines to anyone. Your guidelines and skills now reach only a signed-in agent.
-* Fixed: on a site whose security header limits where forms may send the browser, approving an assistant never finished. It now does.
-* Fixed: an assistant you disconnected could never ask to connect again, though the dialog said it could. It now can.
-* Fixed: on sites with WordPress's plain permalinks, the approval page showed the home page, so no assistant could connect, and screens with filters, such as the Request Log, said "No route was found". Both work now.
-* Fixed: deleting the plugin now also removes saved skills, the Abilities switches, and a few settings and scheduled jobs that earlier versions left behind.
-
-= 1.56.0 =
-* New: agents can see what is not live. A new tool lists drafts, pending, scheduled and trashed items.
-* New: agents can schedule a post. Send a go-live time when creating or updating it. This needs the extra "Publish without your review", because nobody checks the post at that moment. A live post can't be scheduled, because that would take it offline.
-* New: agents can create, rename, describe and move categories and tags. Renaming keeps the address. They can't delete or merge terms, and a name already in use is refused.
-* New: agents can add an image to the media library from a URL, and edit an item's title, caption and description. Only JPG, PNG, GIF and WebP within your upload limit. SVG is refused because it can carry a script.
-* New: agents can move a post or page to the trash and restore it, one at a time. Trash is limited to 10 an hour across the site, and never the homepage or blog page. Nothing is deleted for good, and a restored item comes back as a draft.
-* Changed: the MCP Server card now asks one question, "What can agents do on this site?": Off, Read or Write, plus three extras. Choosing Write adds the new tools above. If your agents could already write, nothing changes until you pick a level, and the card shows this as "Older setup".
-* Changed: risky choices now ask first: allowing publishing, turning agents off, and moving to Read when extras are on.
-* Changed: clicking the rating stars in the footer now ends the rating ask, and the footer then says "Thank you for using Agentimus."
-* Fixed: when an agent published a scheduled post, the post stayed scheduled. It now goes live.
-
-= 1.55.0 =
-* New: block bots at Cloudflare, off by default. Agentimus's own block covers only your AI files. With this switch on and the Zone WAF: Edit permission on your token, blocking from the review queue also adds the client to one Cloudflare rule, which challenges it on every page. It uses one of your custom rules and never changes your others.
-* New: a name goes to Cloudflare only after checks, because a user agent alone proves little. It must be the client's own product name, and the rule must catch nothing else in your log or at Cloudflare. Your own services, search engines and clients you allowed are refused, and the screen says why. The rule skips bots Cloudflare has verified and always lets through robots.txt and certificate checks.
-* New: Client Decisions shows where each blocked client stands, and blocks earlier ones at Cloudflare one at a time or all that pass. Nothing is sent by itself. Unblocking removes a client from both places; turning the switch off, disconnecting or deleting the plugin removes the rule.
-* Fixed: a confirmation asked from inside another dialog now opens on top of it.
-
-= 1.54.1 =
-* Fixed: Reset All said every setting returns to its default, without saying that your keys and connections stay: Cloudflare, Bing and Google keys, AI provider keys, your Telegram bot, your MCP token and approved assistants. The dialog now says so. What the reset does has not changed.
-
-= 1.54.0 =
-* Security: an agent can no longer store markup that runs in a reader's browser. Even under an administrator's login, scripts, event handlers, javascript: links, iframes, style elements and SVG are refused and nothing is saved. Markup you added yourself stays, and agent edits leave it in place. Application passwords can still reach WordPress's own REST API.
-* Security: the bundled MCP Adapter moves to 0.6.2, for its fix that limits how much a connecting client can store.
-* New: "Let agents change settings", off by default. An assistant can change what your site publishes for AI and your public identity through a fixed list, and add citation products and questions. It can't reach connections, keys, agent switches, blocking, logs or email, and it can't remove a product or question. Each change shows its before and after in Agent Access.
-* New: "Let agents refresh data and purge the cache", off by default. An assistant can fetch fresh numbers from Cloudflare, Bing and Google, and empty your Cloudflare cache, within hourly limits. It never runs a Google index sweep.
-* New MCP read tools: read-settings, check-focus (test a page against any search, or a draft, before saving), read-citation-products and suggest-citation-questions. None of them spends anything.
-* New MCP write tool: set-aside-search-page. review-client can now also undo an ignore.
-* Fixed: setting a page aside from the search list could save values another plugin only adds on read.
-* Fixed: stopping Google Analytics said its stored numbers stay, while they are removed. The dialog now says so.
-
-= 1.53.7 =
-* Fixed: the Who Reached Your Site card said machines "fetched your agent files" while its number also counted ordinary pages. It now says "requests to your site" and shows the two apart, for example "9,417 pages · 2,720 agent files".
-* Fixed: with page logging switched off, the note under that card said "agent files only" while page reads from the last 30 days were still in the count. It follows what the count holds now.
-* Changed: the MCP audience tool returns pages and agent files as separate numbers, and its description no longer says ordinary pages are left out.
-
-= 1.53.6 =
-* Fixed: on a site installed in a subfolder, such as example.com/blog, llms.txt, llms-full.txt, the .md pages, the sitemap and the IndexNow key file all answered "not found". They answer at the subfolder's address now.
-* Fixed: /.well-known/agent-skills/index.json follows the Agent Skills discovery format. It lists the site's own SKILL.md with its checksum, and no longer answers "not found" on a site with no plugin skills. For developers: the agentimus_agent_skills filter now takes entries in that format.
-* Changed: the score's fifth rung is called Mentioned, because it measures how often AI names you. Its note also says how many of those answers linked to your site.
-* Fixed: a citation run stops asking an engine that refused your key or ran out of quota, instead of paying for the same refusal on every question. The other engines keep going.
-* Fixed: a citation run you started yourself was reported as a scheduled one, so your connected channels announced your own clicks.
-* Fixed: the MCP connection test said "Sign-in accepted" when the site answered with an error or a login page.
-* Fixed: on plain permalinks ("?p=123"), the change feed, a page's markdown link and the preview pointed to .md addresses that cannot work, and llms.txt told agents to append .md. Neither happens there now.
-* Fixed: category and topic names with an ampersand read "&amp;" in the structured data and the .md pages.
-* Fixed: "console opened" on the Google index card, and "Set this aside" on a worklist row, no longer stay changed when the save fails.
-
-= 1.53.5 =
-* Fixed: Recent Requests counted its 50 before grouping, so one busy crawler could fill the card — 47 of the 50 on one site — and push every other client off it. Repeat hits are grouped first now: up to 50 rows, each with its count.
-* Fixed: the At Cloudflare panel showed every blocked request as Cloudflare blocking the crawler. Requests for files no reader asks for, such as a .env or a .git folder, are scanners using a crawler's name. The panel counts them apart, marks a crawler red only when Cloudflare turned away one you allow, and "still knocking?" counts a blocked crawler's own requests.
-* Changed: a client in the review queue only because it was busy in the last hour reads "High volume · this hour", and leaves once it slows down.
-* Fixed: Bun, Deno and undici are named Script/tool, like curl. A crawler whose user-agent carries a "+https://" contact link is named by the name it gives, not "Browser", and connected assistants see the same names as the review queue.
-* Fixed: the Audience card said "agent files only" while it also counted page reads.
-* Fixed: the Google Index card could read "105 checked of 104" when a tag page was on its watchlist.
-* Fixed: the Optimized note said "all" of your published pages while the ones you set aside were left out.
-* Changed: more space between each screen's title and its description.
-
-= 1.53.4 =
-* Changed: the Report screen is laid out by what it has to show. AI reads takes the full width, with the crawlers that read you in two columns. Visits from AI, What acted here, Citations and In search share one panel, one line each, so a quiet day no longer leaves tall empty cards; a busy line names its top three. The Readiness score card has left the Report: it reads the same whatever days you pick, and the card beside the screen already shows it.
-* Changed: "What acted here" names the latest action and what it came in with, not only how many there were.
-* Security: a connection key, or an approved assistant's access token, was honoured on WordPress addresses outside the REST API — admin-ajax.php, admin-post.php, wp-login.php — whenever the address named the MCP endpoint. No REST request was made there, so the check that holds a key to the MCP endpoint never ran, and the key acted with its owner's full rights, a read-only key included. Found in an internal review. A key now counts only on a request WordPress can route to its REST API, and a path counts only under the REST prefix. Exploiting it needed the MCP server switched on and a valid key or approved grant in hand.
-* Fixed: on a site behind a proxy or load balancer other than Cloudflare, real search and AI crawlers could be recorded as impostors — flagged for review, alerted on, and refused if you block impostors. An address that can only belong to the proxy is now "not checked", never "fake". An IPv4 address written in IPv6 form is also read as IPv4, so Cloudflare's and the crawlers' address lists match it again.
-* Fixed: an announcement queued or cancelled while another one was being sent could be lost, or go out after you cancelled it. Alerts raised during a delivery could be dropped the same way.
-* Fixed: unpublishing a post, making it private, trashing it or changing its address left the old page and its .md copy in Cloudflare's cache until they expired. The old address is purged now.
-* Fixed: when another plugin's error broke your site's replies, screens showed the browser's own words, such as "Unexpected end of JSON input". They now say what happened in plain words. A setting whose save could not be confirmed is no longer switched back as if it had failed; the screen asks you to reload instead.
-* Fixed: Google Analytics stopped refreshing whenever Search Console could not be read, with no error shown. Each one refreshes on its own now.
-* Fixed: the flood limit on the referral beacon never reset under steady traffic, and dropped real visits from AI answers.
-* Fixed: share drafts for X, Facebook and LinkedIn could carry HTML codes such as "&#038;" and "&nbsp;".
-* Fixed: with the Identity name left blank, llms.txt was headed with the site's address and discovery.json gave no name. Both use the site's name now.
-* Fixed: six PHP 8.4 deprecation notices, and a warning logged on every check of the addresses your site advertises.
-
-= 1.53.3 =
-* Fixed: a word and its plural are now always read as the same word. "Perfumes" was read as "perfum" while "perfume" stayed "perfume", so a page that said "perfume" was listed as not answering a search for "perfumes". The same was true of "theme" and "themes", "image" and "images", and "category" and "categories". "Themes" was also read as "them", so a page could count as answering a search it does not.
-* Fixed: a word ending in "-ing" or "-ed" now matches the same word ending in "e", in either direction: "changing" and "change", "updating" and "update", "writing" and "write".
-* Fixed: a shortcode the page did not render, such as "[woocommerce_my_account]", was read as words, so a page holding only that tag could count as answering "my account". Shortcode tags are no longer read as text.
-* Changed: the Visitors screen's "Everyone Who Visited" card says what its numbers mean. It now explains that "people" is who came and "visits" is how many times they came, shows visits per person under the visits, and says that Google Analytics counts each browser as a person. It also says "new" and "had visited before" instead of "first-timers" and "came back", and "stayed 10+ seconds or opened another page" instead of "stayed to read", which is what Google actually measures.
-* Fixed: when Google Analytics stopped updating, the Visitors cards kept their "Last 30 days" tag and only said the numbers were "over two days old". They now show the dates the numbers really cover and when they were last updated.
-* Fixed: a page waiting on Google showed "since" a date, which read as the day its work was finished. The date is when the page joined the list, and it now says so.
-* Note: your site reads its pages again once after updating.
-
-= 1.53.2 =
-* Fixed: words written with a hyphen or an underscore, such as "AI-discovery" or "the_excerpt", now count as the words inside them, and a version such as "5.5.0" or "5.5.x" counts as "5.5". Pages that answered their search in plain words were listed in Your Content as not answering it. A search still needs its whole word: a page that only says "json" does not answer "json-ld".
-* Changed: "pages are one push from page one" now says what each page still lacks: a paragraph that answers the search, the searched words in its title, or a link from another of your posts. It used to give the same two tips every time, even to pages that had done both.
-* Fixed: the same finding counted only the three searches listed for each page, so its searches, impressions and visits were too low. It now counts every search the pages are found for.
-* Note: your site reads its pages again once after updating, so pages that were wrongly listed leave Your Content by themselves.
-
-= 1.53.1 =
-* Fixed: posts written in the classic editor were marked as not answering searches they plainly answer. WordPress adds a classic post's paragraphs only when it shows the page, and the search check read the post as stored, so it found no text to look in. It now reads the post the way your visitors see it.
-* Note: your site reads its pages again once after updating, so classic posts that were wrongly listed in Your Content leave the list by themselves.
 
 = 1.53.0 =
 * New: traffic for each post and page, in Your Content. Each row shows its bot reads, readers from AI and search clicks, and a new menu orders the list by any of them, so a busy page that needs work comes to the top. Open a row to see who came: a day-by-day chart of bot reads and readers from AI, each bot with its count, when it last read the page and whether it was verified, each AI assistant that sent readers, and the searches that brought people from your search engine. Proven fake bots, refused requests, scripts and command-line tools, and requests from WordPress sites (your own included) are not counted as bot reads; the page says how many were left out. Traffic logged before this update is matched to its pages in the background, and the screen says so until that is done.
@@ -459,54 +338,74 @@ URL-like strings in the plugin's output are labels, not requests — the discove
 * Changed: read-edge-traffic reports a `served` count for each crawler: the requests that received a page, not counting robots.txt.
 * Fixed: asked about a single day, the Cloudflare warnings read "in the last 1 days" and then repeated the day's count. They now say "in the last day", once.
 
-The most recent releases are listed here, back to 1.51.5. Every earlier one, back to 1.22.0, is kept in the full history in the same detail: https://github.com/heera/agentimus/blob/main/CHANGELOG.md
+= 1.51.4 =
+* Fixed: the Request Log could warn that Cloudflare was blocking an AI company your policy allows when it was really stopping impostors using that company's name. The warning checks the blocked requests against the company's own published addresses and steps down to a note when they all come from somewhere else, but it needed at least ten fakes from the last day, so as an impersonation campaign faded, the warning came back on its last few requests. Once every request blocked that day is proven fake, the warning now steps down however few there were.
+* Fixed: a crawler you block on purpose (on your own block list, or a training crawler while your robots.txt says ai-train=no) could still shape a Cloudflare warning about its company. Its blocks set the day the warning said it started, and its requests were counted in the impostor check. Both now leave it out, as the warning itself always did.
+* Changed: Cloudflare warnings and the training notice say how many requests fell in the last day, instead of "some".
+* Fixed: the impostor note wore a "Not enforced" badge, although Cloudflare is stopping those requests. It is now badged "Impostors", on the Request Log and in Settings, and its Findings row counts "requests proven fake" instead of "confirmed impostors".
+
+= 1.51.3 =
+* Fixed: a real search crawler could be flagged as a fake on every visit. The identity check asked for an address name that not every operator publishes, and a crawler run from cloud addresses has none, so its operator's own published address list was never read. An address the operator's own list names now counts as genuine, even when the name lookup says no, and a crawler whose operator publishes only a list is checked against that list alone. A list that is out of date, missing or silent never clears a failed check. If a crawler is still flagged in your review queue, re-check it to clear the old flag.
+* Fixed: in the review queue, a fake crawler using a real crawler's exact name borrowed the real one's traffic. Two failed requests beside hundreds of genuine visits were marked "High volume" and sorted above a much larger impersonation, and ignoring such a row did not stick while the real crawler kept visiting. A row caught faking is now weighed on its own failed requests only: for the badge, for its place in the list, and for when an ignored row comes back.
+
+= 1.51.2 =
+* Fixed: a page your own site redirects — a retired page folded into the homepage, say — was filed by the Google Index card under "Google chose a different address", the harshest heading, with a line that blamed Google for an address your site picked. Google's own wording for it is "Page with redirect", and it now has its own group, "Sent elsewhere by this site", whose row names where the page goes. It still counts, the way a page you block on purpose does; nothing is hidden.
+* Fixed: asking the Google Index tool about a page the daily check had not reached yet answered with an error instead of "not checked yet" — the tool's own output rules did not allow an empty row. An assistant asking about a brand-new page now gets the honest answer.
+* New: the share card names your X account. X already builds a link preview from the Open Graph tags, image included, whether or not you have connected X to Agentimus. When you have, the card also carries a twitter:site tag with the connected account, so the preview is attributed to you. Nothing is guessed when X is not connected.
+
+= 1.51.1 =
+* Security: a connection key, or an approved assistant's access token, was accepted on two neighbouring admin routes and not only at the MCP endpoint it was issued for — the check matched the route by prefix, and the route that creates keys starts with the same letters. In WordPress's plain ?rest_route= form that seated the key as the administrator who created it, and one request could mint a write key from a read-only one whenever agent writes were on. Reported by Ananda Dhakal of Patchstack. The route is now matched exactly in every form WordPress accepts, and a second check holds every plugin credential to the route WordPress actually dispatched, refusing it anywhere else. If you are not sure who holds a read-only key, create a new one; that retires the old one.
+
+= 1.51.0 =
+* New: every long list turns the same way now — the Request Log, Agent Access, the content worklist and the Google Index card all carry one numbered pager, with a constant seven slots so the strip never changes width and a button never shifts under your pointer between clicks. The Request Log's Network column joins the sortable ones, and its refresh button no longer quietly resets you to page one.
+* Improved: one language for links across the plugin. A link inside a sentence wears a quiet underline, because colour cannot be the only thing that says "clickable" when a status word can paint the identical colour beside it. A jump to another screen ends in a small drawn chevron; a button that acts in place — Refresh, Purge edge cache, Re-check — answers your pointer with a soft highlight instead of an underline promising a destination it does not have; and every link that leaves your site keeps its small outward arrow. The Search Console and Bing Webmaster links on the Visibility screens also stop wearing a blue no other part of the plugin uses.
+* Fixed: a description derived from a post's opening paragraph was cut wherever the word budget ran out — mid-clause, and at the length cap sometimes mid-word — and that line is served: the meta description, the structured data and the page's markdown twin all carry it. It now ends at a sentence boundary when whole sentences fit, and marks a genuine mid-cut honestly with an ellipsis when they cannot.
+* Fixed: editing a category or tag description never cleared that archive page at your CDN. A publish purges the pages it changes, but a term edit saves no post, so nothing fired and the edge kept serving the old archive for the rest of its cache life. The term's archive page is purged now, on edit and on delete.
+* Fixed: acting on a review-bell card — Ignore, Allow, Block or Re-check — made the Dashboard's "Who Reached Your Site" and "What Your Site Runs" cards flash back to their first-load loading state. The refreshed numbers an action returns now carry everything those cards read, the same payload the Dashboard itself is served.
+* Fixed: one refusal path recorded nothing — a proven impostor turned away at a .well-known document vanished from the Request Log while the same refusal at llms.txt was written down. Every refusal leaves its line now.
+
+= 1.50.1 =
+* Fixed: the "Put this away" link is gone from the Findings screen. Putting a suggestion away only moved it into a fold at the foot of the same list — a collapsible in disguise — and only one kind of row ever carried the control, so part of the list arrived offering to be dismissed while the rest did not. Every finding now simply stays in its list, anything you had put away comes back on its own, and a connected assistant no longer sees a put-away ledger either.
+* Improved: the Dashboard opens with its four small tiles, and the Today card now sits directly above the full-width cards it belongs with. The tile row used to sit between Today and everything else, cutting the run of cards in two.
+
+= 1.50.0 =
+* New: you can write your own robots.txt rules from the Crawler Policy card. A plain text box is appended to the end of the generated file, exactly as written — appended, never replacing, so an edit cannot break the Content-Signal line or the crawler blocks the plugin writes, and clearing the box is the whole reset. The live robots.txt is shown right above the box, fetched from your site exactly as a crawler receives it — which also honestly shows when a robots.txt file on disk or an SEO plugin owns the job instead (then the extra rules do not apply, and the box says so), and warns when your server wraps the file in an error code, which a strict crawler may ignore. Write your own Sitemap line and the plugin stops adding its own rather than printing two.
+* New: the review bell's cards now say why a visitor is unchecked, instead of one blank "not verified" covering every case. Each card names its own cause — identity checking is turned off, this bot cannot be checked because its operator publishes nothing to check against, its visits gave no clear answer yet, or it carries a real cryptographic signature from an operator this site does not know. Each cause reads differently on the card, so you can tell at a glance which unchecked rows are waiting for an answer and which will never have one — and the small info icon carries the full reason.
+* New: each recommendation on a review card is now a small labelled chip that names the kind of action it asks for — nothing left to do, one plugin setting, or a rule at your host or CDN — with the full advice shown on hover. Three cards used to read as three similar sentences; now you can see before reading a word that one asks nothing of you, one is a click in Settings, and one needs your hosting panel. The cards are several lines shorter, and on a proven impostor the genuine engine's verified traffic is counted right in the stats line so the fake never wears the real crawler's numbers.
+* New: the Client Decisions dialog opens each list with a plain notice saying what your decision actually reaches. A block is enforced at this plugin's machine files — llms.txt, the markdown pages, discovery — not across your whole site, and it is separate from robots.txt, which is only a request a bot may ignore. Trusting a client sends nothing to the bot and changes nothing in robots.txt. When blocking is switched off in Settings, the Blocked list says so instead of quietly presenting rules that are not being enforced. And a trusted client whose name is also on the robots.txt block list now says so on its row — trusted at the door but publicly asked to stay away can be exactly what you meant, but the two may only disagree out loud.
+* Fixed: the review panel could advise turning on "Verify bot identities" when it was already on — the nudge showed for any unchecked row that claimed a checkable bot, whether or not the setting was enabled. It now knows the setting's live state and only suggests what would actually change something. The same fault was in the forged-signature card, which could recommend "turn on blocking" while blocking was already on; it now says the next attempt will be refused automatically.
+* Fixed: a valid signature from an operator this plugin does not recognise displayed as "Passed" in a card's details, indistinguishable from a recognised operator's. Proof of identity is not a reason to trust someone: it now reads "Not confirmed", names the signer, and says the site cannot vouch for them.
+* Fixed: an entire explanation paragraph on review cards showed the "help" cursor as if it were hoverable — a style collision, and the question-mark cursor now appears only on the icons that actually carry a bubble.
+* Fixed: the readiness card said "Everything looks good" when its advisor simply had no setup step left to suggest — a verdict it could not make, since the Cited figure above it can sit at 38% with every setup box ticked. It now says what it measured: "Nothing left to set up."
+* Fixed: the Report's Citations card said "checks run on a schedule" to owners whose schedule is switched off. It now reads the schedule's real state: off means "a check runs only when you start one." And its "Open Citations" link landed on the Search tab; it now opens the Citations results it names.
+* Improved: the Client Decisions rows read cleanly — a known crawler's name is no longer printed twice, the decision verb no longer repeats the tab's own name on every row, columns line up, long names shorten instead of pushing the date out of line, and on a phone each client folds to two tidy lines with a proper thumb-sized button.
+* Improved: plain words on the undo buttons — "Stop trusting" and "Stop ignoring" replace the made-up "Un-trust" and "Un-ignore" — and the buttons look like buttons before you hover them, without turning red for what is a routine, reversible act.
+
+= 1.49.0 =
+* New: a warning that your CDN is blocking an AI company is now verified before it may keep saying so. Cloudflare counts crawlers by their User-Agent string, and anyone can wear one — on the site this was built for, a vulnerability scanner wore OpenAI's crawler name through a thousand blocked requests a day, and the warning read "Cloudflare is blocking OpenAI" about a company that never visited. While such a warning is live, the blocked traffic's source addresses are now checked hourly against what the company publishes. When everything checked proves to be an impostor, the warning stands down to a note that your edge is doing its job — nothing needs allowing. One verified request keeps the warning, and so does an inconclusive check: "could not say" is never read as "not them".
+* Improved: the demoted notice keeps everything the warning had — the date the blocking started, and your fold if you had made one — and it becomes a warning again by itself the moment verified traffic starts being refused.
+* Improved: a connected assistant reading the edge summary sees the same verdict: how many of the blocked requests proved to be the company, how many proved to be impostors, and how many could not be determined.
+
+= 1.48.0 =
+* New: the Request Log records what crawlers read on your pages, not only which AI files they fetched. Until now an AI crawler could read every article on the site and the log showed nothing but its llms.txt fetch. Only machines are recorded — your readers are never logged here, they are counted separately and without a User-Agent — and a switch in Settings turns the whole stream off if you would rather keep a longer history of the files alone. A page served from a CDN or a caching plugin never reaches WordPress, so on a cached site these are a floor rather than a total, and the screen says so.
+* New: a request that arrives cryptographically signed is recorded as signed even when the signature belongs to an operator this plugin does not recognise. The check was already running, and a valid signature from anyone other than Google or OpenAI proved who sent it and then left no trace at all — so the first company to sign your site would have been invisible. It is written down now, without granting anyone standing they have not earned: proof of identity is not a reason to trust someone.
+* New: a Signature filter on the Request Log, including "signed by anyone" — the question an owner asks first, and one no list of names can express, because you cannot pick the name of a company you have never seen. A connected assistant can ask the same question.
+* New: a conflict between your CDN and your own AI policy now appears on the Findings list, dated. A CDN in front of your site can turn an assistant away before the request reaches WordPress, and Agentimus could already see that happening — but only said so on the Request Log, so an owner found out by going and looking. One had been running for weeks unseen. It is a finding now, urgent when the edge is refusing an assistant your policy welcomes, and it carries the date it started rather than only the window it was measured over.
+* Improved: a CDN conflict says when it actually began, worked out from the hourly figures already kept rather than from the moment Agentimus first looked. Installing this feature today would otherwise date a problem that started last week to today. Where the figures cannot answer, the wording changes rather than the date being guessed at: "Started the 26th" when it was derived, "Running since at least the 30th" when it has held for as long as anything was kept, and "First seen today" when there is no history to read.
+* Fixed: the Findings list said "Nothing is blocking AI assistants" whenever every setup check passed. That is a promise it could not keep: the checks measure this plugin's own configuration, and an assistant can be turned away by a CDN sitting in front of the site with every one of them green. It now says what it actually checked — "All N setup checks pass" — and the conflict above it carries the rest.
+* Improved: the weekly email names any live conflict at your CDN, so the one channel that reaches you when you are not in wp-admin says it too.
+* Improved: the conflict notice on the Request Log folds now instead of hiding. Only your CDN changing its behaviour, or your own policy changing, actually ends a conflict — so the notice collapses to one line you can reopen, and the Findings list and the weekly email keep counting it while it lasts. A notice you had hidden before comes back collapsed, not gone.
+* Improved: the three small scripts the plugin adds to your pages are compressed when built, cutting them by about two thirds. Their source ships beside them, as it always has.
+* Fixed: the address filter above the Request Log offered internal names — "markdown", "rest:discovery" — while the table beside it showed the plain ones. One screen, one vocabulary now.
+* Fixed: a crawler could name your own site as its home page and have the plugin fetch you on its behalf, then record that as a visit. It never proved anything — of course your own front page answers — and it is refused outright now.
+* Fixed: where a fake crawler borrows a real engine's name, the review card blended their numbers — it could say the forgeries were seen five hours ago when that request was the real engine's verified visit and the last actual forgery was days old. The failing requests now carry their own count and dates, and the real engine's verified traffic is noted separately.
+* Fixed: a connected assistant's count of clients awaiting review included ones you had already blocked, so it could disagree with the bell in your admin bar; they read one count now. Each client it lists also carries the recorded IP addresses the review advice tells you to block.
+* Fixed: on some hosts — macOS, mainly — text in Cyrillic, Arabic, Greek or Devanagari was corrupted on its way into the search-coverage check, logging PHP warnings and letting a page that contains such text be marked as not answering a search it answers.
+* Improved: a post's structured data now carries its featured image. Machines reading the page's JSON-LD were told the headline, the author and the dates, but not the one picture the author chose for the piece — the field Google lists as recommended for articles. Emitted only when a featured image is set; nothing is borrowed from the body or the site identity to fill the gap.
+
+The most recent releases are listed here, back to 1.48.0. Every earlier one, back to 1.22.0, is kept in the full history in the same detail: https://github.com/heera/agentimus/blob/main/CHANGELOG.md
 
 == Upgrade Notice ==
-
-= 1.57.3 =
-Mark pages that are different on purpose so their shared search stops being a finding. A fake crawler using a name you allowed is now refused. With Never publish jobs that change something on, your public tool list now names only the tools that read.
-
-= 1.57.2 =
-IndexNow also announces description, title, cover-image, alt-text and category changes. The change feed no longer lists your homepage as deleted.
-
-= 1.57.1 =
-Findings shows the same pages splitting several searches once, not once per search.
-
-= 1.57.0 =
-A step-by-step guide to connect an assistant, access per connection, Pause, skills and other plugins' abilities. Firm limits on every agent call. Existing connections keep what they had.
-
-= 1.56.0 =
-Agents can now schedule posts, organise terms and media, and trash or restore posts. One simple choice sets what they may do. Nothing changes until you pick a level.
-
-= 1.55.0 =
-Block bots at Cloudflare from the review queue, with safety checks first. Off by default; nothing is sent until you turn it on.
-
-= 1.54.1 =
-The Reset All dialog now says that your keys and connections stay. Nothing else changes.
-
-= 1.54.0 =
-Security: agents can no longer store scripts in your pages, even as an administrator. Two new switches, both off, let agents change settings and refresh data.
-
-= 1.53.7 =
-The Machines number on the Dashboard says what it holds: pages and agent files, shown apart. No breaking changes.
-
-= 1.53.6 =
-Sites in a subfolder and on plain permalinks get working AI files and links. Citation runs stop asking an engine that refused your key. The score's Cited rung is now called Mentioned. Developers: the agentimus_agent_skills filter takes Agent Skills discovery entries. No other breaking changes.
-
-= 1.53.5 =
-One busy crawler no longer fills Recent Requests, and scanner probes no longer read as Cloudflare blocking AI crawlers. No breaking changes.
-
-= 1.53.4 =
-Security fix: a connection key or an approved assistant's access token was honoured outside the REST API when the address named the MCP endpoint. Real crawlers behind a non-Cloudflare proxy are no longer flagged as impostors. No breaking changes.
-
-= 1.53.3 =
-Singular and plural words, like "perfume" and "perfumes", now count as the same word. No breaking changes.
-
-= 1.53.2 =
-Pages with hyphenated words or version numbers are no longer marked as missing them, and the page-one finding names what is left to do. No breaking changes.
-
-= 1.53.1 =
-Classic-editor posts are no longer marked as missing words they contain. No breaking changes.
 
 = 1.53.0 =
 Shows each page's traffic in Your Content, adds a By page view to the Request Log and a Readers From AI column to your posts list. No breaking changes.

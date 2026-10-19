@@ -79,7 +79,7 @@ final class Anthropic extends Provider {
 		);
 
 		if ( isset( $result['error'] ) ) {
-			return $this->fail( $result['error'], $result['status'] ?? 0 );
+			return $this->fail( $result['error'] );
 		}
 
 		$json = $result['json'];

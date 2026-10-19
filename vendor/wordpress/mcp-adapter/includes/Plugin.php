@@ -13,9 +13,6 @@ namespace WP\MCP;
 
 use WP\MCP\Core\McpAdapter;
 
-// Exit if accessed directly.
-defined( 'ABSPATH' ) || exit;
-
 /**
  * Class - Plugin
  */
@@ -76,7 +73,7 @@ final class Plugin {
 				'admin_notices',
 				static function () {
 					wp_admin_notice(
-						__( 'MCP Adapter requires WordPress 6.9 or newer. The Abilities API is included in WordPress core.', 'mcp-adapter' ),
+						__( 'Abilities API not available (wp_register_ability function not found)', 'mcp-adapter' ),
 						array(
 							'type'    => 'error',
 							'dismiss' => false,

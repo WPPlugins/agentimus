@@ -266,27 +266,8 @@ final class AbilitiesApi {
 			return sprintf( __( 'Jobs from %s', 'agentimus' ), $label );
 		}
 
-		// "core" is WordPress itself, not a plugin slug to quote. The Abilities
-		// screen names it the same way ({@see \Agentimus\Abilities\OtherAbilities::group_title()}).
-		if ( 'core' === $namespace ) {
-			/* translators: %s: a plugin's own name for a group of jobs, e.g. "AIOSEO — Posts". */
-			return sprintf( __( 'Jobs from %s', 'agentimus' ), __( 'WordPress', 'agentimus' ) );
-		}
-
 		/* translators: %s: the namespace a plugin registered its jobs under, e.g. woocommerce. */
 		return sprintf( __( 'Jobs from “%s”', 'agentimus' ), $namespace );
-	}
-
-	/**
-	 * A plugin's own name for a group of abilities, or '' when there is no single
-	 * honest one (see shared_category_label). Used by the Abilities screen.
-	 *
-	 * @param string $namespace The name prefix the abilities share.
-	 * @param array  $items     Each {name, ability}.
-	 * @return string
-	 */
-	public static function plugin_label( $namespace, $items ) {
-		return self::shared_category_label( $namespace, $items );
 	}
 
 	/**

@@ -161,9 +161,8 @@ final class McpPrompt implements McpComponentInterface {
 			$prompt_data['title'] = $config['title'];
 		}
 
-		$prompt_meta = McpValidator::normalize_meta( $config['meta'] ?? null );
-		if ( null !== $prompt_meta ) {
-			$prompt_data['_meta'] = $prompt_meta;
+		if ( isset( $config['meta'] ) && is_array( $config['meta'] ) && ! empty( $config['meta'] ) ) {
+			$prompt_data['_meta'] = $config['meta'];
 		}
 
 		if ( null !== $valid_icons ) {

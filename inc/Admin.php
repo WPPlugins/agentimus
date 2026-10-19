@@ -306,19 +306,15 @@ final class Admin {
 			return $text;
 		}
 
-		$name = '<strong>' . esc_html__( 'Agentimus', 'agentimus' ) . '</strong>';
-
-		// Once the review ask has been answered for good (the Dashboard's prompt,
-		// or a click on the stars below), this line stops asking too. "Never asks
-		// again" holds everywhere, and the plugin keeps its name in its own footer.
+		// Once the Dashboard's review ask has been answered for good, this line
+		// stops asking too — "never asks again" holds everywhere, and someone
+		// who already reviewed isn't asked on every screen forever. Core's
+		// default footer text stands in.
 		if ( Review::closed() ) {
-			return sprintf(
-				/* translators: %s: plugin name (bold). */
-				__( 'Thank you for using %s.', 'agentimus' ),
-				$name
-			);
+			return $text;
 		}
 
+		$name  = '<strong>' . esc_html__( 'Agentimus', 'agentimus' ) . '</strong>';
 		$stars = sprintf(
 			'<a href="%1$s" target="_blank" rel="noopener" aria-label="%2$s" class="agentimus-rating-link">&#9733;&#9733;&#9733;&#9733;&#9733;</a>',
 			esc_url( 'https://wordpress.org/support/plugin/agentimus/reviews/?rate=5#new-post' ),
@@ -1001,24 +997,20 @@ final class Admin {
 				// ⭐ 1.53.0 is three new things and no fixes row: traffic for each
 				// page, the By page view, and the posts-list column. "Readers from
 				// AI" is the name for people an AI sent, everywhere — never "visits".
-				// ⭐ 1.53.1 is one fix, so ONE row: classic-editor posts were
-				// flagged for searches they answer, and leave the list on their own.
-				// ⭐ ONLY THIS RELEASE'S ROWS — his call, 2026-10-30, ending the run of
-				// releases that kept the older rows (1.53.2 to 1.53.6, 13 rows by the end,
-				// for a one-fix release). Older news is under "Older releases" in the
-				// dialog, read from the changelog.
-				// ⭐ 1.57.3 is one new thing and one fix, so TWO rows: pages kept apart
-				// on purpose, and an allowed name no longer lets in a fake that fails
-				// the identity check. Names no bot (his rule).
 				array(
-					'icon'  => 'search',
-					'title' => 'Pages That Are Different On Purpose',
-					'text'  => 'When two pages you meant to keep separate share a search, like a budget list and a premium list, mark them Different on purpose and the split stops being a finding.',
+					'icon'  => 'page',
+					'title' => 'Traffic For Each Page',
+					'text'  => 'Open any row in Your Content to see who came: the bots that read it, the readers AI sent you, and the searches that found it. The list can be sorted by any of them.',
 				),
 				array(
-					'icon'  => 'shield',
-					'title' => 'Allowed Names Can’t Be Borrowed',
-					'text'  => 'A crawler you allowed still gets in. A visit that only borrows its name and fails the identity check is now turned away, like any other fake.',
+					'icon'  => 'clock',
+					'title' => 'Your Pages, Most Read First',
+					'text'  => 'The Request Log has a new By page view: your posts and pages, the most read first. Click one to see each read with its time.',
+				),
+				array(
+					'icon'  => 'link',
+					'title' => 'Readers From AI Column',
+					'text'  => 'Your Posts and Pages lists have a sortable Readers From AI column, so the posts AI sends people to rise to the top.',
 				),
 			),
 		);
