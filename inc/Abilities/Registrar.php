@@ -79,6 +79,8 @@ use Agentimus\Google\Settings as GoogleSettings;
 use Agentimus\Google\Index as GoogleIndex;
 use Agentimus\Worklist;
 use Agentimus\Seo;
+use Agentimus\Focus;
+use Agentimus\Search\Coverage;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -94,7 +96,15 @@ final class Registrar {
 	 * so renaming one here still fails a test instead of silently changing the
 	 * public tool name.
 	 */
-	const WRITE_SLUGS = array( 'create-content', 'update-content', 'edit-content', 'describe-image', 'describe-content-image', 'write-description', 'write-topics', 'write-search-fields', 'apply-fix', 'set-aside-page', 'dismiss-search', 'retry-announcement', 'review-client', 'recheck-client' );
+	const WRITE_SLUGS = array( 'create-content', 'update-content', 'edit-content', 'describe-image', 'describe-content-image', 'write-description', 'write-topics', 'write-search-fields', 'apply-fix', 'set-aside-page', 'dismiss-search', 'retry-announcement', 'review-client', 'recheck-client', 'set-aside-search-page', 'update-settings', 'save-citation-product', 'refresh-data', 'purge-edge-cache' );
+
+	/** Write tools behind a switch of their own: a connection that could write before gains nothing from an upgrade. */
+	const SWITCHED_TOOLS = array(
+		'update-settings' => 'agent_writes_settings',
+		'save-citation-product' => 'agent_writes_settings',
+		'refresh-data'    => 'agent_writes_maintenance',
+		'purge-edge-cache' => 'agent_writes_maintenance',
+	);
 
 	/** @var Settings */
 	private $settings;
@@ -1689,9 +1699,10 @@ final class Registrar {
 						array(
 							// ⚠️ The store keys these by a dismissal identity, not by the
 							// user-agent — so this names the client the way the owner's own
-							// screen does, and there is no `ua` to hand back. Nothing here
-							// is meant to be passed to another tool.
+							// screen does, and there is no `ua` to hand back. `key` is what
+							// review-client takes to undo the ignore.
 							'name' => self::s( 'The client that was set aside, as the owner sees it named.' ),
+							'key'  => self::s( 'Send this as `ua` to review-client with decision=forget and list=ignored to undo it.' ),
 							'at'   => self::i( 'Unix time it was ignored.' ),
 							'hits' => self::i( 'The volume the owner saw when they ignored it — the row returns if the client grows well past this.' ),
 						)
@@ -1782,6 +1793,7 @@ final class Registrar {
 				foreach ( (array) Repository::dismissals() as $row ) {
 					$ignored[] = array(
 						'name' => (string) ( isset( $row['label'] ) ? $row['label'] : '' ),
+						'key'  => (string) ( isset( $row['key'] ) ? $row['key'] : '' ),
 						'at'   => (int) ( isset( $row['at'] ) ? $row['at'] : 0 ),
 						'hits' => (int) ( isset( $row['hits'] ) ? $row['hits'] : 0 ),
 					);
@@ -2646,6 +2658,202 @@ final class Registrar {
 		);
 
 		$this->add(
+			'check-focus',
+			__( 'Check whether a page answers a search', 'agentimus' ),
+			'Measures ONE page against a search you name, the same check as the Focus box in the editor. Use it before '
+				. 'writing: try a search the page is not set for yet, or send `content` to test a rewrite before saving it. '
+				. 'Nothing is written, and the page’s focus stays as it is; write-search-fields sets that. check-page answers '
+				. 'for the focus the page already has. Comma-separate several searches to measure each on its own. '
+				. '`state` is answered (one passage carries it), scattered (the words are on the page but never together), '
+				. 'barely, missing, or unreadable (the search is in a form this check cannot compare, which says nothing '
+				. 'against the page).',
+			self::obj(
+				array(
+					'post_id' => self::i( 'The post or page to measure.' ),
+					'focus'   => self::s( 'The search to measure against. Comma-separate several.' ),
+					'content' => self::s( 'Optional draft body to measure instead of the saved one. Block markup or HTML.' ),
+					'title'   => self::s( 'Optional draft title. An SEO title on the page still wins, because that is what a search result shows.' ),
+				),
+				array( 'post_id', 'focus' )
+			),
+			self::obj(
+				array(
+					'postId'   => self::i(),
+					'measured' => self::s( 'saved or draft: which body this measured.' ),
+					'searches' => self::arr(
+						array(
+							'search'    => self::s(),
+							'state'     => self::s( 'answered · scattered · barely · missing · unreadable.' ),
+							'label'     => self::s( 'The word the owner sees.' ),
+							'why'       => self::s( 'The reason, in a sentence for the owner.' ),
+							'words'     => self::i( 'How many words of the search were compared.' ),
+							'inPassage' => self::i( 'The most of them found together in one passage.' ),
+							'onPage'    => self::i( 'How many are anywhere on the page.' ),
+							'inTitle'   => self::i( 'How many are in the title a search result shows.' ),
+							'heading'   => self::s( 'The heading above the best passage, when it has one.' ),
+						)
+					),
+				)
+			),
+			function ( $input ) {
+				$in      = is_array( $input ) ? $input : array();
+				$post    = get_post( (int) ( $in['post_id'] ?? 0 ) );
+				$phrases = Focus::phrases( (string) ( $in['focus'] ?? '' ) );
+				if ( ! $post instanceof \WP_Post ) {
+					return new \WP_Error( 'agentimus_not_found', __( 'Post not found.', 'agentimus' ), array( 'status' => 404 ) );
+				}
+				if ( ! $phrases ) {
+					return new \WP_Error( 'agentimus_no_focus', __( '`focus` is required: the search to measure this page against.', 'agentimus' ), array( 'status' => 400 ) );
+				}
+
+				$content  = isset( $in['content'] ) ? (string) $in['content'] : null;
+				$title    = isset( $in['title'] ) ? (string) $in['title'] : null;
+				$searches = array();
+				foreach ( $phrases as $phrase ) {
+					$cover      = (array) Focus::coverage( $post, $phrase, $content, $title );
+					$said       = Coverage::explain( $cover );
+					$searches[] = array(
+						'search'    => (string) $phrase,
+						'state'     => (string) ( $cover['state'] ?? '' ),
+						'label'     => (string) $said['label'],
+						'why'       => (string) $said['why'],
+						'words'     => (int) ( $cover['words'] ?? 0 ),
+						'inPassage' => (int) ( $cover['in_passage'] ?? 0 ),
+						'onPage'    => (int) ( $cover['on_page'] ?? 0 ),
+						'inTitle'   => (int) ( $cover['in_title'] ?? 0 ),
+						'heading'   => (string) ( $cover['heading'] ?? '' ),
+					);
+				}
+
+				return array(
+					'postId'   => (int) $post->ID,
+					'measured' => null === $content ? 'saved' : 'draft',
+					'searches' => $searches,
+				);
+			},
+			array( $this, 'can_edit_post' )
+		);
+
+		$this->add(
+			'read-citation-products',
+			__( 'See the products citation checks track', 'agentimus' ),
+			'Returns the products citation checks ask about: name, category, website, whether it is active, its rivals and '
+				. 'its questions, plus the limits. `active` false means runs skip that product. Results are in read-ai-visibility. '
+				. 'No provider key or schedule is returned.',
+			self::no_input(),
+			self::obj(
+				array(
+					'products'     => self::arr(
+						array(
+							'name'        => self::s(),
+							'category'    => self::s(),
+							'domain'      => self::s(),
+							'active'      => self::b(),
+							'competitors' => array( 'type' => 'array', 'items' => array( 'type' => 'string' ) ),
+							'prompts'     => array( 'type' => 'array', 'items' => array( 'type' => 'string' ) ),
+						)
+					),
+					'questions'    => self::i( 'Questions across all products.' ),
+					'maxProducts'  => self::i(),
+					'maxQuestions' => self::i( 'The most one product can hold.' ),
+				)
+			),
+			function () {
+				return ( new CitationProducts( $this->settings ) )->read();
+			},
+			array( $this, 'can_manage' )
+		);
+
+		$this->add(
+			'suggest-citation-questions',
+			__( 'Suggest questions to track for a product', 'agentimus' ),
+			'Returns template questions a citation check could ask about a product, from its name, category and '
+				. 'competitors: "What is the best …?", "… vs …". Questions the product already tracks are left out. '
+				. 'Show them to the owner to choose from. '
+				. 'It saves nothing, runs no check, and calls no AI, so it costs nothing. Without a category it offers '
+				. 'questions about the brand only, because it will not invent a market for the product.',
+			self::obj(
+				array(
+					'name'        => self::s( 'The product. Falls back to the site’s own name.' ),
+					'category'    => self::s( 'What kind of thing it is, as a buyer would say it, such as "WordPress SEO plugin".' ),
+					'competitors' => array(
+						'type'  => 'array',
+						'items' => array( 'type' => 'string' ),
+					),
+					'prompts'     => array(
+						'type'        => 'array',
+						'items'       => array( 'type' => 'string' ),
+						'description' => 'Questions already tracked, to leave out.',
+					),
+				)
+			),
+			self::obj(
+				array(
+					'questions' => array(
+						'type'  => 'array',
+						'items' => array( 'type' => 'string' ),
+					),
+				)
+			),
+			function ( $input ) {
+				$in = is_array( $input ) ? $input : array();
+				return array(
+					'questions' => array_values(
+						\Agentimus\Visibility\Suggest::for_product(
+							array(
+								'name'        => (string) ( $in['name'] ?? '' ),
+								'category'    => (string) ( $in['category'] ?? '' ),
+								'competitors' => (array) ( $in['competitors'] ?? array() ),
+								'prompts'     => (array) ( $in['prompts'] ?? array() ),
+							),
+							$this->settings
+						)
+					),
+				);
+			},
+			array( $this, 'can_manage' )
+		);
+
+		$this->add(
+			'read-settings',
+			__( 'Read this site’s Agentimus settings', 'agentimus' ),
+			'Returns the Agentimus settings for what this site publishes to AI assistants and search: which '
+				. 'files and tags are on, the limits on them, and the identity the site publishes about its owner. '
+				. 'Use it to answer "is this switched on?" before suggesting a change. '
+				. '⛔ Not every setting is here. Left out on purpose: connections and their addresses, API keys and '
+				. 'tokens, the switches that control agent access, blocking and robots rules, logging and retention, '
+				. 'and email. A setting missing from this list says nothing about its value.',
+			array(
+				'type'                 => 'object',
+				'properties'           => new \stdClass(),
+				'additionalProperties' => false,
+				'default'              => new \stdClass(),
+			),
+			self::obj(
+				array(
+					'settings' => self::obj(
+						array_merge(
+							array_fill_keys( AgentSettings::FLAGS, array( 'type' => 'boolean' ) ),
+							array_fill_keys( AgentSettings::NUMBERS, array( 'type' => 'integer' ) ),
+							array_fill_keys( AgentSettings::LISTS, array( 'type' => 'array' ) ),
+							array_fill_keys( AgentSettings::TEXTS, array( 'type' => 'string' ) )
+						)
+					),
+					'identity' => self::obj(
+						array_merge(
+							array_fill_keys( AgentSettings::IDENTITY_TEXTS, array( 'type' => 'string' ) ),
+							array_fill_keys( AgentSettings::IDENTITY_LISTS, array( 'type' => 'array' ) )
+						)
+					),
+				)
+			),
+			function () {
+				return ( new AgentSettings( $this->settings ) )->read();
+			},
+			array( $this, 'can_manage' )
+		);
+
+		$this->add(
 			'read-integrations',
 			__( 'See what this site is connected to', 'agentimus' ),
 			'Returns the services this site sends its own reports to (Telegram, Slack, Discord, a Google '
@@ -2656,8 +2864,8 @@ final class Registrar {
 				. 'a Slack or Discord webhook URL IS the power to post in that channel, and a Telegram chat '
 				. 'id plus the bot token is the same. `connected` tells you whether one is set; nothing here '
 				. 'hands over the means to use it. '
-				. '⛔ Read-only. Connecting, disconnecting and turning a channel off all ask the owner to '
-				. 'confirm in the admin, so no tool here can do them.',
+				. '⛔ Read-only. Connecting, disconnecting and turning a channel off are the owner’s to do in the '
+				. 'admin, so no tool here can do them.',
 			array(
 				'type'                 => 'object',
 				'properties'           => new \stdClass(),
@@ -2915,12 +3123,208 @@ final class Registrar {
 	}
 
 	/**
+	 * The one write tool with a switch of its own.
+	 *
+	 * @param callable $manage The site-admin permission callback.
+	 */
+	private function register_update_settings( $manage ) {
+		$any = array( 'type' => array( 'boolean', 'integer', 'string', 'array' ) );
+
+		$this->add(
+			'update-settings',
+			__( 'Change this site’s Agentimus settings', 'agentimus' ),
+			'Changes the settings read-settings returns, and only those. Send only what should change: '
+				. '`settings` for files, tags and limits, `identity` for the public details about the owner. '
+				. 'A list you send replaces the whole list. Read first, and tell the owner what you are about to change. '
+				. 'Turning a file off stops AI assistants finding it. '
+				. '⛔ Any other key refuses the whole call and nothing is written, including connections, keys, agent '
+				. 'switches, blocking and robots rules, logs and email. The answer lists what really changed, and '
+				. '`adjusted` names any value the site cleaned on saving. The owner sees every change in Agent Access. '
+				. 'Limited to ' . AgentSettings::HOURLY_LIMIT . ' changing calls an hour per connection.',
+			self::obj(
+				array(
+					'settings' => self::obj(
+						array_merge(
+							array_fill_keys( AgentSettings::FLAGS, array( 'type' => 'boolean' ) ),
+							array_fill_keys( AgentSettings::NUMBERS, array( 'type' => 'integer' ) ),
+							array_fill_keys( AgentSettings::LISTS, array( 'type' => 'array' ) ),
+							array_fill_keys( AgentSettings::TEXTS, array( 'type' => 'string' ) )
+						)
+					),
+					'identity' => self::obj(
+						array_merge(
+							array_fill_keys( AgentSettings::IDENTITY_TEXTS, array( 'type' => 'string' ) ),
+							array_fill_keys( AgentSettings::IDENTITY_LISTS, array( 'type' => 'array' ) )
+						)
+					),
+				)
+			),
+			self::obj(
+				array(
+					'changed'  => self::arr(
+						array(
+							'key'    => self::s(),
+							'before' => $any,
+							'after'  => $any,
+						)
+					),
+					'adjusted' => array(
+						'type'  => 'array',
+						'items' => array( 'type' => 'string' ),
+					),
+					'message'  => self::s(),
+				)
+			),
+			function ( $input ) {
+				return ( new AgentSettings( $this->settings ) )->update( is_array( $input ) ? $input : array() );
+			},
+			$manage,
+			false
+		);
+	}
+
+	/**
+	 * Add a citation product, or add to one. Same switch as update-settings.
+	 *
+	 * @param callable $manage The site-admin permission callback.
+	 */
+	private function register_save_citation_product( $manage ) {
+		$strings = array(
+			'type'  => 'array',
+			'items' => array( 'type' => 'string' ),
+		);
+		$this->add(
+			'save-citation-product',
+			__( 'Add a citation product, or add to one', 'agentimus' ),
+			'Adds a product for citation checks to track, or adds questions and rivals to one, found by name in any case. '
+				. 'Read read-citation-products first, and use suggest-citation-questions for questions to offer the owner. '
+				. '⚠️ Each question makes every later citation run use more of the owner’s AI credit, so agree the list with the owner. '
+				. '⛔ It only adds. It cannot remove or replace a product, question or rival, pause a product, start a run, or '
+				. 'touch the schedule or keys; the owner does those on the Citations screen. Going past a limit refuses the whole call. '
+				. 'Limited to ' . CitationProducts::HOURLY_LIMIT . ' changing calls an hour per connection.',
+			self::obj(
+				array(
+					'name'            => self::s( 'The product to add, or the one to add to.' ),
+					'category'        => self::s( 'What kind of thing it is, as a buyer would say it. Sets it when sent; blank leaves it.' ),
+					'domain'          => self::s( 'Its website. Sets it when sent; blank leaves it.' ),
+					'add_competitors' => $strings,
+					'add_prompts'     => $strings,
+				),
+				array( 'name' )
+			),
+			self::obj(
+				array(
+					'created'          => self::b( 'TRUE when this made a new product.' ),
+					'changed'          => self::b( 'FALSE when it already had all of that.' ),
+					'name'             => self::s(),
+					'addedQuestions'   => self::i(),
+					'addedCompetitors' => self::i(),
+					'questionsNow'     => self::i( 'Questions across all products now.' ),
+					'message'          => self::s( 'Plain sentence for the owner.' ),
+				)
+			),
+			function ( $input ) {
+				return ( new CitationProducts( $this->settings ) )->save( is_array( $input ) ? $input : array() );
+			},
+			$manage,
+			false
+		);
+	}
+
+	/**
+	 * Fetch a data source now. Behind its own switch because it spends the owner's API limits.
+	 *
+	 * @param callable $manage The site-admin permission callback.
+	 */
+	private function register_refresh_data( $manage ) {
+		$this->add(
+			'refresh-data',
+			__( 'Fetch fresh numbers from a data source', 'agentimus' ),
+			'Fetches one connected data source now instead of waiting for its next scheduled poll: `cloudflare` '
+				. '(polls hourly), `bing` and `google` (daily), or `analytics` (Google Analytics, daily). Use it when the '
+				. 'owner asks about numbers that look stale, then read them with the matching read tool. '
+				. '⚠️ It uses the owner’s API limits, so it is limited to ' . DataRefresh::HOURLY_LIMIT . ' a source per hour for each '
+				. 'connection, and a burst is refused rather than queued. '
+				. '⛔ It does not run a Google index sweep and cannot connect a source. A source that is not connected is refused.',
+			self::obj(
+				array(
+					'source' => array(
+						'type'        => 'string',
+						'enum'        => DataRefresh::SOURCES,
+						'description' => 'Which data source to fetch.',
+					),
+				),
+				array( 'source' )
+			),
+			self::obj(
+				array(
+					'source'     => self::s(),
+					'refreshed'  => self::b( 'FALSE when nothing new was fetched, usually because another refresh was running.' ),
+					'lastPollAt' => self::i( 'Unix time of the last successful fetch.' ),
+					'message'    => self::s( 'Plain sentence for the owner.' ),
+				)
+			),
+			function ( $input ) {
+				return ( new DataRefresh( $this->settings ) )->refresh( is_array( $input ) && isset( $input['source'] ) ? (string) $input['source'] : '' );
+			},
+			$manage,
+			false
+		);
+	}
+
+	/**
+	 * Empty the Cloudflare cache. Same switch as refresh-data: both are upkeep on the owner's services.
+	 *
+	 * @param callable $manage The site-admin permission callback.
+	 */
+	private function register_purge_edge_cache( $manage ) {
+		$this->add(
+			'purge-edge-cache',
+			__( 'Empty this site’s Cloudflare cache', 'agentimus' ),
+			'Empties the whole Cloudflare cache for this site. Use it when the owner has asked and visitors are seeing '
+				. 'something stale that a normal content save did not clear; saving a post already clears its own pages. '
+				. '⚠️ Until the cache rebuilds, every visitor reaches the server directly, so the site may be slower. Tell the '
+				. 'owner before you do this. Limited to ' . EdgePurge::HOURLY_LIMIT . ' purges an hour for the whole site, across all '
+				. 'connections. A site without Cloudflare connected is refused.',
+			array(
+				'type'                 => 'object',
+				'properties'           => new \stdClass(),
+				'additionalProperties' => false,
+				'default'              => new \stdClass(),
+			),
+			self::obj(
+				array(
+					'purged'   => self::b( 'TRUE when Cloudflare confirmed it.' ),
+					'zone'     => self::s( 'The Cloudflare zone that was purged.' ),
+					'purgedAt' => self::i( 'Unix time of the purge.' ),
+					'message'  => self::s( 'Plain sentence for the owner.' ),
+				)
+			),
+			function () {
+				return ( new EdgePurge( $this->settings ) )->purge();
+			},
+			$manage,
+			false,
+			true
+		);
+	}
+
+	/**
 	 * Register the write abilities — the opt-in tier (see the class doc).
 	 *
 	 * @param callable $manage The site-admin permission callback.
 	 */
 	private function register_write_abilities( $manage ) {
 		$summary = self::written_post_schema();
+
+		if ( $this->settings->enabled( 'agent_writes_settings' ) ) {
+			$this->register_update_settings( $manage );
+			$this->register_save_citation_product( $manage );
+		}
+		if ( $this->settings->enabled( 'agent_writes_maintenance' ) ) {
+			$this->register_refresh_data( $manage );
+			$this->register_purge_edge_cache( $manage );
+		}
 
 		$this->add(
 			'create-content',
@@ -3461,6 +3865,48 @@ final class Registrar {
 		);
 
 		$this->add(
+			'set-aside-search-page',
+			__( 'Set a page aside from the search worklist, or put it back', 'agentimus' ),
+			'Takes ONE page off the search opportunities list from read-search-opportunities, or puts it back with '
+				. 'aside=false. Send `post_id`, or `url` for a row with no post behind it. '
+				. 'This is a different list from set-aside-page: that one stops a page being graded for AI, and this one '
+				. 'stops it being offered as a search opportunity. Neither changes the page. '
+				. 'Use it when the owner has no interest in that page ranking, such as a legal page. '
+				. '⛔ Not a way to clear the list: leaving out a page because the work is hard hides it from the owner. '
+				. 'To drop a bad search rather than a page, use dismiss-search.',
+			self::obj(
+				array(
+					'post_id' => self::i( 'The page, from a read-search-opportunities row. Omit it for a row with no post.' ),
+					'url'     => self::s( 'The page’s address on this site, for a row with no post.' ),
+					'aside'   => array(
+						'type'        => 'boolean',
+						'description' => 'True (the default) sets the page aside; false puts it back.',
+						'default'     => true,
+					),
+				)
+			),
+			self::obj(
+				array(
+					'postId'  => self::i( '0 when the page is held by its address.' ),
+					'url'     => self::s( 'The stored address, empty when the page is held by its post.' ),
+					'aside'   => self::b( 'Whether it is set aside NOW.' ),
+					'changed' => self::b( 'Whether THIS call put it there.' ),
+					'message' => self::s( 'Plain sentence for the owner.' ),
+				)
+			),
+			function ( $input ) {
+				$in = is_array( $input ) ? $input : array();
+				return ( new Triage( $this->settings ) )->set_search_page_aside(
+					(int) ( $in['post_id'] ?? 0 ),
+					(string) ( $in['url'] ?? '' ),
+					isset( $in['aside'] ) ? (bool) $in['aside'] : true
+				);
+			},
+			$manage,
+			false // Writes.
+		);
+
+		$this->add(
 			'dismiss-search',
 			__( 'Set a search aside, or put it back', 'agentimus' ),
 			'Sets aside ONE SEARCH — the string itself, not a page — so no page is judged on whether it '
@@ -3581,7 +4027,8 @@ final class Registrar {
 				. 'refused at the door from then on. allow does the opposite and permanently — an allowed client '
 				. 'is never blocked and never queued again. ignore is neither: no policy changes, the row simply '
 				. 'leaves, and it comes back if the client grows well past the volume you saw. forget removes an '
-				. 'earlier block or allow (say which with `list`), putting the client back to undecided. '
+				. 'earlier block, allow or ignore (say which with `list`), putting the client back to undecided. '
+				. 'To forget an ignore, send the row’s `key` from read-clients as `ua`. '
 				. '⭐ It matches on a user-agent FRAGMENT, not on one visitor: blocking "SomeBot" blocks every '
 				. 'client whose user-agent contains it, now and later. Read `suggestedRule` on the row before '
 				. 'you decide — that is the exact fragment, and a row whose suggestedRule is empty cannot be '
@@ -3591,12 +4038,12 @@ final class Registrar {
 				. 'uses.',
 			self::obj(
 				array(
-					'ua'       => self::s( 'The client’s user-agent, exactly as read-clients returned it.' ),
+					'ua'       => self::s( 'The client’s user-agent, exactly as read-clients returned it. For forget on the ignored list, the row’s `key`.' ),
 					'decision' => array(
 						'type'        => 'string',
 						'description' => 'block | allow | ignore | forget.',
 					),
-					'list'     => self::s( 'For forget only: which list to remove it from — "blocked" or "allowed".' ),
+					'list'     => self::s( 'For forget only: which list to remove it from — "blocked", "allowed" or "ignored".' ),
 				),
 				array( 'ua', 'decision' )
 			),
@@ -3697,7 +4144,11 @@ final class Registrar {
 			// NAME, so an agent without this list types one from memory and mints
 			// a duplicate of a term the site already has.
 			self::CATEGORY . '/read-terms',
+			self::CATEGORY . '/read-settings',
 			self::CATEGORY . '/check-page',
+			self::CATEGORY . '/check-focus',
+			self::CATEGORY . '/read-citation-products',
+			self::CATEGORY . '/suggest-citation-questions',
 			// ⭐ The body an edit is written against. Read-only and gated on the
 			// same edit_post capability as check-page, but it exists FOR the write
 			// tier the way search-media and read-terms do: edit-content matches an
@@ -3734,6 +4185,9 @@ final class Registrar {
 		);
 		if ( $this->settings->enabled( 'enable_agent_writes' ) ) {
 			foreach ( self::WRITE_SLUGS as $slug ) {
+				if ( isset( self::SWITCHED_TOOLS[ $slug ] ) && ! $this->settings->enabled( self::SWITCHED_TOOLS[ $slug ] ) ) {
+					continue;
+				}
 				$names[] = self::CATEGORY . '/' . $slug;
 			}
 		}
@@ -4019,6 +4473,8 @@ final class Registrar {
 		// thresholds), so an external agent sees them at draft time — not only
 		// after a check-page call.
 		$description .= "\n\n" . Assistant::readability_rules();
+		// Stated up front so a draft isn't written twice {@see AgentMarkup}.
+		$description .= "\n\nMARKUP: scripts, event handlers, javascript: links, iframes, style elements, SVG and attributes this site does not allow in post content are refused, even under an administrator’s login, and nothing is written. Markup the owner already stored on the page stays, and is yours to keep or move, not to change or copy. Embed a video or post by its URL in an embed block. Write a literal “<” as &lt;.";
 		$g = Guidelines::brief();
 		if ( '' === $g ) {
 			return $description;

@@ -823,6 +823,22 @@ export default {
                 <small>Lets an assistant put content live. It still needs a user who is allowed to publish. Off is the safe default: assistants then only create drafts and pending posts for you to review. Either way, editing something already published follows that user’s normal edit permission.</small>
               </span>
             </label>
+            <label id="ar-feat-agent_writes_settings" class="ar-toggle ar-toggle--nested">
+              <input v-model="settings.agent_writes_settings" type="checkbox" />
+              <span class="ar-toggle__track" aria-hidden="true"></span>
+              <span class="ar-toggle__text">
+                <strong>Let agents change settings</strong>
+                <small>Lets an assistant switch on or off what this site publishes for AI, edit your public identity, and add citation products and questions. It can't change connections, keys, these switches, blocking, logs or email, and it can't remove a product or question. Every change appears in Agent Access.</small>
+              </span>
+            </label>
+            <label id="ar-feat-agent_writes_maintenance" class="ar-toggle ar-toggle--nested">
+              <input v-model="settings.agent_writes_maintenance" type="checkbox" />
+              <span class="ar-toggle__track" aria-hidden="true"></span>
+              <span class="ar-toggle__text">
+                <strong>Let agents refresh data and purge the cache</strong>
+                <small>Lets an assistant fetch fresh numbers from Cloudflare, Bing and Google, 4 times an hour per source for each connection. It never runs a Google index sweep. It can also empty your whole Cloudflare cache, twice an hour across all assistants, and your site may be slower until the cache rebuilds.</small>
+              </span>
+            </label>
           </div>
         </div>
 
