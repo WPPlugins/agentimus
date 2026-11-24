@@ -86,6 +86,13 @@ final class Server {
 	 * @return string
 	 */
 	public static function authorize_url() {
+		// ⛔ Plain permalinks have no rewrites: /agentimus/connect fell through to
+		// the blog's home page, so no app could ever be approved on a site that
+		// kept WordPress's default links (found 2026-11-25 on a fresh install).
+		// The query var the rewrite sets works on its own there.
+		if ( '' === (string) get_option( 'permalink_structure', '' ) ) {
+			return add_query_arg( array( Consent::QUERY_VAR => '1' ), home_url( '/' ) );
+		}
 		return home_url( '/agentimus/connect' );
 	}
 
@@ -263,8 +270,14 @@ final class Server {
 	 * @param int    $user_id The approving user the grant will act as.
 	 * @return string The single-use authorization code.
 	 */
-	public static function issue_code( array $req, $scope, $user_id ) {
-		$code  = bin2hex( random_bytes( 32 ) );
+	public static function issue_code( array $req, $scope, $user_id, $access = null ) {
+		// The owner's access choice decides the scope its tokens carry. A caller
+		// that sends no record (an older path) keeps the scope it named.
+		$access = null === $access
+			? \Agentimus\Abilities\ConnectionAccess::normalize( null, $scope )
+			: \Agentimus\Abilities\ConnectionAccess::normalize( $access );
+		$scope  = \Agentimus\Abilities\ConnectionAccess::scope_for( $access );
+		$code   = bin2hex( random_bytes( 32 ) );
 		$state = self::state();
 
 		$state['codes'][ hash( 'sha256', $code ) ] = array(
@@ -283,6 +296,10 @@ final class Server {
 			$state['clients'][ $req['client_id'] ]['approved']    = time();
 			$state['clients'][ $req['client_id'] ]['approved_by'] = (int) $user_id;
 			$state['clients'][ $req['client_id'] ]['scope']       = 'write' === $scope ? 'write' : 'read';
+			$state['clients'][ $req['client_id'] ]['access']      = $access;
+			// Approved is not connected: the app still has to come back with
+			// the code. 0 = not yet; the code exchange stamps the time.
+			$state['clients'][ $req['client_id'] ]['signed_in'] = 0;
 		}
 		self::save( $state );
 		return $code;
@@ -344,6 +361,15 @@ final class Server {
 		}
 		if ( '' === $verifier || ! hash_equals( (string) $entry['challenge'], self::s256( $verifier ) ) ) {
 			return self::oauth_error( 'invalid_grant', 'PKCE verification failed.' );
+		}
+
+		// The app came back with its code: from here on it is connected. The
+		// connect wizard waits for this, not for the click on Allow, which a
+		// blocked hand-back can leave with nothing behind it.
+		$state = self::state();
+		if ( isset( $state['clients'][ $client_id ] ) ) {
+			$state['clients'][ $client_id ]['signed_in'] = time();
+			self::save( $state );
 		}
 
 		return self::mint_tokens( (string) $entry['client_id'], (string) $entry['scope'], (int) $entry['user_id'] );
@@ -526,6 +552,60 @@ final class Server {
 	}
 
 	/**
+	 * The access of the assistant whose grant seated THIS request, or null when
+	 * no grant did. An assistant approved before access records existed answers
+	 * from its scope (write = Everything, read = nothing ticked).
+	 *
+	 * @return array{preset: string, boxes: string[]}|null
+	 */
+	public static function request_access() {
+		if ( null === self::$request_grant ) {
+			return null;
+		}
+		$state  = self::state();
+		$id     = (string) self::$request_grant['client_id'];
+		$client = isset( $state['clients'][ $id ] ) && is_array( $state['clients'][ $id ] ) ? $state['clients'][ $id ] : null;
+		if ( null === $client ) {
+			return \Agentimus\Abilities\ConnectionAccess::normalize( null, self::$request_grant['scope'] );
+		}
+		return \Agentimus\Abilities\ConnectionAccess::normalize(
+			isset( $client['access'] ) ? $client['access'] : null,
+			isset( $client['scope'] ) ? (string) $client['scope'] : self::$request_grant['scope']
+		);
+	}
+
+	/**
+	 * Change ONE approved assistant's access. Its live tokens, refresh tokens and
+	 * waiting codes take the scope the new access needs, so the change holds on
+	 * the very next call. Only the owner's screen reaches this.
+	 *
+	 * @param string $client_id The assistant.
+	 * @param mixed  $access    The new record.
+	 * @return array|null The stored record, or null when there is no such approved assistant.
+	 */
+	public static function set_access( $client_id, $access ) {
+		$client_id = (string) $client_id;
+		$state     = self::state();
+		if ( empty( $state['clients'][ $client_id ]['approved'] ) ) {
+			return null;
+		}
+		$access = \Agentimus\Abilities\ConnectionAccess::normalize( $access );
+		$scope  = \Agentimus\Abilities\ConnectionAccess::scope_for( $access );
+
+		$state['clients'][ $client_id ]['access'] = $access;
+		$state['clients'][ $client_id ]['scope']  = $scope;
+		foreach ( array( 'codes', 'tokens', 'refresh' ) as $bucket ) {
+			foreach ( $state[ $bucket ] as $key => $entry ) {
+				if ( isset( $entry['client_id'] ) && $client_id === (string) $entry['client_id'] ) {
+					$state[ $bucket ][ $key ]['scope'] = $scope;
+				}
+			}
+		}
+		self::save( $state );
+		return $access;
+	}
+
+	/**
 	 * Whether THIS request may run write tools. True for every non-OAuth auth
 	 * path; a grant answers for its scope. Composed with the connection
 	 * token's identical gate by the Registrar.
@@ -592,21 +672,79 @@ final class Server {
 			if ( empty( $client['approved'] ) ) {
 				continue; // Registered but never approved — not a connection.
 			}
+			$scope  = isset( $client['scope'] ) && 'write' === $client['scope'] ? 'write' : 'read';
 			$rows[] = array(
 				'clientId' => (string) $client_id,
 				'name'     => (string) $client['name'],
 				'host'     => self::redirect_host( $client ),
-				'scope'    => isset( $client['scope'] ) && 'write' === $client['scope'] ? 'write' : 'read',
+				'scope'    => $scope,
+				'access'   => \Agentimus\Abilities\ConnectionAccess::normalize( isset( $client['access'] ) ? $client['access'] : null, $scope ),
 				'approved' => (int) $client['approved'],
 				'lastUsed' => isset( $client['last_used'] ) ? (int) $client['last_used'] : null,
+				// null = approved before this was recorded (unknown); 0 = the
+				// app never came back with its code; else when it did.
+				'signedIn' => array_key_exists( 'signed_in', $client ) ? (int) $client['signed_in'] : null,
+				'paused'   => ! empty( $client['paused'] ),
 			);
 		}
 		return $rows;
 	}
 
 	/**
-	 * Revoke ONE client's grant: its tokens, refresh tokens, and registration
-	 * all go at once. Every other connection is untouched.
+	 * Pause or resume ONE approved app. Paused, its keys stay but every call is
+	 * refused ({@see \Agentimus\Abilities\ConnectionGuard}); resuming needs no
+	 * new approval. Only the owner's screen reaches this, and HardBlocks keeps
+	 * the record during an agent call.
+	 *
+	 * @param string $client_id The app.
+	 * @param bool   $paused    Pause (true) or resume (false).
+	 * @return bool|null The new state, or null when no approved app has that id.
+	 */
+	public static function set_paused( $client_id, $paused ) {
+		$client_id = (string) $client_id;
+		$state     = self::state();
+		if ( empty( $state['clients'][ $client_id ]['approved'] ) ) {
+			return null;
+		}
+		if ( $paused ) {
+			$state['clients'][ $client_id ]['paused'] = time();
+		} else {
+			unset( $state['clients'][ $client_id ]['paused'] );
+		}
+		self::save( $state );
+		return (bool) $paused;
+	}
+
+	/**
+	 * Whether this approved app is paused.
+	 *
+	 * @param string $client_id The app.
+	 * @return bool
+	 */
+	public static function is_paused( $client_id ) {
+		$state = self::state();
+		return ! empty( $state['clients'][ (string) $client_id ]['paused'] );
+	}
+
+	/**
+	 * The app whose grant seated THIS request, or '' when no grant did.
+	 *
+	 * @return string
+	 */
+	public static function request_client_id() {
+		return null === self::$request_grant ? '' : (string) self::$request_grant['client_id'];
+	}
+
+	/**
+	 * Revoke ONE client's grant: its approval, tokens, refresh tokens and
+	 * waiting codes all go at once. Every other connection is untouched.
+	 *
+	 * ⛔ The registration stays. An app keeps its client id (Claude Code does),
+	 * so deleting the registration left it unable to ever ask again: every
+	 * try read "Unknown client_id", while the Disconnect dialog promised it
+	 * could reconnect by asking for approval (found 2026-11-25). A kept,
+	 * unapproved registration grants nothing: it is no connection, and it is
+	 * pruned like any other unapproved one when the roster fills.
 	 *
 	 * @param string $client_id The client to disconnect.
 	 * @return bool Whether anything was removed.
@@ -614,8 +752,12 @@ final class Server {
 	public static function revoke_client( $client_id ) {
 		$client_id = (string) $client_id;
 		$state     = self::state();
-		$found     = isset( $state['clients'][ $client_id ] );
-		unset( $state['clients'][ $client_id ] );
+		$found     = isset( $state['clients'][ $client_id ]['approved'] ) && ! empty( $state['clients'][ $client_id ]['approved'] );
+		if ( isset( $state['clients'][ $client_id ] ) ) {
+			foreach ( array( 'approved', 'approved_by', 'scope', 'access', 'last_used', 'signed_in', 'paused' ) as $field ) {
+				unset( $state['clients'][ $client_id ][ $field ] );
+			}
+		}
 		foreach ( array( 'codes', 'tokens', 'refresh' ) as $bucket ) {
 			foreach ( $state[ $bucket ] as $key => $entry ) {
 				if ( isset( $entry['client_id'] ) && $entry['client_id'] === $client_id ) {
@@ -674,7 +816,8 @@ final class Server {
 			return '';
 		}
 		$client = self::client( substr( (string) $cred, strlen( 'agentimus-oauth:' ) ) );
-		if ( null === $client ) {
+		// A disconnected app keeps its registration, not its connection.
+		if ( null === $client || ! $client['approved'] ) {
 			return '';
 		}
 		return $client['name'] . '’s connection';
@@ -740,6 +883,7 @@ final class Server {
 		return array(
 			'redirect_uris' => isset( $c['redirect_uris'] ) && is_array( $c['redirect_uris'] ) ? array_map( 'strval', $c['redirect_uris'] ) : array(),
 			'name'          => isset( $c['name'] ) ? (string) $c['name'] : 'MCP client',
+			'approved'      => ! empty( $c['approved'] ),
 		);
 	}
 

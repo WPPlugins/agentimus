@@ -18,13 +18,17 @@ import { confirm } from '../js/confirm.js';
 import { formatDate, formatTime } from '../js/wpDate.js';
 import { copyText } from '../js/clipboard.js';
 import { bindDocEsc } from '../js/docEsc.js';
+import { connectionAccessLabel } from '../js/connectionAccess.js';
 import { judgeInitialize } from '../js/mcpTest.js';
 import { LEVELS, levelOf, chooseLevel, customNote, limitFor, publishWarning } from '../js/agentLevel.js';
+import { recipeFor } from '../js/connectWizard.js';
 import AppLink from './AppLink.vue';
+import ConnectWizard from './ConnectWizard.vue';
+import SelectMenu from './SelectMenu.vue';
 
 export default {
   name: 'McpServerCard',
-  components: { AppLink },
+  components: { AppLink, ConnectWizard, SelectMenu },
   props: {
     settings: { type: Object, required: true },
     mcpServer: { type: Object, default: () => ({}) },
@@ -49,8 +53,18 @@ export default {
       oauthGrants: [],
       oauthBusy: '',
       oauthError: '',
+      // The row whose Pause or Resume is saving, by id.
+      pauseBusy: '',
+      // Change access: the boxes the site offers (from /oauth/grants) and the
+      // connection being edited, as { kind, id, name, preset, boxes }.
+      accessChoices: [],
+      accessEdit: null,
+      accessBusy: false,
+      accessError: '',
       // The live last-call fact from /mcp-status; overrides the page-load copy.
       mcpLiveLastCall: null,
+      // The connect wizard (ConnectWizard.vue), opened from Connected assistants.
+      connectOpen: false,
       // Which assistant's setup steps the help fold is showing.
       mcpSetupPick: 'claude',
       mcpRecipeCopied: false,
@@ -88,6 +102,16 @@ export default {
     },
     agentLevelLimit() {
       return limitFor(this.settings);
+    },
+    // The per-connection call limit: off by default (his call 11-25).
+    callLimitOptions() {
+      return [
+        { value: 0, label: 'No limit' },
+        { value: 30, label: '30 a minute' },
+        { value: 60, label: '60 a minute' },
+        { value: 120, label: '120 a minute' },
+        { value: 300, label: '300 a minute' },
+      ];
     },
     agentCustomNote() {
       return customNote(this.settings);
@@ -156,6 +180,9 @@ export default {
     // (each its own identity), then the shared token as one row. The card's
     // whole point: every key that opens the door is listed in ONE place, with
     // the same exit next to it.
+    accessOpen() {
+      return !!this.accessEdit;
+    },
     mcpConnections() {
       const rows = this.oauthGrants.map((g) => ({
         kind: 'grant',
@@ -165,6 +192,8 @@ export default {
         when: this.grantWhen(g),
         live: !!g.lastUsed,
         scope: g.scope,
+        access: g.access,
+        paused: !!g.paused,
         grant: g,
       }));
       if (this.mcpToken) {
@@ -178,6 +207,8 @@ export default {
             : `Created ${this.mcpTokenCreatedText} · not used yet`,
           live: !!(this.mcpToken && this.mcpToken.last_used_at),
           scope: this.mcpToken.scope,
+          access: this.mcpToken.access,
+          paused: !!this.mcpToken.paused,
         });
       }
       return rows;
@@ -193,58 +224,7 @@ export default {
     // token only appears where a client genuinely can't ask for approval.
     mcpRecipe() {
       const url = (this.mcpServer && this.mcpServer.endpoint) || '';
-      const tok = this.mcpTokenPlain;
-      const map = {
-        claude: {
-          title: 'Claude — web, desktop, mobile',
-          steps: [
-            'Settings → Connectors → Add custom connector.',
-            'Paste the address above. Claude opens a page on this site asking for your approval.',
-            'Approve, and Claude appears in Connected assistants.',
-          ],
-        },
-        'claude-code': {
-          title: 'Claude Code — terminal',
-          steps: ['Run this command.', 'Start Claude Code — it sends you here to approve.'],
-          copy: `claude mcp add --transport http agentimus ${url}`,
-        },
-        cursor: {
-          title: 'Cursor — editor',
-          steps: [
-            'Settings → MCP → add a server with the address above, no key.',
-            'Ask Cursor something about your site; it shows an Authenticate button.',
-            'Approve here, and Cursor is connected.',
-          ],
-          note: 'Needs a recent Cursor — old versions ignore MCP install links and show nothing.',
-        },
-        vscode: {
-          title: 'VS Code — editor',
-          steps: [
-            'Command Palette → MCP: Add Server → HTTP → paste the address above.',
-            'Confirm, then approve here when it asks.',
-          ],
-        },
-        chatgpt: {
-          title: 'ChatGPT — web, desktop & Codex',
-          steps: [
-            'In ChatGPT: Settings → Security → turn on “Developer mode”. It unlocks custom connectors (ChatGPT pauses its memory feature while it is on).',
-            'Plugins → the “+” button → paste the address above, keep Authentication on “OAuth”, and Create.',
-            '“Sign in with Agentimus” opens a page on this site — approve, and ChatGPT appears in Connected assistants.',
-            'Codex can’t ask for approval: create a token under “Shared token” below and send it as this header.',
-          ],
-          copy: tok ? `Authorization: Bearer ${tok}` : 'Authorization: Bearer <create a token below>',
-          note: 'Site behind Cloudflare? Free-plan “Bot Fight Mode” blocks ChatGPT’s calls with a 403 — turn it off for this to work. Verified July 2026.',
-        },
-        other: {
-          title: 'Any MCP client',
-          steps: [
-            'Give it the address above, over HTTP transport.',
-            'If it can ask for approval, it sends you here. If it cannot, create one under “Shared token” below and send it as a Bearer header.',
-          ],
-          copy: tok ? `Authorization: Bearer ${tok}` : '',
-        },
-      };
-      return map[this.mcpSetupPick] || map.claude;
+      return recipeFor(this.mcpSetupPick, url, this.mcpTokenPlain);
     },
     // Cursor takes base64-encoded JSON; VS Code takes URL-encoded JSON. Both
     // carry the header so the client arrives already authenticated.
@@ -449,10 +429,15 @@ export default {
       if (this._unEscScope) this._unEscScope();
       this._unEscScope = open ? bindDocEsc(() => { this.mcpScopeOpen = false; }) : null;
     },
+    accessOpen(open) {
+      if (this._unEscAccess) this._unEscAccess();
+      this._unEscAccess = open ? bindDocEsc(() => { this.accessEdit = null; }) : null;
+    },
   },
   mounted() {
     window.addEventListener('focus', this.onWindowFocus);
     document.addEventListener('visibilitychange', this.onWindowFocus);
+    window.addEventListener('agentimus:connect-assistant', this.openConnect);
     this.mcpSavedEnabled = !!(this.settings && this.settings.enable_mcp_server);
     if (this.mcpSavedEnabled) {
       this.probeMcpStatus();
@@ -463,6 +448,7 @@ export default {
   beforeUnmount() {
     window.removeEventListener('focus', this.onWindowFocus);
     document.removeEventListener('visibilitychange', this.onWindowFocus);
+    window.removeEventListener('agentimus:connect-assistant', this.openConnect);
     if (this._unEscTaken) this._unEscTaken();
     if (this._unEscScope) this._unEscScope();
   },
@@ -500,8 +486,81 @@ export default {
       try {
         const res = await this.api.getOauthGrants();
         this.oauthGrants = (res && res.grants) || [];
+        this.accessChoices = (res && res.choices) || [];
       } catch (e) {
         this.oauthGrants = [];
+      }
+    },
+    /* ---- the connect wizard ------------------------------------------------ */
+    // Opens only while the server runs: with it off there is no address to
+    // give an app, and the card's own note says what to choose first.
+    async openConnect() {
+      if (!this.mcpSavedEnabled) return;
+      // The wizard's snapshot is the list as it stands NOW, so read it fresh.
+      await this.loadOauthGrants();
+      this.connectOpen = true;
+    },
+    onConnected(res) {
+      this.oauthGrants = (res && res.grants) || this.oauthGrants;
+    },
+    // Done's Change access: the card's own dialog, on the new connection.
+    connectChangeAccess(g) {
+      this.connectOpen = false;
+      this.openAccess({ kind: 'grant', id: g.clientId, name: g.name, scope: g.scope, access: g.access });
+    },
+    /* ---- change one connection's access ----------------------------------- */
+    accessLabel(c) {
+      return connectionAccessLabel(c.access, c.scope, this.accessChoices.length);
+    },
+    openAccess(c) {
+      const access = c.access || { preset: c.scope === 'write' ? 'everything' : 'some', boxes: [] };
+      this.accessError = '';
+      this.accessEdit = {
+        kind: c.kind,
+        id: c.id,
+        name: c.name,
+        preset: access.preset,
+        // Opening Only some things from Everything starts with every box ticked.
+        boxes: access.preset === 'everything' ? this.accessChoices.map((b) => b.key) : [...access.boxes],
+      };
+    },
+    async saveAccess() {
+      const edit = this.accessEdit;
+      if (!edit || this.accessBusy) return;
+      this.accessBusy = true;
+      this.accessError = '';
+      try {
+        const access = { preset: edit.preset, boxes: edit.preset === 'some' ? edit.boxes : [] };
+        const res = await this.api.changeConnectionAccess(edit.kind, edit.kind === 'grant' ? edit.id : '', access);
+        if (edit.kind === 'token') {
+          this.mcpToken = (res && res.token) || this.mcpToken;
+        } else {
+          this.oauthGrants = (res && res.grants) || this.oauthGrants;
+        }
+        this.accessEdit = null;
+      } catch (e) {
+        this.accessError = e.message || 'Could not change this connection’s access.';
+      } finally {
+        this.accessBusy = false;
+      }
+    },
+    // Pause keeps the keys and refuses every call; Resume needs no new
+    // approval. Reversible, so no dialog: the row says what it is at once.
+    async togglePause(c) {
+      if (this.pauseBusy) return;
+      this.pauseBusy = c.id;
+      this.oauthError = '';
+      try {
+        const res = await this.api.changeConnectionPause(c.kind, c.kind === 'grant' ? c.id : '', !c.paused);
+        if (c.kind === 'token') {
+          this.mcpToken = (res && res.token) || this.mcpToken;
+        } else {
+          this.oauthGrants = (res && res.grants) || this.oauthGrants;
+        }
+      } catch (e) {
+        this.oauthError = e.message || (c.paused ? 'Could not resume that connection.' : 'Could not pause that connection.');
+      } finally {
+        this.pauseBusy = '';
       }
     },
     // One assistant out, the others untouched — the reason per-agent grants
@@ -533,6 +592,9 @@ export default {
     // says "not used yet" rather than inventing a time.
     grantWhen(grant) {
       const approved = `Approved ${formatDate(new Date(grant.approved * 1000))}`;
+      // 0: approved, but the app never came back with its code (its hand-back
+      // failed), so nothing can sign in with this row. null: not recorded.
+      if (!grant.lastUsed && grant.signedIn === 0) return `${approved} · never signed in`;
       if (!grant.lastUsed) return `${approved} · not used yet`;
       return `${approved} · last used ${this.relTime(new Date(grant.lastUsed * 1000).toISOString())}`;
     },
@@ -815,8 +877,9 @@ export default {
           site’s tools over the <strong>Model Context Protocol</strong>. Most of them ask you
           for approval and you say yes. The ones that cannot ask use a token instead. Either
           way, a connected assistant acts as your WordPress user. It can only do what that user
-          could do on these screens, and you choose below how far it goes. Nothing becomes
-          public.
+          could do on these screens, and you choose below how far it goes.
+          <template v-if="settings.enable_mcp_server && settings.mcp_public_tool_list">Only the list of tools is public, so agents can see what this site offers before they connect.</template>
+          <template v-else>Nothing becomes public.</template>
         </p>
 
         <p v-if="mcpServer.abilitiesAvailable === false" class="ar-field__hint">
@@ -827,6 +890,18 @@ export default {
           Development checkout — the bundled MCP library is missing. Run <code>composer install</code>
           in the plugin folder.
         </p>
+
+        <!-- On by default (his call 11-22): strangers and MCP directories see
+             the tool list, never a tool. It only matters while the server runs,
+             so it rests, dimmed, while the level is Off. -->
+        <label id="ar-feat-mcp_public_tool_list" class="ar-toggle ar-mcp-public" :inert="!settings.enable_mcp_server">
+          <input v-model="settings.mcp_public_tool_list" type="checkbox" />
+          <span class="ar-toggle__track" aria-hidden="true"></span>
+          <span class="ar-toggle__text">
+            <strong>Show the tool list before sign-in</strong>
+            <small>Agents and MCP directories can see which Agentimus tools this site has, and what each one does, before they connect. Using any tool still needs your approval or a token. The list matches the level you choose below.<template v-if="!settings.enable_mcp_server"> Takes effect once you choose Read or Write.</template></small>
+          </span>
+        </label>
 
         <!-- One question over the stored switches: see js/agentLevel.js. Off means the
              write tools don't exist on any surface, so "Read" stays literally true. -->
@@ -852,6 +927,15 @@ export default {
             </div>
           </div>
           <p class="ar-card__note ar-card__note--wide ar-level__now">{{ agentLevelLimit }}</p>
+          <!-- Rests, dimmed, while the level is Off, like the tool-list switch:
+               there is no connection to count. -->
+          <div id="ar-feat-mcp_call_limit" class="ar-level__limit" :inert="!settings.enable_mcp_server">
+            <span class="ar-level__limit-text">
+              <strong>Calls per minute, per connection</strong>
+              <small>For each connected assistant, the shared token and each application password. Over it, the assistant is told to wait until the next minute. Useful when a busy assistant slows your site.</small>
+            </span>
+            <SelectMenu v-model="settings.mcp_call_limit" :options="callLimitOptions" aria-label="Calls per minute, per connection" />
+          </div>
           <div class="ar-level__extras" :inert="!agentCanWrite">
             <h4 class="ar-level__extras-title">Extras<span v-if="!agentCanWrite"> · need Write</span></h4>
             <label id="ar-feat-agent_writes_publish" class="ar-level__extra">
@@ -940,15 +1024,17 @@ export default {
             <p class="ar-mcp-roster__head">
               Connected assistants
               <span class="ar-mcp-roster__count" :class="{ 'is-zero': !mcpConnections.length }">{{ mcpConnections.length }}</span>
+              <button type="button" class="ar-btn ar-btn--small ar-mcp-roster__add" @click="openConnect">Connect an assistant</button>
             </p>
             <p v-if="mcpConnections.length" class="ar-field__hint ar-mcp-roster__note">
-              The assistants you approved, plus the shared token. Disconnecting one
-              leaves the others working. Application passwords have their own section below.
+              The assistants you approved, plus the shared token. Pause stops one for now and
+              keeps it connected; Disconnect ends it. Either leaves the others working.
+              Application passwords have their own section below.
             </p>
 
             <ul v-if="mcpConnections.length" class="ar-grants">
               <li v-for="c in mcpConnections" :key="c.id" class="ar-grant">
-                <span class="ar-grant__dot" :class="{ 'is-idle': !c.live }" aria-hidden="true"></span>
+                <span class="ar-grant__dot" :class="{ 'is-idle': !c.live, 'is-paused': c.paused }" aria-hidden="true"></span>
                 <span class="ar-grant__who">
                   <strong>{{ c.name }}</strong>
                   <span v-if="c.host" class="ar-grant__host">{{ c.host }}</span>
@@ -957,8 +1043,19 @@ export default {
                 </span>
                 <span
                   class="ar-grant__scope"
-                  :class="{ 'is-write': c.scope === 'write', 'is-token': c.kind === 'token' }"
-                >{{ c.scope === 'write' ? 'Read · Write' : 'Read only' }}</span>
+                  :class="{ 'is-write': c.scope === 'write' && !c.paused, 'is-token': c.kind === 'token' && !c.paused, 'is-paused': c.paused }"
+                >{{ c.paused ? 'Paused' : accessLabel(c) }}</span>
+                <button
+                  type="button"
+                  class="ar-btn ar-btn--ghost ar-btn--small"
+                  @click="openAccess(c)"
+                >Change access</button>
+                <button
+                  type="button"
+                  class="ar-btn ar-btn--ghost ar-btn--small ar-grant__pause"
+                  :disabled="pauseBusy === c.id"
+                  @click="togglePause(c)"
+                >{{ pauseBusy === c.id ? (c.paused ? 'Resuming…' : 'Pausing…') : (c.paused ? 'Resume' : 'Pause') }}</button>
                 <button
                   v-if="c.kind === 'grant'"
                   type="button"
@@ -978,7 +1075,7 @@ export default {
 
             <p v-else class="ar-mcp-roster__empty">
               <strong>No assistant is connected yet.</strong>
-              Give an assistant the address above — it will ask for your approval, and appear here.
+              Click <em>Connect an assistant</em> for steps, or give one the address above: it asks for your approval, then appears here.
             </p>
 
             <p v-if="oauthError" class="ar-field__hint ar-mcp-key__err" role="alert">{{ oauthError }}</p>
@@ -1315,6 +1412,18 @@ export default {
         </div>
       </section>
 
+    <ConnectWizard
+      v-if="connectOpen"
+      :api="api"
+      :endpoint="mcpServer.endpoint || ''"
+      :token="mcpTokenPlain"
+      :grants="oauthGrants"
+      :access-choice-count="accessChoices.length"
+      @close="connectOpen = false"
+      @connected="onConnected"
+      @change-access="connectChangeAccess"
+    />
+
     <!-- The key-scope explainer — the step-2 head states the fact, this carries
          what it means and how to stay safe. -->
     <Teleport to="body">
@@ -1343,6 +1452,63 @@ export default {
             </div>
             <div class="ar-modal__actions">
               <button type="button" class="ar-btn ar-btn--ghost" @click="mcpScopeOpen = false">Close</button>
+            </div>
+          </div>
+        </div>
+      </transition>
+    </Teleport>
+
+    <!-- Change access: Everything, or the boxes ticked. The site's switches stay
+         the ceiling either way, and only this screen can change it. -->
+    <Teleport to="body">
+      <transition name="ar-modal">
+        <div v-if="accessEdit" class="ar-modal" @click.self="accessEdit = null">
+          <div
+            class="ar-modal__panel ar-modal__panel--confirm"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ar-access-title"
+            tabindex="-1"
+          >
+            <div class="ar-modal__head">
+              <h2 id="ar-access-title" class="ar-modal__title">What {{ accessEdit.name }} May Do</h2>
+              <p class="ar-modal__lead">
+                Always within what your settings above let agents do. It can always read.
+              </p>
+            </div>
+            <!-- The boxes scroll; Save and Cancel stay in view on a short screen. -->
+            <div class="ar-modal__body">
+              <div class="ar-modal__scroll">
+                <div class="ar-access" role="radiogroup" aria-label="Access">
+                  <label class="ar-mcp-scope-opt" :class="{ 'is-sel': accessEdit.preset === 'everything' }">
+                    <input v-model="accessEdit.preset" type="radio" value="everything" name="ar-access-preset" />
+                    <span class="ar-mcp-scope-opt__body">
+                      <strong>Everything</strong>
+                      <small>All that your settings allow agents, and it follows when you change them.</small>
+                    </span>
+                  </label>
+                  <label class="ar-mcp-scope-opt" :class="{ 'is-sel': accessEdit.preset === 'some' }">
+                    <input v-model="accessEdit.preset" type="radio" value="some" name="ar-access-preset" />
+                    <span class="ar-mcp-scope-opt__body">
+                      <strong>Only some things</strong>
+                      <small>Reading, plus the boxes you tick.</small>
+                    </span>
+                  </label>
+                  <div v-if="accessEdit.preset === 'some'" class="ar-access__boxes">
+                    <label v-for="b in accessChoices" :key="b.key" class="ar-access__box">
+                      <input v-model="accessEdit.boxes" type="checkbox" :value="b.key" />
+                      <span><strong>{{ b.label }}</strong><small>{{ b.about }}</small></span>
+                    </label>
+                  </div>
+                </div>
+                <p v-if="accessError" class="ar-field__hint ar-mcp-key__err" role="alert">{{ accessError }}</p>
+              </div>
+            </div>
+            <div class="ar-modal__actions">
+              <button type="button" class="ar-btn ar-btn--ghost" @click="accessEdit = null">Cancel</button>
+              <button type="button" class="ar-btn" :disabled="accessBusy" @click="saveAccess">
+                {{ accessBusy ? 'Saving…' : 'Save' }}
+              </button>
             </div>
           </div>
         </div>

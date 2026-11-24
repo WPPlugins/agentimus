@@ -108,11 +108,16 @@ final class Plugin {
 		Activity\IdentityProbe::watch(); // Async look at the home page a self-declared crawler names in its own UA; queued only when one is on the review queue.
 		McpToken::watch(); // Bearer connection-token auth, honored only on the MCP route.
 		Oauth\Server::watch(); // OAuth access-token auth — same route, next seat in the inspector line.
-		( new McpPublicSurface( $this->settings ) )->register(); // Anonymous MCP read-surface: initialize/ping/tools-list answer without auth (they publish nothing mcp.json doesn't); everything else keeps its 401.
+		Abilities\HardBlocks::watch(); // What an agent can never do during a call on the MCP route, whatever its user's role.
+		Abilities\ConnectionGuard::watch( $this->settings ); // A paused connection, or one over the owner's call limit, is refused on the MCP route.
+		( new McpPublicSurface( $this->settings ) )->register(); // Anonymous MCP handshake: initialize/ping answer without auth, and tools/list too when the owner turns on mcp_public_tool_list; everything else keeps its 401.
 
 		( new Endpoints( $this->settings ) )->register();
 		( new Oauth\Consent( $this->settings ) )->register(); // The /agentimus/connect consent page.
 		( new Oauth\Rest( $this->settings ) )->register(); // /oauth/register · /oauth/token · /oauth/grants.
+		( new Abilities\OtherAbilitiesRest() )->register(); // /abilities: the owner's switches for other plugins' abilities.
+		Abilities\Skills::register(); // The private post type that holds saved skills.
+		( new Abilities\SkillsRest() )->register(); // /skills: the owner's Skills screen.
 		( new Tombstones() )->register(); // Records removals for the change feed (self-gates on enable_changes).
 		( new PageBuilders() )->register(); // Builder-owned pages: supplies the REAL body (Elementor/Beaver render) to every read surface via agentimus_markdown_source; ContentWriter asks it before replacing a body.
 		( new Schema( $this->settings ) )->register();
