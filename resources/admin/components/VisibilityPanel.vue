@@ -1,6 +1,6 @@
 <script>
 /**
- * AI Visibility (More → AI Visibility) — track whether AI assistants (ChatGPT, Perplexity, Gemini,
+ * Visibility (More → Visibility) — the Citations tenant tracks whether AI assistants (ChatGPT, Perplexity, Gemini,
  * Claude) mention and cite this site. Two sub-views: Results (the scored latest
  * run) and Settings (brand, competitors, prompts, per-engine keys, schedule).
  *
@@ -13,22 +13,43 @@
  */
 import TagInput from './TagInput.vue';
 import SelectMenu from './SelectMenu.vue';
-import { confirm } from '../confirm.js';
+import RefreshCrank from './RefreshCrank.vue';
+import CardSkeleton from './CardSkeleton.vue';
+import { confirm } from '../js/confirm.js';
+import { bindDocEsc } from '../js/docEsc.js';
+import { groupIcon } from '../js/groupIcons.js';
+import { formatStamp } from '../js/wpDate.js';
+import { answerText, answerParagraphs } from '../js/answerText.js';
 
 export default {
   name: 'VisibilityPanel',
-  components: { TagInput, SelectMenu },
+  components: { TagInput, SelectMenu, RefreshCrank, CardSkeleton },
   props: {
     api: { type: Object, required: true },
+    // Whether the citation-checks FEATURE is on. The screen itself is always
+    // on; this only gates the checks tenant (its views, never the room).
+    checksOn: { type: Boolean, default: true },
+    // Whether the Visibility screen is the tab on view. The panel stays
+    // MOUNTED across tab switches (App uses v-show), so results fetched once
+    // go stale — coming back must quietly re-read them, the same contract
+    // every other data screen keeps.
+    active: { type: Boolean, default: true },
   },
-  emits: ['flash'],
+  emits: ['flash', 'measured', 'view-change', 'navigate', 'enable-checks'],
   data() {
     return {
-      view: 'results',
+      // The landing view matches the leading tab — Performance, the "how did
+      // search go?" answer most visits come for. The room's three views group
+      // by QUESTION: how you performed (people) · whether you're in the
+      // indexes (machines) · whether AI answers cite you.
+      view: 'performance',
+      // Inside Citations: its own workbench pair (Results / Settings).
+      citView: 'results',
       keyMask: '__stored__', // matches Settings::KEY_MASK — a stored key shows as this.
       loaded: false,
       error: '',
       busy: false,
+      quietBusy: false, // background results re-read in flight (spins the runbar's refresh)
       // Which sections just saved ('targets' | 'engines' | 'schedule'), so the "Saved ✓"
       // pulse appears next to the heading you actually changed. A single pill on one
       // heading is useless: flip an engine switch and the confirmation flashes off-screen.
@@ -42,6 +63,15 @@ export default {
       sugg: {}, // Per-product prompt suggestions, keyed by card index: { loading, aiLoading, items }.
       aiAvailable: false, // Site has an AI provider configured (WP 7.0 connectors) — gates "Suggest with AI".
       errorDialog: null, // { id, label, msg, helpUrl } when a Test failure dialog is open.
+      // The open answer, when someone clicks a verdict chip: what was asked, who
+      // answered, and the answer itself — fetched one row at a time.
+      answerDialog: null, // { prompt, label, state, loading, error, data }
+      // Which product cards are open, by product name. A card holds its stats,
+      // its rivals and every question with every engine's verdict, so a site
+      // tracking a few products is metres of page before the second one starts.
+      // A choice made here survives a refresh; only names never seen before take
+      // the default.
+      productOpen: {},
       form: {
         // One card per product. Competitors and questions are chip lists (arrays).
         targets: [{ name: '', category: '', domain: '', active: true, competitors: [], prompts: [] }],
@@ -54,9 +84,20 @@ export default {
   },
   computed: {
     caption() {
-      return this.view === 'results'
+      if (this.view === 'performance') {
+        return 'How your pages did in the results — people, counted by the engines themselves.';
+      }
+      if (this.view === 'aisearch') {
+        return "Are your pages in the engines' indexes — Google's, and Bing's, the one ChatGPT search and Copilot read today. Machines counted here, not people.";
+      }
+      // The checks tenant is off: don't promise "your latest run" above a card
+      // that explains there are no runs.
+      if (!this.checksOn) {
+        return 'Citation checks are switched off — the card below says what they would show.';
+      }
+      return this.citView === 'results'
         ? 'Whether AI assistants mention and link each thing you track — from your latest run.'
-        : 'Add each thing you want to track, then an AI key for each engine that should check it.';
+        : 'Add each thing you want to track, then an AI key for each assistant that should check it.';
     },
     providerIds() {
       return Object.keys(this.providersMeta);
@@ -109,19 +150,122 @@ export default {
     products() {
       return (this.dashboard && this.dashboard.products) || [];
     },
+    // The cards as they are drawn: each product plus the one line that says what
+    // happened to it since the run before.
+    productCards() {
+      return this.products.map((p) => ({ ...p, movement: this.movementOf(p) }));
+    },
   },
   created() {
-    this.load();
+    if (this.checksOn) {
+      this.load();
+    } else {
+      // Nothing to fetch for a switched-off tenant: skip straight past the
+      // skeleton — the landing view is already the tenant that IS alive.
+      this.loaded = true;
+    }
   },
   beforeUnmount() {
     this.clearPoll();
     this.flushTargets(); // best-effort: persist a pending chip edit before teardown.
+    if (this._unEscError) this._unEscError();
+    if (this._unEscAnswer) this._unEscAnswer();
+  },
+  watch: {
+    // Document-level Esc while the test-failure dialog is open — the panel-scoped
+    // handler dies as soon as focus leaves the panel (e.g. a backdrop click).
+    errorDialog(open) {
+      if (this._unEscError) this._unEscError();
+      this._unEscError = open ? bindDocEsc(() => this.closeError()) : null;
+    },
+    answerDialog(open) {
+      if (this._unEscAnswer) this._unEscAnswer();
+      this._unEscAnswer = open ? bindDocEsc(() => this.closeAnswer()) : null;
+    },
+    products: {
+      handler() {
+        this.syncProductFolds();
+      },
+      immediate: true,
+    },
+    // The parent seats screen-mates by sub-view (the index cards belong to
+    // Results only), so the current view is announced upward.
+    view: {
+      handler(v) {
+        this.$emit('view-change', v);
+        // Switching TO Citations re-reads the results quietly — a run may
+        // have finished while the reader was on another view.
+        if ('citations' === v) this.quietReload();
+      },
+      immediate: true,
+    },
+    // Returning to the Visibility screen while Citations is the open view:
+    // same quiet re-read, same reason.
+    active(on) {
+      if (on && 'citations' === this.view) this.quietReload();
+    },
   },
   methods: {
-    // Open a specific sub-view (Results / Settings) — used when the score card's Cited
-    // rung deep-links here based on whether the check setup is complete.
+    groupIcon,
+    // Open a specific sub-view — used when the score card's Cited rung
+    // deep-links here. 'results'/'settings' name the citations workbench pair,
+    // so they open the Citations tab on that inner view. 'aisearch' keeps its
+    // old id and now means the In-the-index view — every stored deep link
+    // (Settings cards, the score) lands where its cards went.
     openView(view) {
-      if ('results' === view || 'settings' === view) this.view = view;
+      if ('performance' === view || 'aisearch' === view) {
+        this.view = view;
+      } else if ('results' === view || 'settings' === view) {
+        this.view = 'citations';
+        this.citView = view;
+      }
+    },
+    // The in-tab switch: the citations tenant's own key, thrown from inside its
+    // own room (the parent persists it through the normal settings autosave).
+    // The quiet half of the freshness rule: re-read the RESULTS without
+    // touching the form (applyConfig on reveal would clobber an in-progress
+    // chip edit) and without the loading skeleton — yesterday's numbers hold
+    // the screen while the fresh ones land. Skipped mid-run: the run's own
+    // poll is already keeping the sheet current.
+    async quietReload() {
+      if (!this.checksOn || !this.loaded || this.busy || this._quietBusy) return;
+      this._quietBusy = true;
+      this.quietBusy = true;
+      try {
+        const d = await this.api.getVisibilityDashboard();
+        this.dashboard = d.dashboard;
+      } catch (e) {
+        // Stale-but-shown beats an error toast on a background courtesy.
+      } finally {
+        this._quietBusy = false;
+        this.quietBusy = false;
+      }
+    },
+    // The off switch asks first: it stops scheduled runs and takes the Cited
+    // rung out of the score — and the dialog states what is KEPT, so nobody
+    // declines out of fear of losing their history.
+    async confirmChecksOff() {
+      const ok = await confirm({
+        title: 'Turn off citation checks?',
+        message: 'Scheduled runs stop and the “Mentioned” rung leaves your score. Your targets, keys and history are all kept — turn it back on any time and it picks up where it left off.',
+        confirmLabel: 'Turn Off',
+        cancelLabel: 'Cancel',
+        tone: 'danger',
+      });
+      if (ok) this.setChecks(false);
+    },
+    setChecks(on) {
+      this.$emit('enable-checks', !!on);
+      if (on) {
+        // Land on SETUP, not Results: a first turn-on has no results to show,
+        // and an empty sheet sends the reader hunting for the form this click
+        // was already promising. (The "never measured" finding's deep link
+        // lands on this same view; a returning owner re-enabling is one click
+        // from their kept history.)
+        this.citView = 'settings';
+        this.loaded = false; // fetch the config the OFF state never loaded.
+        this.load();
+      }
     },
     async load() {
       try {
@@ -227,7 +371,7 @@ export default {
     // Tooltip for an engine's optional "web search" toggle. Each engine grounds a
     // different way, so the hint is per-engine (and nudges you to enable it first).
     webSearchTitle(id) {
-      if (!this.form.providers[id] || !this.form.providers[id].enabled) return 'Turn this engine on first';
+      if (!this.form.providers[id] || !this.form.providers[id].enabled) return 'Turn this assistant on first';
       const hints = {
         openai: 'Answer using a live web search (needs a search-capable model, e.g. gpt-4.1)',
         gemini: 'Answer using a live Google Search',
@@ -275,7 +419,7 @@ export default {
     fmtDate(iso) {
       if (!iso) return '—';
       const d = new Date(iso);
-      return isNaN(d.getTime()) ? '—' : d.toLocaleString();
+      return isNaN(d.getTime()) ? '—' : formatStamp(d);
     },
     scoreTone(n) {
       return n >= 60 ? 'good' : n >= 25 ? 'warn' : 'bad';
@@ -390,7 +534,7 @@ export default {
         this.notify('warn', 'Couldn’t fetch suggestions just now.');
       }
     },
-    // Same, but asks the site's own configured AI for unbranded buyer-intent questions.
+    // Same, but asks the site's own configured AI for unbranded audience-intent questions.
     // Costs a call, so it's a deliberate click; any failure falls back to the templates
     // rather than leaving the owner with nothing.
     async suggestQuestionsAi(i) {
@@ -580,7 +724,7 @@ export default {
           this.busy = false;
           this.notify('warn', r.run.reason === 'no_prompts'
             ? 'Add at least one question in Settings first.'
-            : 'Enable at least one engine and add its API key in Settings first.');
+            : 'Turn on at least one assistant and add its API key in Settings first.');
           return;
         }
 
@@ -607,6 +751,9 @@ export default {
             this.lastRunAt = d.lastRunAt || this.lastRunAt;
             this.busy = false;
             this.notify('success', 'Check complete — results updated.');
+            // No payload: the run's dashboard doesn't carry the composite score —
+            // the rail refetches it quietly so the Cited rung updates in step.
+            this.$emit('measured');
             return;
           }
         } catch (e) {
@@ -628,12 +775,24 @@ export default {
       }
     },
     async clearData() {
+      // The only other delete in the app confirms first (ActivityPanel's Clear
+      // log) — a one-word red button next to "Run check now" must not be the
+      // exception. States what is kept as well as what goes.
+      const ok = await confirm({
+        title: 'Clear citation history?',
+        message: 'This permanently deletes every stored citation result — all runs, for every provider. Your prompts and provider keys are kept. This cannot be undone.',
+        confirmLabel: 'Clear history',
+        cancelLabel: 'Cancel',
+        tone: 'danger',
+      });
+      if (!ok) return;
       this.busy = true;
       try {
         const r = await this.api.clearVisibilityData();
         this.dashboard = r.dashboard;
         this.lastRunAt = r.lastRunAt || '';
         this.notify('success', 'Results cleared.');
+        this.$emit('measured'); // Clearing moves the Cited rung too — back to "run a check".
       } catch (e) {
         this.notify('error', `Clear failed: ${e.message}`);
       } finally {
@@ -654,12 +813,129 @@ export default {
       return (this.providersMeta[id] && this.providersMeta[id].label) || id;
     },
     // Compact label for a cited source: its host, without the www. prefix.
-    srcHost(url) {
+    // A cited source is { url, label }: the address to open, and the name the
+    // engine gave for the site it stands for. Gemini hands back Google's own
+    // redirector as the url on every chunk, so the label is the only place the
+    // site that was actually read is ever named — and rows stored before 1.44
+    // are bare strings with no label at all, which still read as they did.
+    srcUrl(source) {
+      return typeof source === 'string' ? source : (source && source.url) || '';
+    },
+    srcLabel(source) {
+      const label = typeof source === 'string' ? '' : (source && source.label) || '';
+      if (label) return label.replace(/^www\./, '');
+      const url = this.srcUrl(source);
       try {
         return new URL(url).hostname.replace(/^www\./, '');
       } catch (e) {
         return url;
       }
+    },
+    // The engine's own words, with the Markdown it wrote them in taken off —
+    // neither surface renders `**bold**`, so raw syntax is just noise. One line
+    // for the hover hint, paragraphs for the dialog that has room to read them.
+    answerText,
+    answerParagraphs,
+
+    /**
+     * What happened to this product since the run before — the one thing a
+     * number alone cannot say, and the only way to tell at a glance which
+     * folded card moved.
+     *
+     * ⭐ ONE line, not a badge farm: an arrow, a tone, and words that hold the
+     * whole meaning on their own. Colour never carries it by itself (a reader
+     * who cannot see the green still reads "up from 33%"), and the strongest
+     * fact wins the line — a link gained or lost outranks a percentage move,
+     * because a link is the strongest sign this screen has.
+     *
+     * ⭐ It is also where a card admits it is OUT OF STEP with the run above
+     * it: a product paused or added since the last run shows older numbers,
+     * and it says so rather than reading as current.
+     */
+    movementOf(p) {
+      const s = p.summary || {};
+      if (!p.checkedAt) return null; // never checked — the card's own line says that.
+
+      if (!p.inLatestRun) {
+        return { tone: 'flat', arrow: '·', text: `Last checked ${this.fmtDate(p.checkedAt)}` };
+      }
+      if (!s.checks) return null; // every check failed; the summary line says so.
+
+      const prev = p.previous;
+      if (!prev || !prev.checks) return { tone: 'flat', arrow: '·', text: 'First check for this one' };
+
+      const linked = (s.citations || 0) > 0;
+      const wasLinked = (prev.citations || 0) > 0;
+      if (linked && !wasLinked) return { tone: 'up', arrow: '↑', text: 'Linked its site — it didn’t in the run before' };
+      if (!linked && wasLinked) return { tone: 'down', arrow: '↓', text: 'Stopped linking its site' };
+
+      const now = s.visibilityScore;
+      const was = prev.visibilityScore;
+      if (now > was) return { tone: 'up', arrow: '↑', text: `Named in ${now}% of answers, up from ${was}%` };
+      if (now < was) return { tone: 'down', arrow: '↓', text: `Named in ${now}% of answers, down from ${was}%` };
+      return { tone: 'flat', arrow: '·', text: 'No change since the run before' };
+    },
+    // A card with nothing in it (paused, no questions, no results yet) says its
+    // one line and has nothing to fold away.
+    productFoldable(p) {
+      return !!(p.summary && (p.summary.checks || p.summary.errors));
+    },
+    productIsOpen(p) {
+      return this.productOpen[p.name] !== false;
+    },
+    toggleProduct(p) {
+      this.productOpen = { ...this.productOpen, [p.name]: !this.productIsOpen(p) };
+    },
+    // ⭐ One product opens; several start folded. The card's own summary line
+    // stays above the fold either way, so a folded card still answers "how is
+    // this one doing" — the fold hides the detail, never the verdict.
+    syncProductFolds() {
+      const list = this.products;
+      const many = list.length > 1;
+      const next = { ...this.productOpen };
+      let changed = false;
+      list.forEach((p) => {
+        if (!(p.name in next)) {
+          next[p.name] = !many;
+          changed = true;
+        }
+      });
+      if (changed) this.productOpen = next;
+    },
+
+    /**
+     * Open one check in full.
+     *
+     * ⭐ A hover bubble is a HINT — one line, no interaction, gone when the
+     * pointer moves. An answer is something you read: you want to select it,
+     * reach it from a phone (where nothing hovers) and keep it still while you
+     * do. So the chip is a button, the answer is a dialog, and the tooltip goes
+     * back to saying what the click will do. His call, 2026-08-24.
+     *
+     * The row is fetched on open rather than carried in the dashboard payload:
+     * a list read (and the MCP tool that shares it) should not drag every
+     * answer along to draw a summary.
+     */
+    async openAnswer(pr, prompt) {
+      const state = this.chipState(pr);
+      this.answerDialog = {
+        prompt,
+        label: this.providerLabel(pr.provider),
+        state,
+        loading: true,
+        error: '',
+        data: null,
+      };
+      try {
+        const data = await this.api.getVisibilityAnswer(pr.id);
+        // A second click while the first was in flight wins; drop a late reply.
+        if (this.answerDialog) this.answerDialog = { ...this.answerDialog, loading: false, data };
+      } catch (e) {
+        if (this.answerDialog) this.answerDialog = { ...this.answerDialog, loading: false, error: e.message };
+      }
+    },
+    closeAnswer() {
+      this.answerDialog = null;
     },
   },
 };
@@ -667,32 +943,126 @@ export default {
 
 <template>
   <div class="agv">
-    <div v-if="error" class="agv-note agv-note--bad">Could not load AI Visibility: {{ error }}</div>
-    <p v-else-if="!loaded" class="agv-loading">Loading…</p>
+    <div v-if="error" class="agv-note agv-note--bad">Could not load Visibility: {{ error }}</div>
+    <!-- First load in flight: the shared skeleton, not a bare "Loading…" — same
+         treatment as Endpoint Activity and Agent Access. -->
+    <CardSkeleton v-else-if="!loaded" lead="Loading AI visibility…" />
 
     <div v-else class="ar-tabpanel">
-      <nav class="ar-tabpanel__tabs" aria-label="AI Visibility views">
-        <button type="button" class="ar-subnav__item" :class="{ 'is-active': view === 'results' }" @click="view = 'results'">Results</button>
-        <button type="button" class="ar-subnav__item" :class="{ 'is-active': view === 'settings' }" @click="view = 'settings'">Settings</button>
+      <nav class="ar-tabpanel__tabs" aria-label="Visibility views">
+        <!-- Three views, three QUESTIONS: how search went for you (people),
+             whether you're in the indexes (machines), whether AI answers cite
+             you. Search leads — "how did search go?" is the everyday glance —
+             and it is NAMED for its subject (his call: "Performance" alone
+             never said performance of WHAT; the sibling labels all say). The
+             view ids keep their history ('performance' stays this view's id,
+             'aisearch' means the In-the-index view) so every stored deep link
+             still lands. The citations workbench pair nests INSIDE its own
+             tab, as before. -->
+        <button type="button" class="ar-subnav__item" :class="{ 'is-active': view === 'performance' }" @click="view = 'performance'"><span class="ar-subnav__icon" aria-hidden="true" v-html="groupIcon('results')"></span>Search</button>
+        <button type="button" class="ar-subnav__item" :class="{ 'is-active': view === 'aisearch' }" @click="view = 'aisearch'"><span class="ar-subnav__icon" aria-hidden="true" v-html="groupIcon('sources')"></span>In the Index</button>
+        <button type="button" class="ar-subnav__item" :class="{ 'is-active': view === 'citations' }" @click="view = 'citations'"><span class="ar-subnav__icon" aria-hidden="true" v-html="groupIcon('citations')"></span>Citations</button>
       </nav>
       <p class="ar-tabpanel__caption">{{ caption }}</p>
 
       <div class="ar-tabpanel__body">
         <!-- RESULTS -------------------------------------------------------- -->
-        <div v-show="view === 'results'" class="agv-results">
+        <!-- Checks off: the Citations tab holds its own key. Written for a
+             FIRST TIMER, in the worklist intro's own grammar (his call — the
+             ask-first invitation: mark, centered headline, plain explainer,
+             one button, fine print; ar-work__intro reused, zero new CSS). The
+             jargon (the "Cited" rung, keys, credit) only appears after the
+             reader knows what it buys them, and the button says "set up", not
+             "turn on", because that is what the click does: it opens the
+             setup, runs nothing and spends nothing. -->
+        <section v-if="!checksOn && view === 'citations'" class="ar-card ar-card--muted">
+          <h2 class="ar-card__title">Citations <span class="ar-card__tag">Off</span></h2>
+          <!-- "someone", never "a buyer" (his catch): nothing here knows
+               whether the site sells anything. -->
+          <p class="ar-card__lead" style="margin: 0 0 14px; padding: 0; border-bottom: 0;">
+            Whether AI assistants name and link your site when someone asks about your
+            subject — measured on a schedule, never guessed.
+          </p>
+          <div class="ar-work__intro">
+            <!-- The Citations view's own quote marks, at invitation size — the
+                 same symbol its subnav tab wears (one concept, one mark). -->
+            <svg class="ar-work__intro-mark" viewBox="0 0 48 48" width="44" height="44" fill="none"
+                 stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M11 24.5a7 7 0 1 0 7 7C18 24 15.4 15.5 9.8 9" />
+              <path d="M31.4 24.5a7 7 0 1 0 7 7C38.4 24 35.8 15.5 30.2 9" />
+            </svg>
+
+            <h3 class="ar-work__intro-title">Do AI Answers Name Your Site?</h3>
+            <p class="ar-work__intro-lead">
+              Write the questions your site should be the answer to, or let AI suggest a
+              set for you. Agentimus then puts them to ChatGPT, Perplexity, Gemini and
+              Claude on a schedule, using your own AI keys. Each answer is graded: you
+              were mentioned, you were linked, or a rival was named instead. Those
+              verdicts build your history and the “Mentioned” rung of your score.
+            </p>
+
+            <button type="button" class="ar-btn" @click="setChecks(true)">Set up citation checks</button>
+
+            <p class="ar-work__intro-note">
+              Setting this up runs nothing and spends nothing yet. Checks start once you’ve
+              added questions and a key — each run then spends a little of your own AI credit.
+            </p>
+          </div>
+        </section>
+
+        <!-- The citations workbench pair, nested inside its own tab. -->
+        <nav v-if="checksOn && view === 'citations'" class="agv-innernav" aria-label="Citations views">
+          <button type="button" :class="{ 'is-active': citView === 'results' }" @click="citView = 'results'">Results</button>
+          <button type="button" :class="{ 'is-active': citView === 'settings' }" @click="citView = 'settings'">Settings</button>
+        </nav>
+
+        <!-- The tenant's key hangs inside its own door: state named, off switch
+             beside it — the global Features list no longer carries this toggle. -->
+        <div v-if="checksOn && view === 'citations' && citView === 'settings'" class="agv-checkstate">
+          <span>Citation checks are <strong>on</strong> — scheduled runs, the “Mentioned” rung and the MCP read tool are active. Turning them off keeps your targets and history.</span>
+          <!-- A power mark + a confirm (his call): this link stops a scheduled
+               feature and reshapes the score, so it must not fire on a stray
+               click — and the dialog is where the "nothing is lost" promise
+               gets read before it matters. -->
+          <button type="button" class="ar-linkbtn ar-linkbtn--act agv-checkstate__off" @click="confirmChecksOff">
+            <svg class="agv-checkstate__power" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3v9" />
+              <path d="M17.7 7.2a8 8 0 1 1-11.4 0" />
+            </svg>
+            Turn off citation checks
+          </button>
+        </div>
+
+        <div v-show="checksOn && view === 'citations' && citView === 'results'" class="agv-results">
+          <!-- The run summary is one sheet; each tracked product below is its own card. -->
+          <div class="agv-sheet">
           <div class="agv-runbar">
-            <span class="agv-runbar__meta">Last run · {{ fmtDate(lastRunAt) }}</span>
+            <!-- The hand-crank half of the freshness rule — same mark as every
+                 other data card. Re-reads stored results; it never starts a run.
+                 It sits WITH the reading it re-reads, the way it sits beside a
+                 card title everywhere else: loose in a space-between row it
+                 drifted to the middle of the bar and belonged to nothing. -->
+            <div class="agv-runbar__lead">
+              <span class="agv-runbar__meta">Last run · {{ fmtDate(lastRunAt) }}</span>
+              <RefreshCrank
+                :busy="quietBusy"
+                :disabled="busy"
+                :aria-label="quietBusy ? 'Re-reading the citation results…' : 'Re-read the citation results'"
+                :title="quietBusy ? 'Re-reading…' : 'Re-read the citation results'"
+                @refresh="quietReload"
+              />
+            </div>
             <div class="agv-runbar__actions">
-              <button v-if="hasData" type="button" class="ar-btn ar-btn--ghost agv-btn-sm agv-btn-danger" :disabled="busy" @click="clearData">Clear</button>
+              <button v-if="hasData" type="button" class="ar-btn ar-btn--ghost agv-btn-sm agv-btn-danger" :disabled="busy" @click="clearData">Clear history</button>
               <button type="button" class="ar-btn agv-btn-sm" :disabled="busy" @click="run">{{ busy ? 'Running…' : 'Run check now' }}</button>
             </div>
           </div>
 
           <div v-if="!hasData" class="agv-empty">
-            <h2>No results yet</h2>
+            <h2>No Results Yet</h2>
             <p>Head to Settings to add a product with a few questions and one AI key, then run your first check.</p>
             <div class="agv-empty__actions">
-              <button type="button" class="ar-btn" @click="view = 'settings'">Go to Settings</button>
+              <button type="button" class="ar-btn" @click="citView = 'settings'">Go to Settings</button>
               <button type="button" class="ar-btn ar-btn--ghost" :disabled="busy" @click="run">{{ busy ? 'Running…' : 'Run check now' }}</button>
             </div>
           </div>
@@ -723,7 +1093,7 @@ export default {
             </div>
 
             <div class="agv-panel">
-              <h3 class="agv-panel__title">Visibility over time</h3>
+              <h3 class="agv-panel__title">Visibility Over Time</h3>
               <p class="agv-panel__hint">How often AI mentions you, across everything you track — run to run.</p>
               <template v-if="trend.length >= 2">
                 <svg class="agv-spark" viewBox="0 0 460 96" preserveAspectRatio="none">
@@ -743,16 +1113,54 @@ export default {
               <span class="agv-chip" data-state="mention">mentioned</span><small>named it</small>
               <span class="agv-chip" data-state="absent">absent</span><small>didn’t name it</small>
             </div>
+          </template>
+          </div>
 
-            <!-- One self-contained section per product. -->
-            <section v-for="p in products" :key="p.name" class="agv-panel agv-product">
+          <!-- One self-contained card per product, a peer of the summary sheet. -->
+          <template v-if="hasData">
+            <section v-for="(p, pi) in productCards" :key="p.name" class="agv-panel agv-product">
               <div class="agv-product__head">
                 <h3 class="agv-product__name">{{ p.name || 'Your site' }}</h3>
-                <a v-if="p.domain" class="agv-product__site" :href="'https://' + p.domain" target="_blank" rel="noopener">{{ p.domain }} ↗</a>
+                <a v-if="p.domain" class="agv-product__site" :href="'https://' + p.domain" target="_blank" rel="noopener">{{ p.domain }}</a>
                 <span v-if="p.paused" class="agv-paused-pill">Paused</span>
+                <!-- The fold. Its own control on the right of the head, never the
+                     whole row: the product's site link lives here too, and a link
+                     inside a button is neither. -->
+                <button
+                  v-if="productFoldable(p)"
+                  type="button"
+                  class="agv-fold"
+                  :class="{ 'is-open': productIsOpen(p) }"
+                  :aria-expanded="productIsOpen(p) ? 'true' : 'false'"
+                  :aria-controls="`agv-product-body-${pi}`"
+                  :aria-label="`${productIsOpen(p) ? 'Hide' : 'Show'} the detail for ${p.name || 'this product'}`"
+                  @click="toggleProduct(p)"
+                >
+                  <span class="agv-fold__word">{{ productIsOpen(p) ? 'Hide' : 'Detail' }}</span>
+                  <svg class="agv-fold__mark" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9" /></svg>
+                </button>
               </div>
 
+              <!-- ⭐ Above the fold, always: the plain sentence, the same order
+                   the run sheet reads in (headline first, numbers under it). A
+                   folded card still says how this product did. -->
+              <p v-if="p.summary.checks || p.summary.errors" class="agv-product__line">{{ productSummary(p) }}</p>
+              <p v-else-if="p.paused" class="agv-muted">Paused — this one isn’t being checked. <button type="button" class="agv-linkbtn" @click="citView = 'settings'">Turn it back on</button>.</p>
+              <p v-else-if="p.checkedAt" class="agv-muted">The last run didn’t check this one — <button type="button" class="agv-linkbtn" :disabled="busy" @click="run">run a check</button>.</p>
+              <p v-else-if="p.hasQuestions" class="agv-muted">No results for this one yet — <button type="button" class="agv-linkbtn" :disabled="busy" @click="run">run a check</button>.</p>
+              <p v-else class="agv-muted">No questions to ask yet, so there’s nothing to score. <button type="button" class="agv-linkbtn" @click="citView = 'settings'">Add a question</button>.</p>
+
+              <!-- ⛔ And this sits OUTSIDE all of them, deliberately. Written
+                   inside the checked branch it never appeared in the one case it
+                   was written for — a product the last run DIDN'T check, whose
+                   card has to say it is older than the run above it. Caught by
+                   staging that state, not by reading the code. -->
+              <p v-if="p.movement" class="agv-move" :class="'is-' + p.movement.tone">
+                <span class="agv-move__arrow" aria-hidden="true">{{ p.movement.arrow }}</span>{{ p.movement.text }}
+              </p>
+
               <template v-if="p.summary.checks || p.summary.errors">
+                <div v-show="productIsOpen(p)" :id="`agv-product-body-${pi}`">
                 <div class="agv-product__stats">
                   <div class="agv-stat" :data-tone="scoreTone(p.summary.visibilityScore)">
                     <span class="agv-stat__val">{{ p.summary.visibilityScore }}%</span>
@@ -768,8 +1176,6 @@ export default {
                   </div>
                 </div>
 
-                <p class="agv-product__line">{{ productSummary(p) }}</p>
-
                 <div v-if="p.shareOfVoice && p.shareOfVoice.length > 1" class="agv-product__block">
                   <h4 class="agv-sub">Who AI names — {{ p.name || 'you' }} vs rivals</h4>
                   <div v-for="v in sortVoice(p.shareOfVoice)" :key="v.name" class="agv-bar" :class="{ 'is-brand': v.isBrand }">
@@ -780,27 +1186,39 @@ export default {
                 </div>
 
                 <div v-if="p.prompts && p.prompts.length" class="agv-product__block">
-                  <h4 class="agv-sub">Question by question</h4>
+                  <h4 class="agv-sub">Question by Question</h4>
                   <div v-for="(q, i) in p.prompts" :key="i" class="agv-prompt">
                     <div class="agv-prompt__q">{{ q.prompt }}</div>
                     <div class="agv-prompt__providers">
                       <div v-for="(pr, j) in q.providers" :key="j" class="agv-pr">
-                        <span class="agv-chip" :data-state="chipState(pr).cls" :title="pr.error || pr.excerpt || ''">{{ providerLabel(pr.provider) }} · {{ chipState(pr).label }}</span>
+                        <!-- ⭐ No tooltip, and NOT the badge's shape. The verdict
+                             is the one thing here you can press, so it is built
+                             like the app's own buttons — square corners, a raised
+                             ground, and a press that answers — while the WEB tag
+                             beside it stays the flat pill it is. Shape says it at
+                             rest, on a phone, and without colour. His call,
+                             2026-08-24. -->
+                        <button
+                          type="button"
+                          class="agv-chip agv-chip--open"
+                          :data-state="chipState(pr).cls"
+                          :aria-label="`${providerLabel(pr.provider)} · ${chipState(pr).label} — read this answer`"
+                          @click="openAnswer(pr, q.prompt)"
+                        >{{ providerLabel(pr.provider) }} · {{ chipState(pr).label }}</button>
                         <span v-if="pr.error" class="agv-err">{{ pr.error }}</span>
-                        <span v-if="pr.sources && pr.sources.length" class="agv-web" title="Answered using a live web search">web</span>
+                        <span v-if="pr.sources && pr.sources.length" class="agv-web" v-tip="`Answered using a live web search`">web</span>
                         <ul v-if="pr.sources && pr.sources.length" class="agv-src">
-                          <li v-for="(u, k) in pr.sources" :key="k">
-                            <a :href="u" :title="u" target="_blank" rel="noopener nofollow">{{ srcHost(u) }}</a>
+                          <li v-for="(source, k) in pr.sources" :key="k">
+                            <a v-if="srcUrl(source)" :href="srcUrl(source)" v-tip="srcUrl(source)" target="_blank" rel="noopener nofollow">{{ srcLabel(source) }}</a>
+                            <span v-else>{{ srcLabel(source) }}</span>
                           </li>
                         </ul>
                       </div>
                     </div>
                   </div>
                 </div>
+                </div><!-- /the folded body -->
               </template>
-              <p v-else-if="p.paused" class="agv-muted">Paused — this one isn’t being checked. <button type="button" class="agv-linkbtn" @click="view = 'settings'">Turn it back on</button>.</p>
-              <p v-else-if="p.hasQuestions" class="agv-muted">No results for this one yet — <button type="button" class="agv-linkbtn" :disabled="busy" @click="run">run a check</button>.</p>
-              <p v-else class="agv-muted">No questions to ask yet, so there’s nothing to score. <button type="button" class="agv-linkbtn" @click="view = 'settings'">Add a question</button>.</p>
             </section>
           </template>
         </div>
@@ -808,10 +1226,10 @@ export default {
         <!-- SETTINGS ------------------------------------------------------- -->
         <!-- No Save button anywhere on this screen: every control persists itself. Enter
              inside a field would otherwise submit and reload the admin page, so swallow it. -->
-        <form v-show="view === 'settings'" class="agv-form" @submit.prevent>
+        <form v-show="checksOn && view === 'citations' && citView === 'settings'" class="agv-form" @submit.prevent>
           <section class="ar-card">
             <h2 class="ar-card__title">
-              What you're tracking
+              What You're Tracking
               <transition name="agv-fade"><span v-if="savedIn('targets')" class="agv-saved-pill">Saved ✓</span></transition>
             </h2>
             <p class="ar-card__lead">
@@ -830,13 +1248,13 @@ export default {
                     </span>
                   </transition>
                   <label class="ar-toggle agv-sw agv-productcard__toggle"
-                    :title="t.active ? 'Active — included in checks' : 'Paused — skipped in checks'">
+                    v-tip="t.active ? 'Active — included in checks' : 'Paused — skipped in checks'">
                     <input type="checkbox" v-model="t.active" @change="autoSaveTargets(i)" />
                     <span class="ar-toggle__track" aria-hidden="true"></span>
                     <span class="agv-productcard__state">{{ t.active ? 'Active' : 'Paused' }}</span>
                   </label>
                   <button type="button" class="agv-productcard__remove" @click="removeTarget(i)"
-                    :disabled="form.targets.length === 1 && !t.name" title="Remove this product">Remove</button>
+                    :disabled="form.targets.length === 1 && !t.name" v-tip="`Remove this product`">Remove</button>
                 </div>
 
                 <div class="ar-grid">
@@ -852,7 +1270,7 @@ export default {
                     <input type="text" class="ar-input" v-model="t.category" spellcheck="false"
                       maxlength="80"
                       placeholder="e.g. WordPress SEO plugin" @change="autoSaveTargets(i)" />
-                    <small class="ar-field__hint">The category a buyer would shop in — not what you write about. This is what we use to suggest questions.</small>
+                    <small class="ar-field__hint">The category people would look for it in — not what you write about. This is what we use to suggest questions.</small>
                   </div>
                 </div>
                 <div class="ar-grid">
@@ -890,8 +1308,8 @@ export default {
                           type="button"
                           class="agv-linkbtn agv-suggest__trigger"
                           :disabled="suggBusy(i) || !(t.category || '').trim()"
-                          :title="(t.category || '').trim()
-                            ? 'Ask the AI you set up under Settings → AI to write questions a buyer would type'
+                          v-tip="(t.category || '').trim()
+                            ? 'Ask the AI you set up under Settings → AI to write questions people would type'
                             : 'First say what kind of thing this is, above — otherwise the AI has no market to ask about.'"
                           @click="suggestQuestionsAi(i)"
                         >{{ sugg[i] && sugg[i].aiLoading ? 'Asking your AI…' : '✦ Suggest with AI' }}</button>
@@ -910,7 +1328,7 @@ export default {
                       <p v-else-if="sugg[i] && !suggBusy(i) && sugg[i].items" class="agv-muted agv-suggest__empty">
                         {{ (t.category || '').trim()
                           ? 'No new ideas right now — you already track the ones we’d suggest. Type your own above.'
-                          : 'Fill in “What kind of thing is it?” above and we can suggest the questions a buyer would ask.' }}
+                          : 'Fill in “What kind of thing is it?” above and we can suggest the questions people ask.' }}
                       </p>
                     </div>
                   </div>
@@ -926,13 +1344,24 @@ export default {
 
           <section class="ar-card">
             <h2 class="ar-card__title">
-              AI engines
+              AI Assistants
               <transition name="agv-fade"><span v-if="savedIn('engines')" class="agv-saved-pill">Saved ✓</span></transition>
             </h2>
-            <p class="ar-card__lead">Turn on the AI engines you want and paste each one’s API key (you get these from the engine’s own site). Keys stay on your server and are only used to run your checks. Perplexity always answers using a live web search; the others answer from what they already know, unless you switch on their web search. Changes here save on their own.</p>
+            <p class="ar-card__lead">Turn on the AI assistants you want and paste each one’s API key (you get these from each assistant’s own site). Keys stay on your server and are only used to run your checks. Perplexity always answers using a live web search; the others answer from what they already know, unless you switch on their web search. Changes here save on their own.</p>
+            <!-- Pre-empts the fair "why not use WordPress's AI connector?" question a
+                 user or developer will ask on seeing separate keys here. The reason is
+                 intrinsic to the feature, not a WordPress-version thing. -->
+            <p class="ar-card__note ar-card__note--wide">
+              <strong>Why its own keys, and not your WordPress AI connector?</strong> A visibility check is
+              graded on the <strong>sources each assistant cited</strong> in its answer, and it compares
+              <strong>several assistants side by side</strong>. WordPress’s shared AI connector hands back the
+              answer text only, and drops the sources. It also points at a single provider. So it cannot run
+              this check. Talking to each assistant directly is the only way to see who it cited. This is also
+              why citation checks work on WordPress older than 7.0, where that connector does not exist.
+            </p>
             <div class="agv-engines">
               <div class="agv-engine agv-engine--head">
-                <span>Engine</span><span>API key</span><span>Model</span><span></span><span></span>
+                <span>Assistant</span><span>API key</span><span>Model</span><span></span><span></span>
               </div>
               <div v-for="id in providerIds" :key="id" class="agv-engine">
                 <div class="agv-engine__id">
@@ -942,10 +1371,10 @@ export default {
                   </label>
                   <span class="agv-engine__name">
                     <label :for="'agv-eng-' + id" class="agv-engine__toglabel">{{ providersMeta[id].label }}</label>
-                    <span v-if="providersMeta[id].grounded" class="agv-engine__tag" :class="{ 'is-off': !form.providers[id].enabled }" title="Perplexity always answers from a live web search — there's nothing to switch on.">Live web is always on</span>
+                    <span v-if="providersMeta[id].grounded" class="agv-engine__tag" :class="{ 'is-off': !form.providers[id].enabled }" v-tip="`Perplexity always answers from a live web search — there's nothing to switch on.`">Live web is always on</span>
                     <label v-else-if="providersMeta[id].webSearchCapable" class="agv-wspill"
                       :class="{ 'is-on': form.providers[id].web_search, 'is-off': !form.providers[id].enabled }"
-                      :title="webSearchTitle(id)">
+                      v-tip="webSearchTitle(id)">
                       <input type="checkbox" v-model="form.providers[id].web_search" :disabled="!form.providers[id].enabled" @change="autoSaveProviders" />
                       Live web {{ form.providers[id].web_search ? 'on' : 'off' }}
                     </label>
@@ -959,7 +1388,7 @@ export default {
                     @change="autoSaveProviders"
                     :placeholder="providersMeta[id].hasKey ? 'Cleared — this removes the key' : providersMeta[id].keyHint" />
                   <button v-if="providersMeta[id].hasKey || form.providers[id].key" type="button" class="agv-engine__eye"
-                    :title="form.providers[id].reveal ? 'Hide key' : 'Show key'"
+                    v-tip="form.providers[id].reveal ? 'Hide key' : 'Show key'"
                     :aria-label="form.providers[id].reveal ? 'Hide key' : 'Show key'"
                     @click="toggleReveal(id)">
                     <svg v-if="!form.providers[id].reveal" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -984,19 +1413,19 @@ export default {
                   <template v-else-if="tests[id] && tests[id].state === 'bad'">
                     <button type="button" class="agv-engine__status-btn" @click="openError(id)">✗ See error</button>
                     <button type="button" class="agv-engine__status-x" @click="dismissTest(id)"
-                      aria-label="Dismiss error" title="Dismiss">✕</button>
+                      aria-label="Dismiss error" v-tip="`Dismiss`">✕</button>
                   </template>
                   <span v-else-if="providersMeta[id].hasKey" class="agv-engine__saved">✓ saved</span>
-                  <a v-else-if="providersMeta[id].helpUrl" :href="providersMeta[id].helpUrl" target="_blank" rel="noopener" class="agv-engine__help">Get a key ↗</a>
+                  <a v-else-if="providersMeta[id].helpUrl" :href="providersMeta[id].helpUrl" target="_blank" rel="noopener" class="agv-engine__help">Get a key</a>
                 </span>
               </div>
             </div>
 
-            <p class="ar-card__note">
+            <p class="ar-card__note ar-card__note--wide">
               <strong>Already added a key under Settings → AI?</strong> You still need one here. WordPress’s shared
-              connectors hand back the answer text only — they drop the list of sources an engine cited, and those
-              sources are what a visibility check grades. Reading them needs each engine’s own API, so these keys are
-              kept separate. They stay on your server and are only used to run your checks.
+              connectors hand back the answer text only. They drop the list of sources an assistant cited, and those
+              sources are what a visibility check grades. Reading them needs each assistant’s own API, so these keys
+              are kept separate. They stay on your server, and are only used to run your checks.
             </p>
           </section>
 
@@ -1010,7 +1439,7 @@ export default {
             <!-- Master switch — just the toggle + On/Off under the section heading. -->
             <div class="ar-field agv-runfield">
               <div class="agv-switch">
-                <label class="ar-toggle agv-sw" title="Run checks automatically">
+                <label class="ar-toggle agv-sw" v-tip="`Run checks automatically`">
                   <input type="checkbox" id="agv-schedule" v-model="form.scheduleActive" aria-label="Run checks automatically" @change="autoSaveSchedule" />
                   <span class="ar-toggle__track" aria-hidden="true"></span>
                 </label>
@@ -1040,6 +1469,83 @@ export default {
       </div>
     </div>
 
+    <!-- One check, whole: what was asked, who answered, how it was graded, the
+         answer in full and every source it cited. A dialog rather than a hover
+         bubble because an answer is READ — selectable, still while you read it,
+         and reachable on a phone, where nothing hovers. -->
+    <Teleport to="body">
+      <transition name="ar-modal">
+        <div v-if="answerDialog" class="ar-modal" @click.self="closeAnswer">
+          <div
+            class="ar-modal__panel agv-answer"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="agv-answer-title"
+            tabindex="-1"
+            @keydown.esc="closeAnswer"
+          >
+            <div class="ar-modal__head">
+              <h2 id="agv-answer-title" class="ar-modal__title">{{ answerDialog.prompt }}</h2>
+              <p class="ar-modal__lead agv-answer__meta">
+                <span class="agv-chip agv-chip--static" :data-state="answerDialog.state.cls">{{ answerDialog.label }} · {{ answerDialog.state.label }}</span>
+                <template v-if="answerDialog.data">
+                  <span class="agv-answer__model">{{ answerDialog.data.model }}</span>
+                  <span class="agv-answer__when">{{ fmtDate(answerDialog.data.checkedAt) }}</span>
+                </template>
+              </p>
+            </div>
+
+            <div class="ar-modal__body">
+              <div class="ar-modal__scroll">
+                <p v-if="answerDialog.loading" class="agv-muted">Reading this check…</p>
+                <p v-else-if="answerDialog.error" class="agv-answer__err">{{ answerDialog.error }}</p>
+
+                <template v-else-if="answerDialog.data">
+                  <!-- A check that never finished has no answer to show; the
+                       engine's own words about why are what there is. -->
+                  <template v-if="answerDialog.data.error">
+                    <h3 class="agv-answer__h">This check didn’t finish</h3>
+                    <p class="agv-answer__err">{{ answerDialog.data.error }}</p>
+                  </template>
+
+                  <template v-else>
+                    <p
+                      v-for="(para, k) in answerParagraphs(answerDialog.data.hasFullAnswer ? answerDialog.data.answer : answerDialog.data.excerpt)"
+                      :key="k"
+                      class="agv-answer__p"
+                    >{{ para }}</p>
+
+                    <!-- ⭐ An absence names itself: a check from before answers
+                         were kept whole shows its opening, and says that is
+                         what it is, rather than passing a fragment off as the
+                         whole answer. -->
+                    <p v-if="!answerDialog.data.hasFullAnswer" class="agv-answer__note">
+                      This check ran before Agentimus kept answers in full, so only its opening was
+                      stored. Answers from your next check onwards are kept whole.
+                    </p>
+                  </template>
+
+                  <div v-if="answerDialog.data.sources && answerDialog.data.sources.length" class="agv-answer__sources">
+                    <h3 class="agv-answer__h">What it cited</h3>
+                    <ul class="agv-src agv-src--stacked">
+                      <li v-for="(source, k) in answerDialog.data.sources" :key="k">
+                        <a v-if="srcUrl(source)" :href="srcUrl(source)" target="_blank" rel="noopener nofollow">{{ srcLabel(source) }}</a>
+                        <span v-else>{{ srcLabel(source) }}</span>
+                      </li>
+                    </ul>
+                  </div>
+                </template>
+              </div>
+            </div>
+
+            <div class="ar-modal__actions">
+              <button type="button" class="ar-btn" @click="closeAnswer">Close</button>
+            </div>
+          </div>
+        </div>
+      </transition>
+    </Teleport>
+
     <!-- Test-failure dialog: the full provider error, wrapped and readable, with
          any URLs in it turned into real clickable links. -->
     <Teleport to="body">
@@ -1065,7 +1571,7 @@ export default {
               </div>
             </div>
             <div class="ar-modal__actions agv-err__actions">
-              <a v-if="errorDialog.helpUrl" :href="errorDialog.helpUrl" target="_blank" rel="noopener" class="ar-btn ar-btn--ghost agv-btn-sm">Get a key ↗</a>
+              <a v-if="errorDialog.helpUrl" :href="errorDialog.helpUrl" target="_blank" rel="noopener" class="ar-btn ar-btn--ghost agv-btn-sm">Get a key</a>
               <button type="button" class="ar-btn ar-btn--ghost agv-btn-sm" :disabled="errorTesting" @click="testKey(errorDialog.id)">{{ errorTesting ? 'Testing…' : 'Test again' }}</button>
               <button type="button" class="ar-btn agv-btn-sm" :disabled="errorTesting" @click="closeError">Close</button>
             </div>
@@ -1077,7 +1583,6 @@ export default {
 </template>
 
 <style scoped>
-.agv-loading { color: var(--ar-ink-soft); padding: 22px 26px; }
 
 /* Notices */
 .agv-note { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 16px 26px 0; padding: 10px 14px; font-size: 13px; background: var(--ar-surface); border: 1px solid var(--ar-line); border-left: 3px solid var(--ar-ink-faint); border-radius: var(--ar-radius); }
@@ -1086,7 +1591,36 @@ export default {
 .agv-note--bad, .agv-note--error { border-left-color: var(--ar-bad); }
 .agv-note__x { background: none; border: 0; font-size: 17px; line-height: 1; cursor: pointer; color: var(--ar-ink-faint); }
 
-.agv-results { padding: 22px 26px; }
+/* Results is a transparent stack on wp-admin's background: the run summary is one
+   sheet, then every tracked product is its own full-width card — the same free-
+   standing-card grammar as the Settings page. */
+/* Nested workbench tabs inside the Citations tab — pill-segmented and quieter
+   than the screen's own subnav, so the hierarchy reads at a glance. */
+.agv-innernav { display: flex; gap: 8px; margin: 2px 0 18px; }
+.agv-innernav button {
+  font-family: var(--ar-mono); font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase;
+  padding: 8px 16px; border: 1px solid var(--ar-line); border-radius: 999px;
+  background: var(--ar-surface); color: var(--ar-ink-soft); cursor: pointer;
+}
+.agv-innernav button.is-active { background: var(--ar-ink); border-color: var(--ar-ink); color: var(--ar-surface); }
+.agv-innernav button:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; }
+/* The in-tab feature key: current state named, the off switch beside it. */
+.agv-checkstate {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 16px;
+  margin: 0 0 16px; padding: 10px 14px; font-size: 12.5px; color: var(--ar-ink-soft);
+  background: var(--ar-surface-2); border: 1px solid var(--ar-line); border-radius: var(--ar-radius);
+}
+.agv-checkstate__off { color: var(--ar-bad); display: inline-flex; align-items: center; gap: 5px; }
+.agv-checkstate__power { flex: 0 0 auto; }
+
+.agv-results { display: grid; gap: 18px; }
+.agv-sheet {
+  padding: 22px 26px;
+  background: var(--ar-surface); border: 1px solid var(--ar-line);
+  border-radius: var(--ar-radius);
+}
+.agv-product { padding: 22px 26px; margin-bottom: 0; }
+.agv-form { display: grid; gap: 18px; }
 .agv-muted { color: var(--ar-ink-soft); font-size: 13px; }
 .agv-headline { font-family: var(--ar-serif); font-size: 16.5px; line-height: 1.5; color: var(--ar-ink); margin: 0 0 20px; max-width: 70ch; text-wrap: pretty; }
 /* Auto-save confirmation pill next to the section title. */
@@ -1103,6 +1637,7 @@ export default {
 
 /* Run bar */
 .agv-runbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; }
+.agv-runbar__lead { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .agv-runbar__meta { color: var(--ar-ink-soft); font-family: var(--ar-mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; }
 .agv-runbar__actions { display: flex; align-items: center; gap: 8px; }
 
@@ -1143,7 +1678,14 @@ export default {
 .agv-stat[data-tone="warn"] .agv-stat__val { color: var(--ar-warn, #b7791f); }
 .agv-stat[data-tone="bad"] .agv-stat__val { color: var(--ar-bad); }
 .agv-stat__label { display: block; margin-top: 6px; font-size: 11.5px; color: var(--ar-ink-soft); }
-.agv-product__line { margin: 0 0 14px; font-size: 13.5px; color: var(--ar-ink-soft); }
+.agv-product__line { margin: 0 0 6px; font-size: 13.5px; color: var(--ar-ink-soft); }
+/* What moved, in the app's own trend idiom (.ar-rd__trend): an arrow, a tone
+   and words — never colour on its own. */
+.agv-move { display: flex; align-items: baseline; gap: 7px; margin: 0 0 14px; font-size: 12.5px; line-height: 1.5; }
+.agv-move.is-up { color: var(--ar-good); }
+.agv-move.is-down { color: var(--ar-bad); }
+.agv-move.is-flat { color: var(--ar-ink-faint); }
+.agv-move__arrow { font-weight: 700; font-size: 13px; }
 .agv-product__block { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--ar-line); }
 .agv-sub { margin: 0 0 10px; font-family: var(--ar-mono); font-size: 10.5px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ar-ink-faint); }
 
@@ -1263,6 +1805,39 @@ export default {
 .agv-prompt__providers { display: flex; flex-direction: column; gap: 8px; }
 .agv-pr { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .agv-chip { font-family: var(--ar-mono); font-size: 10.5px; letter-spacing: 0.03em; padding: 3px 9px; border-radius: 20px; border: 1px solid var(--ar-line); background: var(--ar-surface-2); color: var(--ar-ink-soft); }
+/* The verdict chip is a button now — it opens the answer. It keeps the chip's
+   look (a button's UA styles are reset above by the shared declaration) and
+   gains what a control owes: a pointer, a hover, a visible focus ring, and the
+   chevron that tells it apart from the WEB badge sitting next to it. */
+button.agv-chip { cursor: pointer; font-weight: inherit; line-height: inherit; }
+button.agv-chip:hover { border-color: var(--ar-line-strong); background: var(--ar-surface); }
+button.agv-chip:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; }
+/* Square corners against the badge's pill, a little more room, and the press
+   the app's own buttons have — an .ar-btn in miniature, keeping the verdict
+   colour it has always carried. */
+.agv-chip--open { border-radius: var(--ar-radius); padding: 4px 11px; transition: transform 0.12s, background 0.22s ease, border-color 0.22s ease; }
+.agv-chip--open:active { transform: translateY(1px); }
+@media (prefers-reduced-motion: reduce) { .agv-chip--open { transition: none; } }
+.agv-chip--static { cursor: default; }
+/* The card's fold: a quiet control, and a WORD beside the mark — a lone chevron
+   makes a reader guess which way it points. It sits at the end of the head row,
+   pushed there by its own margin so the title and site link keep their places. */
+.agv-fold { margin-left: auto; align-self: center; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; padding: 4px 8px; border: 1px solid var(--ar-line); border-radius: var(--ar-radius); background: transparent; color: var(--ar-ink-soft); font-family: var(--ar-mono); font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; transition: transform 0.12s, background 0.22s ease, border-color 0.22s ease; }
+.agv-fold:hover { background: var(--ar-surface); border-color: var(--ar-line-strong); color: var(--ar-ink); }
+.agv-fold:active { transform: translateY(1px); }
+.agv-fold:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px; }
+.agv-fold__mark { flex: 0 0 auto; transition: transform 0.16s ease; }
+.agv-fold.is-open .agv-fold__mark { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) { .agv-fold, .agv-fold__mark { transition: none; } }
+.agv-answer .ar-modal__scroll { max-width: 74ch; }
+.agv-answer__meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.agv-answer__model, .agv-answer__when { font-family: var(--ar-mono); font-size: 10.5px; letter-spacing: 0.04em; color: var(--ar-ink-faint); }
+.agv-answer__p { margin: 0 0 12px; font-size: 13.5px; line-height: 1.65; color: var(--ar-ink); }
+.agv-answer__h { margin: 18px 0 8px; font-family: var(--ar-sans); font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ar-ink-faint); }
+.agv-answer__note { margin: 14px 0 0; padding-top: 12px; border-top: 1px dashed var(--ar-line); font-size: 12.5px; line-height: 1.6; color: var(--ar-ink-soft); }
+.agv-answer__err { margin: 0; font-size: 13px; line-height: 1.6; color: var(--ar-bad); }
+.agv-src--stacked { gap: 6px 12px; }
+.agv-src--stacked::before { content: none; }
 .agv-chip[data-state="cited"] { color: var(--ar-good); border-color: color-mix(in srgb, var(--ar-good) 35%, var(--ar-line)); }
 .agv-chip[data-state="mention"] { color: var(--ar-accent); border-color: color-mix(in srgb, var(--ar-accent) 35%, var(--ar-line)); }
 .agv-chip[data-state="err"] { color: var(--ar-bad); border-color: color-mix(in srgb, var(--ar-bad) 35%, var(--ar-line)); }
@@ -1279,7 +1854,7 @@ export default {
 
 /* Empty state */
 .agv-empty { text-align: center; background: var(--ar-surface); border: 1px dashed var(--ar-line-strong); border-radius: var(--ar-radius); padding: 40px 20px; }
-.agv-empty h2 { margin: 0 0 6px; font-family: var(--ar-serif); }
+.agv-empty h2 { margin: 0 0 6px; font-family: var(--ar-serif); color: var(--ar-ink); }
 .agv-empty p { color: var(--ar-ink-soft); max-width: 460px; margin: 0 auto 16px; font-size: 13.5px; }
 .agv-empty__actions { display: flex; gap: 10px; justify-content: center; }
 

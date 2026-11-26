@@ -4,9 +4,12 @@
  *
  * First-party, local-only (never transmitted anywhere). Stores the endpoint,
  * the classified agent, and a truncated User-Agent — and DELIBERATELY no IP
- * address, so there's no PII/GDPR footprint by default. Called only from the
- * discovery/agent serve paths (low-frequency), so a single INSERT per hit is
- * negligible.
+ * address, so there's no PII/GDPR footprint by default.
+ *
+ * Called from the discovery/agent serve paths, and — when the owner leaves it on
+ * — from {@see PageViews} for a machine reading ordinary HTML. Those two streams
+ * differ in volume by orders of magnitude, which is why they no longer share a
+ * write budget ({@see flood_bucket()}).
  *
  * @package Agentimus
  */
@@ -60,7 +63,37 @@ final class Recorder {
 	 *
 	 * @param string $endpoint Short endpoint label (e.g. "discovery.json").
 	 */
-	public static function record( $endpoint ) {
+	/**
+	 * Record a request that was TURNED AWAY at the door, never served.
+	 *
+	 * The log's promise is "what agents fetched", so a refusal must never be
+	 * mistaken for a read: these rows carry `refused = 1` and are excluded from
+	 * every read total (hits per day, by endpoint, top clients). What they DO
+	 * feed is the record the owner actually wants — the review queue and the
+	 * weekly digest — because "someone impersonated OpenAI on your site and was
+	 * refused" is exactly the event enforcement used to swallow in silence.
+	 *
+	 * Deliberately narrow: only PROVEN-IDENTITY refusals (a forged signature, or
+	 * a claimed crawler whose operator's own check says it isn't). An ordinary
+	 * denylist block is a rule the owner already knows about, and logging a
+	 * blocked scanner's every retry would bury the signal in noise.
+	 *
+	 * @param string $endpoint Endpoint label the client tried to fetch.
+	 * @return void
+	 */
+	public static function record_refusal( $endpoint ) {
+		self::record( $endpoint, true );
+	}
+
+	/**
+	 * @param string $endpoint Endpoint label.
+	 * @param bool   $refused  True when the request was refused, not served.
+	 * @param string $path     Which page was read, for a label that groups many
+	 *                         addresses ({@see PageViews::address()}). '' otherwise.
+	 * @param int    $post_id  Which post was read, when the request resolved to one.
+	 *                         0 otherwise.
+	 */
+	public static function record( $endpoint, $refused = false, $path = '', $post_id = 0 ) {
 		if ( ! self::enabled() ) {
 			return;
 		}
@@ -83,7 +116,8 @@ final class Recorder {
 		// ~1-in-FLOOD_SAMPLE, so no single source drives unbounded INSERTs; the row cap
 		// (trim_to_cap) is the hard backstop.
 		//
-		// TWO buckets only — 'a' for ALL recognised traffic, 'u' for all unrecognised — deliberately
+		// Two buckets PER STREAM — 'a' for ALL recognised traffic, 'u' for all unrecognised
+		// (see flood_bucket(), which keeps the page-view stream's pair separate) — deliberately
 		// NOT one per bot name. A per-name bucket handed each of the ~22 forgeable known-bot strings
 		// its own 300-budget, so an attacker rotating names multiplied the budget to thousands of
 		// guaranteed INSERTs/min. Sharing one recognised budget removes that multiplier entirely:
@@ -93,8 +127,9 @@ final class Recorder {
 		// over it they are sampled (not dropped), preserving proportions.
 		$recognised = Classifier::is_recognised_agent( $ua );
 		$threshold  = $recognised ? self::RECOGNISED_THRESHOLD : self::FLOOD_THRESHOLD;
-		$count      = self::note_hit( $recognised ? 'a' : 'u', $threshold );
-		if ( ! self::survives_flood( $count, $threshold, wp_rand( 1, self::FLOOD_SAMPLE ) ) ) {
+		$count      = self::note_hit( self::flood_bucket( $endpoint, $recognised ), $threshold );
+		if ( ! self::survives_flood( $count, $threshold, wp_rand( 1, self::FLOOD_SAMPLE ) )
+			&& ! self::beats_flood_by_signature() ) {
 			return;
 		}
 
@@ -111,9 +146,22 @@ final class Recorder {
 			// an engine from an IP that isn't that engine is still caught as an impostor. Runs even
 			// when verify_bots is off: turning identify on implies confirming a claimed engine too.
 			$network = (string) BotVerifier::attribute_ip( $ip )['network'];
-			$verdict = self::engine_verdict( $ua, $ip );
+			$verdict = self::client_verdict( $ua, $ip );
 		} else {
 			$verdict = self::verdict( $ua );
+		}
+		// A Web Bot Auth signature outranks both claim-based paths: verified math from
+		// a recognised operator is a stronger "1" than any DNS inference, and failed
+		// math is a stronger "2". Unsigned/unknown/indeterminate leaves the claim-based
+		// verdict exactly as it was — most crawlers don't sign yet, and never lose
+		// standing for it.
+		// ⭐ THE SIGNER IS RECORDED SEPARATELY FROM THE VERDICT, and on purpose: a
+		// signature that changed nothing about this client's standing still HAPPENED,
+		// and a row is the only place that fact can survive. See signature_face().
+		$sig_verdict = self::signature_verdict();
+		$signer      = self::signature_face();
+		if ( 0 !== $sig_verdict ) {
+			$verdict = $sig_verdict;
 		}
 		$is_spoof = Classifier::is_spoof( $ua );
 
@@ -126,10 +174,31 @@ final class Recorder {
 				'ua'       => substr( $ua, 0, 255 ),
 				'verdict'  => $verdict,
 				'network'  => substr( $network, 0, 128 ),
+				'signer'   => substr( $signer, 0, 64 ),
+				'refused'  => $refused ? 1 : 0,
+				// ⛔ Never cut short: a truncated path is a link to a page that does
+				// not exist. One too long to keep is not kept, and the row says so by
+				// having none.
+				'path'     => strlen( (string) $path ) <= 255 ? (string) $path : '',
+				'post_id'  => max( 0, (int) $post_id ),
 				'hit_at'   => current_time( 'mysql', true ), // GMT.
 			),
-			array( '%s', '%s', '%s', '%d', '%s', '%s' )
+			array( '%s', '%s', '%s', '%d', '%s', '%s', '%d', '%s', '%d', '%s' )
 		);
+
+		if ( 2 === (int) $verdict ) {
+			/**
+			 * Fires when a recorded hit carries a PROVEN-impostor verdict — a client
+			 * claiming a verified bot's name whose address conclusively failed the
+			 * operator's own check. Carries the client NAME only, never an IP; any
+			 * listener owes its own debouncing (this fires per hit, and a forged
+			 * crawler's crawl is many hits).
+			 *
+			 * @param string $client The client label Classifier::classify() gave this UA.
+			 * @param string $ua     The raw user-agent string.
+			 */
+			do_action( 'agentimus_impostor_flagged', $agent, $ua );
+		}
 
 		// OPT-IN, minimised IP capture. Only when the owner turned it on, and only for a
 		// client that is suspicious at record time — a proven impersonator (verdict 2) or a
@@ -177,6 +246,54 @@ final class Recorder {
 	}
 
 	/**
+	 * Which flood budget this hit spends.
+	 *
+	 * ⛔⛔ PAGE VIEWS GET THEIR OWN, and this is not a nicety. A crawl of the
+	 * CONTENT is orders of magnitude more requests than a crawl of the generated
+	 * files — one llms.txt fetch, then five hundred articles. Sharing a bucket
+	 * would let the page stream spend the whole per-minute budget and start
+	 * sampling away the llms.txt, .md and sitemap hits this log was built to
+	 * show. Two streams, two ceilings, so adding the second cannot cost the
+	 * first anything.
+	 *
+	 * ⚠️ The existing keys ('a' / 'u') are deliberately UNCHANGED, so an upgrade
+	 * does not hand every site a fresh budget mid-window.
+	 *
+	 * @param string $endpoint   The endpoint label being recorded.
+	 * @param bool   $recognised Whether the UA names a specific known crawler.
+	 * @return string Bucket key.
+	 */
+	private static function flood_bucket( $endpoint, $recognised ) {
+		$stream = ( PageViews::LABEL === $endpoint ) ? 'p' : '';
+		return $stream . ( $recognised ? 'a' : 'u' );
+	}
+
+	/**
+	 * Whether this request's signature earns it a place in the log even though its
+	 * bucket is over budget.
+	 *
+	 * ⭐⭐ A CRYPTOGRAPHICALLY VERIFIED REQUEST IS NEVER SAMPLED AWAY. Signed
+	 * traffic is vanishingly rare — nothing has ever signed to heera.it — and it
+	 * is the entire reason the `signer` column exists. Losing the one signed
+	 * request in a million to a 1-in-20 flood sample would put us straight back
+	 * where we were: the maths passed, and the log said nothing happened.
+	 *
+	 * ⛔ VERIFIED ONLY, never merely "carried a signature". A FAILED signature is
+	 * cheap to manufacture at volume — any garbage in the header fails — so
+	 * exempting those would hand a flooder an unlimited bypass around the write
+	 * budget. A verified one needs the operator's private key, which is not
+	 * something a flood can produce.
+	 *
+	 * @return bool
+	 */
+	private static function beats_flood_by_signature() {
+		if ( ! Guard::verification_on() ) {
+			return false;
+		}
+		return 'verified' === \Agentimus\BotSignature::current()['state'];
+	}
+
+	/**
 	 * The live forward-confirmed reverse-DNS verdict for a UA that CLAIMS a verifiable
 	 * search engine, as a storable tinyint — the "verify the identity, keep no IP"
 	 * design. Runs only when the owner has opted into verification and only for a UA
@@ -196,7 +313,75 @@ final class Recorder {
 		if ( ! Guard::verification_on() ) {
 			return 0;
 		}
-		return self::engine_verdict( $ua, Guard::client_ip() );
+		return self::client_verdict( $ua, Guard::client_ip() );
+	}
+
+	/**
+	 * The current request's Web Bot Auth verdict in activity-table vocabulary:
+	 * 1 = the signature verifies AND the signer is a recognised operator;
+	 * 2 = the signature conclusively fails (a forged claim);
+	 * 0 = everything else — unsigned, unknown signer, or indeterminate — which
+	 * must never override the claim-based verdict either way.
+	 *
+	 * @return int
+	 */
+	private static function signature_verdict() {
+		if ( ! Guard::verification_on() ) {
+			return 0;
+		}
+		if ( \Agentimus\BotSignature::conclusively_failed() ) {
+			return 2;
+		}
+		return '' !== \Agentimus\BotSignature::verified_known_label() ? 1 : 0;
+	}
+
+	/**
+	 * WHO the current request's signature speaks for, for the log's `signer`
+	 * column — asked and answered independently of what that signature was WORTH.
+	 *
+	 * ⭐⭐ RECORDED EVEN WHEN THE VERDICT STAYS 0. A valid signature from an origin
+	 * this site does not recognise grants no standing — that is deliberate, and
+	 * {@see BotSignature::verified_known_label()} keeps it that way — but until
+	 * this existed it also left no trace whatsoever, because the signer was only
+	 * written when the verdict moved. So the first operator to sign a site that
+	 * is neither Google nor OpenAI was INVISIBLE: the crypto passed, the row said
+	 * "unchecked", and the owner asking "has anything signed to me yet?" was told
+	 * no by a log that had in fact seen it. The three readable pairs now are:
+	 *   verdict 1 + signer — signed, and by an operator we recognise;
+	 *   verdict 0 + signer — signed, by an operator we cannot vouch for;
+	 *   verdict 2 + signer — signed badly: the maths failed, and it claimed them.
+	 * A row can never carry a signer for any other reason — face() speaks only
+	 * for the verified and the failed — so the pairs stay unambiguous.
+	 *
+	 * Costs nothing extra: the verdict path above has already memoised the one
+	 * inspection this request will ever do ({@see BotSignature::current()}).
+	 *
+	 * @return string
+	 */
+	private static function signature_face() {
+		if ( ! Guard::verification_on() ) {
+			return '';
+		}
+		return \Agentimus\BotSignature::face();
+	}
+
+	/**
+	 * The full claim-based verdict: reverse-DNS first (the per-request check), then the
+	 * published-IP-range fallback for a claim the registry can range-verify — either a
+	 * range-only operator (GPTBot…) or an rDNS engine whose lookup was inconclusive
+	 * (resolver down, budget spent) or said no to an address the operator's own list
+	 * names. The range side reads a cron-fetched cache and
+	 * NEVER fetches on this path ({@see BotRanges::verdict}), so it adds no latency
+	 * and no new failure mode; with the publisher unreachable it just answers 0.
+	 *
+	 * @param string $ua Raw User-Agent.
+	 * @param string $ip Source IP.
+	 * @return int 0 = unchecked/inconclusive, 1 = verified, 2 = spoofed.
+	 */
+	public static function client_verdict( $ua, $ip ) {
+		// The cascade itself lives with the verifier now ({@see BotVerifier::claim_verdict})
+		// — one definition shared with the Guard and the admin re-check.
+		return BotVerifier::claim_verdict( $ua, $ip, false );
 	}
 
 	/**

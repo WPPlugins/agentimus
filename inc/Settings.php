@@ -14,6 +14,15 @@ final class Settings {
 
 	const OPTION = 'agentimus_settings';
 
+	/** Decision dates for the block/trust lists: { allow: { token → unix }, block: { … } }.
+	 *  A side option (autoload off), written by {@see update()} whenever a token enters or
+	 *  leaves blocked_agents / allowed_agents — so BOTH the review queue's one-click
+	 *  Allow/Block and a manual chip edit get dated through the one seam they share.
+	 *  Purely informational (the client manager shows "blocked on …"); the lists
+	 *  themselves stay the plain string arrays they have always been, so nothing
+	 *  existing changes shape. Entries predating this option simply have no date. */
+	const DECISIONS_OPTION = 'agentimus_client_decisions';
+
 	/**
 	 * The retention periods and row caps the UI offers, in the order it offers them. The
 	 * sanitiser snaps to these, and the settings form renders from them, so the two can
@@ -39,9 +48,25 @@ final class Settings {
 			'enable_topics'    => true,  // Per-page AI topics → JSON-LD keywords + per-page markdown front matter. On by default; each page still controls its own topics via the editor meta box.
 			'enable_ai_description' => true, // Per-page AI description → JSON-LD `description` + the per-page markdown lead, plus (when ai_description_meta_tag is on) the HTML <meta name="description">. On by default; blank pages fall back to the excerpt. Each page sets its own value via the editor meta box.
 			'ai_description_meta_tag' => true, // Sub-option of enable_ai_description: also make the AI description the page's <meta name="description"> — replacing the theme's, still deferring wholesale to a real SEO plugin. Off = enrich only JSON-LD + .md and never touch the <head>. See Description::should_emit()/meta_tag_enabled().
+			'enable_seo_titles' => true, // Solo mode only (SeoContext): a per-page "SEO title" field that replaces the title part of the document title, site-name suffix kept. Gap-only in spirit — with no per-page value nothing changes, and with an SEO suite active the field hides and the filter stands down at request time, so it's safe on by default. See Seo.
+			'enable_social_cards' => true, // Solo mode only: Open Graph/X card tags on the front page + singular views, so shared links preview with a real title, description and image. GAP-ONLY like the description meta tag: the head is buffered and ours print only when no theme/plugin (Jetpack, a social plugin, the-alpha) already emitted og: tags. See Seo::buffer_end().
+			'enable_canonicals' => true, // Solo mode only: rel=canonical on the views core leaves bare — blog-as-front + main archive kinds. Gap-only via the same head buffer (a theme may fill these too); core already covers every singular view; paginated pages 2+ get NOTHING (self-referential paged canonicals are a later refinement, a page-1 pointer would be wrong). See Seo::output_canonical().
+			'social_default_image' => 0, // Attachment ID of a site-wide fallback card image, used when a shared page has no featured image (the Site Icon is the final fallback). 0 = none. Picked via the media button in Settings → Discovery → Search basics.
+			'enable_ask_ai'    => true, // "Ask AI about this post" bar after singular post content — assistant links (ChatGPT, Claude, Perplexity, Google AI Mode, Grok) prefilled with the post's URL, so one reader click becomes an assistant fetch the request log can see. On by default: plain links, no script, nothing sent until a reader clicks. Post types via the agentimus_ask_ai_post_types filter. See AskAi.
 			'topics_derive_default' => true, // Default for new posts: also derive topics from the page's tags & categories (a manual list still wins).
 			'topics_max'       => 12,    // Hard cap on emitted topics per page, to keep the machine surfaces lean.
 			'enable_activity'  => true,
+			// Record a MACHINE's visit to an ordinary page, not just to the generated
+			// agent files. ON by default: without it the Request Log's own promise
+			// ("every visit a machine made to your site") is false, and Web Bot Auth
+			// signs requests for PAGES — so a signed visit was invisible. Humans are
+			// never recorded here (see Activity\PageViews::is_machine).
+			// ⚠️ This is the log's high-volume stream by far: a crawler fetches one
+			// llms.txt and then five hundred articles. It has its own write budget so
+			// it cannot sample the endpoint stream away (Recorder::flood_bucket), but
+			// on a heavily-crawled site it will reach the row cap sooner. Turn it off
+			// to go back to recording only the generated surfaces.
+			'log_page_views'   => true,
 			// How long agent hits + AI-referral counts are KEPT. The dashboard reports on at
 			// most 30 days of that (Repository::report_days), so keeping more gives the
 			// Request log a deeper history without stretching the summary cards. Flagged IPs
@@ -59,23 +84,42 @@ final class Settings {
 			'enable_referral_beacon' => false, // Opt-in "CDN mode": count AI referrals via a tiny front-end beacon instead of server-side, so the count survives a full-page CDN/edge cache (which hides server-side hits). OFF by default — a normal site adds NO front-end script and counts server-side. When ON, the server-side recorder stands down (the two can't be deduped: no per-visit id). See Activity\Referrals::beacon_enabled().
 			'log_unknown_referrers' => false, // Opt-in diagnostic: when a human browser arrives from a referrer/utm_source the AI-source map does NOT recognise, record just that host/token so the owner can see what "Traffic from AI" is missing (a miss is otherwise invisible). OFF by default because, unlike the referral counter, it writes on EVERY externally referred page view — it's meant to run for a week, not forever. See Activity\UnknownSources.
 			'enable_page_checks' => true, // Editor-only "AI Readability" panel: per-page pass/warn checks (headings, summary, thin content, link density, image alt). No front-end output — an authoring aid — so it's safe on by default.
-			'enable_visibility' => false, // Opt-in "AI Visibility" (citation tracking): enable the AI Visibility screen (More menu) AND the Cited rung in the score. OFF by default — it's BYOK (spends the owner's AI credit) and most sites won't use it, so citation only enters the UI + the composite when explicitly turned on. When off the score is a clean 4-rung ladder (Cited excluded, weight redistributed).
-			'enable_sitemap'   => true, // Gap-only fallback: stands down when core/SEO provides one, so it's safe on by default.
+			'enable_share_copy'  => true, // Editor-only "Share" tab in the Agentimus panel: per-network share drafts written locally (optional per-card AI polish when a provider is configured). No front-end output, nothing posted anywhere — an authoring aid like the readability panel, so on by default. Off = the tab is not composed AND its REST route refuses. See ShareCopy.
+			'enable_visibility' => false, // Opt-in citation checks (the Visibility screen's Citations tenant) AND the Cited rung in the score; the key name predates the screen's rename and stays for stored options' sake. OFF by default — it's BYOK (spends the owner's AI credit) and most sites won't use it, so citation only enters the UI + the composite when explicitly turned on. When off the score is a clean 4-rung ladder (Cited excluded, weight redistributed).
+			'enable_sitemap'   => true, // Coexist: gap-only fallback that stands down when core/an SEO suite provides one. Solo: promoted to THE sitemap at core's own /wp-sitemap.xml, legacy paths 301 there ({@see Sitemap::route_for()}) — so default-on never strands a search-console registration.
 			'enable_changes'   => true, // JSON change feed at /agentimus-changes.json — recently added/updated pages, with a `?since=` delta filter so agents re-check only what changed. Read-only and cheap (one bounded, cached query), so on by default like the sitemap.
 			'bypass_shared_cache' => false, // Opt-in: send `Cache-Control: no-store` on the AI endpoints (llms.txt, the .well-known docs, robots.txt, the change feed) so a shared cache/CDN in front of WordPress doesn't serve stored copies — keeping agent fetches counted in the activity log and freshness-sensitive endpoints current. OFF by default (the docs are edge-cacheable for performance). Only affects caches that RESPECT Cache-Control. See CacheHeaders.
+			'indexnow_enabled'     => false, // OFF by default — it's an outbound request, and the standing promise is "no outbound by default". ON: publishing, editing or unpublishing agent-visible content sends the changed URL list (and nothing else) to api.indexnow.org, which relays to every participating engine — Bing (whose index ChatGPT search and Copilot read), Yandex, Seznam, Naver. The verification key is minted locally and served at /{key}.txt. See IndexNow.
 			'purge_cache_on_change' => true, // ON by default: when content changes, ask every detected page cache (WP Rocket, Nginx Helper, W3TC, LiteSpeed, WP Super Cache, Cache Enabler, or an `agentimus_purge_url` listener) to drop the agent files — llms.txt/llms-full.txt/robots.txt/the change feed/the .well-known docs, plus the edited post's own .md twin — so a cache can't serve a stale copy after an edit. Feature-detected (no-op with no cache present). Freshness only, NOT the activity-log under-count (that needs the fetch to reach WP; see bypass_shared_cache). See CachePurge.
+			'cf_edge_block' => false, // OFF by default: when the owner blocks a client from the queue, also add it to Agentimus's one Cloudflare rule, if it passes Cloudflare\\EdgeRule's checks. Turning this off removes the rule.
+			'cf_purge_on_change' => true, // The Cloudflare slice of the purge above: when the edge source is connected, the changed pages (the post itself, the front page, the agent files) are also cleared from Cloudflare's cache — the one cache no caching plugin can reach. ON by default because the token permission (Cache Purge) is the real opt-in; this switch exists for the owner who keeps an analytics-only token and wants the automatic attempt (and its failure line) gone. The manual Purge button ignores this switch — pressing it IS the consent. See Cloudflare\Purge.
 			'enable_security_txt' => false, // Opt-in: generate /.well-known/security.txt only when asked AND no file/other plugin already provides one.
 			'enable_signing'   => true,     // On by default: RFC 9421 signatures on the discovery docs + a published Web Bot Auth key directory. Feature-detected — silently stands down when libsodium is unavailable, so it's safe as a default.
 			'enable_webmcp'    => false,    // Experimental, opt-in: register the site's READ-ONLY tools with in-browser AI agents via the WebMCP browser API (navigator.modelContext). Off by default — it's an emerging, Chrome-experimental standard and it adds a small front-end script, so it ships only when the owner asks. The script is inert in browsers without the API.
+			'enable_mcp_server' => false,   // Opt-in: boot the BUNDLED WordPress MCP Adapter and publish the scoped, read-only Agentimus MCP server at /wp-json/agentimus/v1/mcp (application-password/OAuth authenticated; every tool keeps its own permission check). OFF by default — it opens an authenticated machine endpoint, so it ships only when the owner asks. No-ops below WP 6.9 (needs the Abilities API). See Abilities\AdapterBootstrap + Abilities\Registrar::register_mcp_server().
+			'mcp_call_limit'       => 0,    // Calls per minute allowed to EACH connection (an approved app, the shared token, an application password) on the MCP route; 0 = no limit. OFF by default (his call 2026-11-25, as Fluent MCP decided): an agent calls as much as its work needs, and the owner sets a limit if a busy one slows the site. Only the values in Abilities\ConnectionGuard::LIMITS are kept. An agent can never change it (HardBlocks). See ConnectionGuard.
+			'mcp_public_tool_list' => true, // Answer tools/list on the MCP route WITHOUT sign-in, so an agent or a directory can see what this server does before connecting. Lists Agentimus's own tools only, exactly the ones this site's server holds. Running a tool still needs sign-in. ON by default, his call 2026-11-22 (he lifted the 08-24 rule that kept our names off public surfaces). NOT cascaded with enable_mcp_server: it only matters while the server runs, McpPublicSurface and McpSurface check the server first, and storing false while the server is off would make the default lie the day the owner turns it on. An agent can never reach this switch itself. See McpPublicSurface.
+			'enable_agent_writes' => false, // Second, separate opt-in on top of the MCP server: register the WRITE abilities (create/edit drafts, set a page's AI topics/description, apply a readiness fix). OFF by default so "the MCP server is read-only" stays true until the owner deliberately says otherwise. Gates REGISTRATION, not just MCP exposure — off means the write abilities don't exist on any surface (MCP, abilities REST, the in-admin assistant). Requires enable_mcp_server: it renders as a sub-toggle of the MCP card, so sanitize() cascades it off when the server is off (no invisible armed switch). Every write still runs as the authenticated user with that user's capabilities. See Abilities\Registrar::register_write_abilities().
+			'agent_writes_publish' => false, // Sub-option of enable_agent_writes (and cascaded off with it, same rule): allow an agent to PUBLISH (status=publish) rather than only draft/pending. OFF by default — "write drafts I review" and "publish to my live site" are different levels of trust, so going live stays a human decision until this is flipped. The user's publish_posts capability is still required on top. See Abilities\ContentWriter::validate_status().
+			'agent_writes_settings' => false, // Sub-option of enable_agent_writes (and cascaded off with it): adds update-settings, which changes the allowlist in Abilities\AgentSettings and nothing else. An agent can never reach this switch itself.
+			'agent_writes_maintenance' => false, // Sub-option of enable_agent_writes (and cascaded off with it): adds refresh-data, which spends the owner's API limits. An agent can never reach this switch itself.
+			'agent_writes_content' => false, // Sub-option of enable_agent_writes (and cascaded off with it): adds list-content, create-term, update-term, import-media, update-media, trash-content, restore-content and the publish_at field on create-content and update-content. publish_at also needs agent_writes_publish. An agent can never reach this switch itself.
 			'webmcp_hidden_tools' => array(), // Owner opt-OUT: names of WebMCP tools to hide from browser agents (deny-list; empty = expose every registered tool). Lets the owner curate per-tool which to expose.
 			'llms_full_posts'  => 50,
 			'llms_full_max_kb' => 900, // Hard byte budget for /llms-full.txt (KB): generation stops cleanly here and links the index. Deliberately UNDER 1024, not at it: a ~1 MB body sits exactly at the common memcached item ceiling, so with the key + serialization overhead the object cache silently REJECTS it — then every request re-runs the full build. 900 KB leaves headroom so the document actually caches. Filterable higher for sites whose cache (or lack of one) can take it.
 			'post_types'       => self::default_post_types(),
+			'post_types_vetoed'    => array(), // Types a PLUGIN switched on that the owner has switched back off. Separate from post_types because the two answer different questions: post_types is "what I chose", this is "what I refused". Applied LAST, after the agentimus_post_types filter, so the owner's no outranks a plugin's yes on their own site. Deliberately NOT intersected with the registered types on save (post_types is): a veto must outlive the plugin's absence, or deactivating it for a week and saving anything would silently forget the refusal and the type would come back advertised on reactivation.
+			'check_types_off'      => array(), // The CHECKING scope's refusals — content types the owner (or the size guard) switched off for the worklist and the grading sweep. Empty means "check everything eligible", which is the default on purpose: this scope publishes nothing (the findings are behind can_manage), so the privacy argument that keeps post_types narrow has no force here. Stored as refusals, never as a positive list, so a type installed next month joins on its own instead of waiting for someone to revisit a settings screen. {@see \Agentimus\Content::check_post_types()}
+			'check_types_seen'     => array(), // Types the size guard has already decided a default for. Separate from the refusals because "switched off" and "never decided about" are different facts: without this, a type the owner deliberately turned back ON would be turned off again by the guard on the next admin load. {@see \Agentimus\Content::note_new_checkable_types()}
 			'evergreen_categories' => array(), // Category term IDs whose posts are exempt from the content "freshness" check — timeless content (references, tutorials, legal) that doesn't go stale with age. Empty = every post is age-checked.
 			'optimize_ignored'     => array(), // Post IDs the owner marked "not cited content" from the Optimize worklist — pages that aren't meant to be quoted (landing/utility/index). Left out of citability grading entirely; always shown as a visible "set aside" count so the score stays honest.
+			'search_ignored'       => array(), // Post IDs set aside from the Search Opportunities worklist — pages the owner doesn't want search suggestions for. Its OWN list, not shared with optimize_ignored: "don't grade this for citability" and "don't suggest search fixes for this" are different judgements. Shown inside the Search Opportunities section so it is never a hidden ledger.
+			'search_ignored_urls'  => array(), // Its URL-keyed twin, for pages that map to no post (the homepage on some sites, an archive, a gone permalink) — the only identity such a page has. Same judgement, different key ({@see \Agentimus\Search\Pages::key}).
+			'search_dismissed'     => array(), // SEARCHES the owner dismissed — the strings themselves, not pages. The three lists above all excuse a PAGE; this excuses a QUESTION. When the reported search is the problem (a URL somebody pasted, a phrase this site can never answer), setting aside the page it landed on would remove good writing from the worklist to silence a bad query — so this is its own ledger, and no page is touched. Site-wide by design: a junk search is junk wherever it lands, and it lands on several pages ({@see \Agentimus\Search\Noise}).
 			'rest_namespaces'  => array(), // Owner-curated REST namespaces to publish in discovery (opt-in; empty = none).
 			'oauth_auth_server' => '',     // Optional OAuth authorization-server URL; when set, serve RFC 9728 protected-resource metadata. Never fabricate RFC 8414.
 			'suppressed_resources' => array(), // Owner opt-OUT: ids of provider-registered Resources to hide from all output. Declared Resources default to published (spec §04), so empty = publish everything a provider declared.
+			'hold_back_changing_jobs' => false, // Owner opt-OUT, one tick for all of them: keep every job that CHANGES something out of the public documents, whatever its plugin marked. Default false, because publication is the vendor's call (see Discovery\Adapters\AbilitiesApi::advertised) — this is the owner's veto on top, the same shape as post_types_vetoed: the owner's no outranks a plugin's yes on their own site. Read-only jobs are untouched, and a signed-in assistant still finds everything the proper way.
 			'identity'         => array(
 				'entity_type'   => 'Person', // Person, or an Organization subtype (Organization, LocalBusiness, Store, …) — see entity_types().
 				'name'          => get_bloginfo( 'name' ),
@@ -87,6 +131,7 @@ final class Settings {
 				'expertise'     => array(),
 				'same_as'       => array(),
 				'services'      => array(), // Opt-in: owner-declared services [{name, description, url}] → Schema.org Service. Empty = none (never guessed from content).
+				'projects'      => array(), // Opt-in: software the owner made [{name, description, url, repo, download, version}] → Schema.org SoftwareApplication. Empty = none (never guessed from content).
 			),
 			'security'         => array(
 				'contacts'            => array(), // Extra Contact URIs/emails beyond identity.contact_email (which seeds the first one).
@@ -112,16 +157,19 @@ final class Settings {
 			'enable_tdmrep'       => true,  // serve /.well-known/tdmrep.json (only when training is blocked).
 			'ai_noai_header'      => false, // also send the non-standard X-Robots-Tag: noai (best-effort).
 			'tdm_policy_url'      => '',     // optional URL to the owner's TDM / AI-usage policy.
+			'robots_extra'        => '',     // Owner-written extra robots.txt rules, APPENDED verbatim to the generated file (never replacing it — clearing the box is the whole reset). Applies only while WP generates robots.txt: a real file on disk or an SEO suite that owns robots wins whole.
 			// Optional HARD enforcement (opt-in). robots.txt above is advisory; this
 			// actually refuses the request with a 403. Off by default so a fresh
 			// install never silently blocks anyone.
 			'block_agents'     => false, // Master switch for denying agents at the generated endpoints.
-			'block_spoofed'    => true,  // When blocking is on, also deny spoofed/legacy-device UAs (the "Likely spoof/scanner" class). No effect while block_agents is false.
+			'block_spoofed'    => true,  // When blocking is on, also deny the DECEPTIVE classes: spoofed/legacy-device UAs (the "Likely spoof/scanner" class) and — with verify_bots on — PROVEN impostors (a claimed verified bot whose address conclusively failed the operator's published check; see Guard::conclusively_forged). No effect while block_agents is false.
 			'verify_bots'      => false, // Opt-in: forward-confirm a claimed search engine by reverse DNS. Two independent effects — it flags a proven impersonator in the review queue (and records the verdict for "Check this bot"), and, WHEN blocking is on, stops a spoofed "Googlebot" UA inheriting a real crawler's always-allow. OFF by default because it makes outbound DNS lookups (all this plugin ever makes).
 				'store_flagged_ips' => false, // Opt-in, minimised IP capture: store the source IP ONLY for clients flagged as an impersonator (failed reverse-DNS) or a legacy-device spoof, so the review card can show real addresses to block. OFF by default — the ONLY setting that makes the plugin keep personal data. Short retention, cleared with the log, PURGED when switched back off. See Activity\FlaggedIps.
 				'identify_bots'    => false, // Opt-in: reverse-DNS EVERY recorded bot hit (not just claimed search engines) and store the owning NETWORK (e.g. amazonaws.com, googlebot.com) — the "who is accessing me" attribution — WITHOUT the IP (the resolved network is org-level, not personal). Verifiable engines additionally get their verified/impostor verdict from the same lookup. OFF by default because it makes outbound DNS (bounded by the same budget/breaker as verify_bots). See BotVerifier::attribute_ip.
 			'blocked_agents'   => array(), // Owner's custom user-agent substrings to deny (case-insensitive). Empty = none.
 			'allowed_agents'   => array(), // Owner's trust-list (via the activity panel's "Allow"): never blocked, never flagged for review. Empty = none.
+				'verifier_disabled' => array(), // Tokens of BUILT-IN verified-bot registry entries the owner switched off. A disabled entry's bot simply becomes unverifiable (verdicts stay 0) — nothing is ever flagged by an absence. See VerifierRegistry.
+				'verifier_custom'   => array(), // Owner-ADDED verified-bot entries: { token, label, ua, domains[], url }. For operators that publish verification data (rDNS suffixes and/or an IP-range file) after this release — the owner shouldn't wait for a plugin update to trust them. Sanitised hard in sanitize(); bounded count.
 			// Exposure controls — reduce what an ANONYMOUS visitor (crawler / bot /
 			// scanner) can read about the site. All opt-in / OFF by default: each one
 			// changes a stock WordPress behaviour, so it ships only when the owner asks,
@@ -139,6 +187,62 @@ final class Settings {
 			// AgentAccess\Table), makes no outbound request, and its hot path is an object-cache
 			// read. It observes and reports; it never blocks anything.
 			'agent_access_events'     => true,
+			// Weekly email digest — once a week, a short note to the owner about the AI
+			// activity the plugin already records: agent reads, referral visits, impostors,
+			// score movement. Built ONLY from local data and sent with wp_mail to the site
+			// owner — nothing leaves the server except the email itself. ON by default
+			// because silent background work is invisible work; the very first email
+			// explains itself and every email carries a one-click stop link (a stored key,
+			// not a nonce — nonces expire in a day and digest links get clicked later).
+			// Quiet weeks (nothing to report) send nothing at all. See Digest\Module.
+			'digest_enabled'          => true,
+			'digest_recipient'        => '', // Optional override; empty = the site admin email.
+			'digest_day'              => 1, // Send day, ISO-8601: 1 = Monday … 7 = Sunday.
+			'digest_hour'             => 8, // Send hour (0–23), site time. WP-cron fires on the first visit after it.
+			// Integrations — external services that receive this site's own report events
+			// (see Integrations\Events for the catalog). OFF by default and inert until the
+			// owner connects: no hooks, no cron, no outbound request (the standing "no
+			// outbound by default" promise). The webhook's signing SECRET is deliberately
+			// NOT here — settings are localized into the admin boot payload and round-
+			// tripped by every save; it lives in its own option (Services\Webhook), shown
+			// once at connect time like the MCP connection token.
+			'integrations'            => array(
+				'webhook_enabled'  => false,
+				'webhook_url'      => '',
+				'webhook_events'   => array(),
+				// Telegram's bot TOKEN is likewise not here (Services\Telegram's
+				// own option); the chat id is an address, not a secret.
+				'telegram_enabled' => false,
+				'telegram_chat'    => '',
+				'telegram_events'  => array(),
+				'telegram_tier'    => 'all', // Which findings ring the phone: 'all' | 'urgent'.
+				// The bot's SHARING use — announcing posts. Its own switch and
+				// its own destination: events tell the owner (a private chat),
+				// announcements tell the readers (a public channel).
+				'telegram_share_enabled' => false,
+				'telegram_share_channel' => '',
+				// X's sharing use is only a switch — the connected account IS
+				// the destination. The grant itself lives in the connection
+				// store, never here.
+				'x_share_enabled'        => false,
+				// LinkedIn: the same bare switch, the same runtime question.
+				'linkedin_share_enabled' => false,
+				// Slack: an incoming-webhook URL is the whole credential (Slack's
+				// own design), so it rides here like the webhook's URL does.
+				'slack_enabled'    => false,
+				'slack_url'        => '',
+				'slack_events'     => array(),
+				// Discord: the same URL-is-the-credential shape as Slack.
+				'discord_enabled'  => false,
+				'discord_url'      => '',
+				'discord_events'   => array(),
+				// Google Sheets: no credential of its own — the Google
+				// connection's service-account key is borrowed at delivery
+				// time (Services\Sheets). The spreadsheet ID is an address.
+				'sheets_enabled'      => false,
+				'sheets_spreadsheet'  => '',
+				'sheets_events'       => array(),
+			),
 		);
 
 		/**
@@ -270,7 +374,27 @@ final class Settings {
 	 *
 	 * @return array
 	 */
-	public function all() {
+	/**
+	 * The settings as STORED, merged with defaults — and NOT passed through the
+	 * `agentimus_settings` read filter.
+	 *
+	 * ⛔⛔ THIS IS THE ONLY CORRECT BASE FOR A READ-MODIFY-WRITE. all() runs its
+	 * result through the read filter, so a site that overrides a value at runtime
+	 * (an environment forcing a flag off, a hosting mu-plugin) gets that override
+	 * handed back — and writing it back BAKES IT INTO THE SAVED OPTION for good.
+	 * The owner never chose it, and turning the filter off afterwards does not
+	 * undo it. Every `$all = ...; $all[x] = y; update($all)` starts here.
+	 *
+	 * ⚠️⚠️ AND IT IS A METHOD, NOT TWO LINES COPIED. Fixer and Triage each
+	 * hand-rolled this as `wp_parse_args( get_option(...), defaults() )` — which
+	 * skips the deep-merge below and so DROPS any sub-key a later version adds to
+	 * a nested setting (identity, security, content_signal) the moment anything
+	 * writes. Proven, not supposed. all() now calls this, so the two can never
+	 * describe the shape differently again.
+	 *
+	 * @return array Stored values over defaults, unfiltered.
+	 */
+	public function stored() {
 		$saved    = get_option( self::OPTION, array() );
 		$saved    = is_array( $saved ) ? $saved : array();
 		$defaults = $this->defaults();
@@ -290,6 +414,12 @@ final class Settings {
 				);
 			}
 		}
+
+		return $all;
+	}
+
+	public function all() {
+		$all = $this->stored();
 
 		/**
 		 * Filter the resolved settings on read.
@@ -337,6 +467,22 @@ final class Settings {
 	}
 
 	/**
+	 * The name this site goes by: the Identity name, else the site's own name.
+	 *
+	 * ⛔ Not identity( 'name', get_bloginfo( 'name' ) ). The settings form
+	 * always stores the key, so a Name left blank is '' — present, and never
+	 * replaced by that default. llms.txt then headed itself with the site URL
+	 * and discovery.json published an empty name (found in the 2026-10-23
+	 * audit). Every surface that names the site asks here.
+	 *
+	 * @return string
+	 */
+	public function display_name() {
+		$name = trim( (string) $this->identity( 'name', '' ) );
+		return '' !== $name ? $name : trim( (string) get_bloginfo( 'name' ) );
+	}
+
+	/**
 	 * Persist a (raw) settings array after sanitising it.
 	 *
 	 * @param array $input Raw input (e.g. from REST).
@@ -346,7 +492,19 @@ final class Settings {
 		$prev  = get_option( self::OPTION, array() );
 		$clean = $this->sanitize( $input );
 		update_option( self::OPTION, $clean );
+		$this->record_decisions( is_array( $prev ) ? $prev : array(), $clean );
 		Cache::flush();
+		/**
+		 * Fires after the settings are saved.
+		 *
+		 * @param array $prev  The stored settings before this save.
+		 * @param array $clean The settings just saved.
+		 */
+		do_action( 'agentimus_settings_saved', is_array( $prev ) ? $prev : array(), $clean );
+		// The review-queue badge counts against the block/trust lists and the activity
+		// toggle — any settings write may have changed its number, and its 60s cache
+		// must never outlive the owner's own action (Block, Allow, Unblock, …).
+		ReviewBadge::forget();
 		// Opted back OUT of flagged-IP storage → purge what was kept, so the plugin never
 		// holds personal data the owner just declined. A listener (Activity\Module) clears
 		// the store; firing an action keeps Settings decoupled from the table.
@@ -371,7 +529,7 @@ final class Settings {
 	 */
 	public function block_agent( $token ) {
 		$token = substr( trim( (string) $token ), 0, 200 );
-		$all   = $this->all();
+		$all   = $this->stored();
 		if ( '' !== $token ) {
 			$list  = array_values( (array) $all['blocked_agents'] );
 			$lower = array_map( 'strtolower', $list );
@@ -394,10 +552,63 @@ final class Settings {
 	 * @return array The stored settings.
 	 */
 	public function block_spoofed_class() {
-		$all                  = $this->all();
+		$all                  = $this->stored();
 		$all['block_agents']  = true;
 		$all['block_spoofed'] = true;
 		return $this->update( $all );
+	}
+
+	/**
+	 * Record when a token entered the block/trust lists, and forget the date when it
+	 * leaves. Compares the two settings snapshots case-insensitively (the lists dedupe
+	 * that way) and only writes when something actually changed. Times are unix GMT.
+	 *
+	 * @param array $prev  Stored settings before this update (may be empty).
+	 * @param array $clean Sanitized settings just written.
+	 */
+	private function record_decisions( array $prev, array $clean ) {
+		$map     = get_option( self::DECISIONS_OPTION, array() );
+		$map     = is_array( $map ) ? $map : array();
+		$changed = false;
+
+		foreach ( array(
+			'allow' => 'allowed_agents',
+			'block' => 'blocked_agents',
+		) as $kind => $list_key ) {
+			$old = array_map( 'strtolower', array_map( 'strval', (array) ( $prev[ $list_key ] ?? array() ) ) );
+			$new = array_map( 'strtolower', array_map( 'strval', (array) ( $clean[ $list_key ] ?? array() ) ) );
+			if ( ! isset( $map[ $kind ] ) || ! is_array( $map[ $kind ] ) ) {
+				$map[ $kind ] = array();
+			}
+			foreach ( array_diff( $new, $old ) as $token ) {
+				$map[ $kind ][ $token ] = time();
+				$changed                = true;
+			}
+			foreach ( array_diff( $old, $new ) as $token ) {
+				if ( isset( $map[ $kind ][ $token ] ) ) {
+					unset( $map[ $kind ][ $token ] );
+					$changed = true;
+				}
+			}
+		}
+
+		if ( $changed ) {
+			update_option( self::DECISIONS_OPTION, $map, false );
+		}
+	}
+
+	/**
+	 * The decision-date map: { allow: { lowercased token → unix }, block: { … } }.
+	 *
+	 * @return array{allow:array<string,int>,block:array<string,int>}
+	 */
+	public static function decisions() {
+		$map = get_option( self::DECISIONS_OPTION, array() );
+		$map = is_array( $map ) ? $map : array();
+		return array(
+			'allow' => isset( $map['allow'] ) && is_array( $map['allow'] ) ? $map['allow'] : array(),
+			'block' => isset( $map['block'] ) && is_array( $map['block'] ) ? $map['block'] : array(),
+		);
 	}
 
 	/**
@@ -411,7 +622,7 @@ final class Settings {
 	 */
 	public function allow_agent( $token ) {
 		$token = substr( trim( (string) $token ), 0, 200 );
-		$all   = $this->all();
+		$all   = $this->stored();
 		if ( '' !== $token ) {
 			$list  = array_values( (array) $all['allowed_agents'] );
 			$lower = array_map( 'strtolower', $list );
@@ -419,6 +630,34 @@ final class Settings {
 				$list[] = $token;
 			}
 			$all['allowed_agents'] = $list;
+		}
+		return $this->update( $all );
+	}
+
+	/**
+	 * Remove one token from a client list — the client manager's "Unblock" /
+	 * "Un-trust". The inverse of {@see block_agent()} / {@see allow_agent()}:
+	 * same full read-modify-write, same case-insensitive match. Removing a
+	 * blocked token deliberately does NOT touch the block_agents master switch —
+	 * un-listing one client is not a decision about enforcement as a whole.
+	 *
+	 * @param string $token Token to remove (case-insensitive).
+	 * @param string $list_key 'allowed_agents' or 'blocked_agents'.
+	 * @return array The stored settings.
+	 */
+	public function remove_agent_token( $token, $list_key ) {
+		$list_key = 'blocked_agents' === $list_key ? 'blocked_agents' : 'allowed_agents';
+		$needle   = strtolower( trim( (string) $token ) );
+		$all      = $this->stored();
+		if ( '' !== $needle ) {
+			$all[ $list_key ] = array_values(
+				array_filter(
+					(array) $all[ $list_key ],
+					static function ( $t ) use ( $needle ) {
+						return strtolower( (string) $t ) !== $needle;
+					}
+				)
+			);
 		}
 		return $this->update( $all );
 	}
@@ -432,6 +671,7 @@ final class Settings {
 	 */
 	public function reset() {
 		delete_option( self::OPTION );
+		delete_option( self::DECISIONS_OPTION ); // The lists are gone; their dates go too.
 		add_option( self::OPTION, $this->defaults() );
 		Cache::flush();
 
@@ -561,13 +801,38 @@ final class Settings {
 			}
 		}
 
+		// The agent-writes ladder collapses downward: each rung lives in the UI as a
+		// sub-toggle of the one above (writes inside the MCP card, publish inside
+		// writes), so a rung whose parent is off must not stay armed invisibly — an
+		// owner who turns the MCP server off, then back on months later, must not
+		// silently resurrect write access they can no longer see. Registrar re-checks
+		// the same implication at registration time; this makes the STORED state match.
+		if ( empty( $clean['enable_mcp_server'] ) ) {
+			$clean['enable_agent_writes'] = false;
+		}
+		if ( empty( $clean['enable_agent_writes'] ) ) {
+			$clean['agent_writes_publish']  = false;
+			$clean['agent_writes_settings'] = false;
+			$clean['agent_writes_maintenance'] = false;
+			$clean['agent_writes_content'] = false;
+		}
+
 		// Per-page AI topics: the two toggles are handled by the boolean loop above; only
 		// the numeric cap needs its own clamp.
 		$topics_max          = isset( $input['topics_max'] ) ? (int) $input['topics_max'] : $defaults['topics_max'];
 		$clean['topics_max'] = max( 1, min( 50, $topics_max ) );
 
+		// The per-connection call limit: one of the offered values, else off.
+		$limit                   = isset( $input['mcp_call_limit'] ) ? (int) $input['mcp_call_limit'] : $defaults['mcp_call_limit'];
+		$clean['mcp_call_limit'] = in_array( $limit, \Agentimus\Abilities\ConnectionGuard::LIMITS, true ) ? $limit : 0;
+
 		$posts                    = isset( $input['llms_full_posts'] ) ? (int) $input['llms_full_posts'] : $defaults['llms_full_posts'];
 		$clean['llms_full_posts'] = max( 1, min( 500, $posts ) );
+
+		// Solo-mode card image: an attachment ID, clamped to a non-negative int (0 = none).
+		// Whether it IS an attachment is checked at emission (Seo::attachment_image) — a
+		// deleted attachment must degrade to the next image in the chain, not block saves.
+		$clean['social_default_image'] = isset( $input['social_default_image'] ) ? max( 0, (int) $input['social_default_image'] ) : $defaults['social_default_image'];
 
 		// Activity retention + row cap: snap to the offered choices rather than clamping to a
 		// range. A value the UI never offers (say 37 days) is a sign of a tampered payload, and
@@ -583,6 +848,84 @@ final class Settings {
 		$clean['llms_full_max_kb'] = max( 64, min( 20480, $kb ) );
 
 		$clean['oauth_auth_server'] = isset( $input['oauth_auth_server'] ) ? esc_url_raw( (string) $input['oauth_auth_server'] ) : '';
+
+		// An invalid address sanitises to '' — which means "the admin email", never a broken send.
+		$clean['digest_recipient'] = isset( $input['digest_recipient'] ) ? sanitize_email( (string) $input['digest_recipient'] ) : '';
+
+		// The digest's send slot: an ISO day and a whole hour. Out-of-range values snap
+		// to the default rather than clamping — the dropdowns never offer them, so a 25
+		// or a 0-day is a tampered payload, not a preference (same reasoning as the
+		// retention choices above).
+		$day                 = isset( $input['digest_day'] ) ? (int) $input['digest_day'] : $defaults['digest_day'];
+		$clean['digest_day'] = ( $day >= 1 && $day <= 7 ) ? $day : $defaults['digest_day'];
+
+		$hour                 = isset( $input['digest_hour'] ) ? (int) $input['digest_hour'] : $defaults['digest_hour'];
+		$clean['digest_hour'] = ( $hour >= 0 && $hour <= 23 ) ? $hour : $defaults['digest_hour'];
+
+		// Integrations. A partial update that omits the key keeps the STORED value,
+		// never the default — the Integrations screen writes this through its own
+		// route, and the main settings form's save (or any add-on's partial write)
+		// must not silently disconnect a webhook it never showed. Event names are
+		// validated against the catalog, so a stale or invented name can't linger.
+		$int_in = isset( $input['integrations'] ) && is_array( $input['integrations'] ) ? $input['integrations'] : null;
+		if ( null === $int_in ) {
+			$stored = get_option( self::OPTION, array() );
+			$int_in = is_array( $stored ) && isset( $stored['integrations'] ) && is_array( $stored['integrations'] )
+				? $stored['integrations']
+				: array();
+		}
+		$webhook_url           = isset( $int_in['webhook_url'] ) ? esc_url_raw( trim( (string) $int_in['webhook_url'] ), array( 'https', 'http' ) ) : '';
+		$telegram_chat         = isset( $int_in['telegram_chat'] ) ? Integrations\Services\Telegram::normalize_chat( $int_in['telegram_chat'] ) : '';
+		$telegram_share_channel = isset( $int_in['telegram_share_channel'] ) ? Integrations\Services\Telegram::normalize_chat( $int_in['telegram_share_channel'] ) : '';
+		$slack_url             = isset( $int_in['slack_url'] ) ? esc_url_raw( trim( (string) $int_in['slack_url'] ), array( 'https', 'http' ) ) : '';
+		$discord_url           = isset( $int_in['discord_url'] ) ? esc_url_raw( trim( (string) $int_in['discord_url'] ), array( 'https', 'http' ) ) : '';
+		$sheets_spreadsheet    = isset( $int_in['sheets_spreadsheet'] ) ? Integrations\Services\Sheets::normalize_spreadsheet_id( $int_in['sheets_spreadsheet'] ) : '';
+		$clean['integrations'] = array(
+			// A connection with no URL cannot exist — the flag collapses with it,
+			// the same downward cascade the agent-writes ladder uses.
+			'webhook_enabled'  => ! empty( $int_in['webhook_enabled'] ) && '' !== $webhook_url,
+			'webhook_url'      => $webhook_url,
+			'webhook_events'   => $this->sanitize_integration_events( $int_in, 'webhook_events' ),
+			// Telegram: the same collapse — no chat, no connection. (The token
+			// is Services\Telegram's own option and never passes through here.)
+			'telegram_enabled' => ! empty( $int_in['telegram_enabled'] ) && '' !== $telegram_chat,
+			'telegram_chat'    => $telegram_chat,
+			'telegram_events'  => $this->sanitize_integration_events( $int_in, 'telegram_events' ),
+			'telegram_tier'    => isset( $int_in['telegram_tier'] ) && 'urgent' === $int_in['telegram_tier'] ? 'urgent' : 'all',
+			// The sharing use: the same collapse — no channel, no announcing.
+			'telegram_share_enabled' => ! empty( $int_in['telegram_share_enabled'] ) && '' !== $telegram_share_channel,
+			'telegram_share_channel' => $telegram_share_channel,
+			// X: a bare switch — whether a grant stands behind it is the
+			// connection store's runtime question, like Sheets' borrowed key.
+			'x_share_enabled'        => ! empty( $int_in['x_share_enabled'] ),
+			'linkedin_share_enabled' => ! empty( $int_in['linkedin_share_enabled'] ),
+			// Slack: the same collapse — no URL, no connection.
+			'slack_enabled'    => ! empty( $int_in['slack_enabled'] ) && '' !== $slack_url,
+			'slack_url'        => $slack_url,
+			'slack_events'     => $this->sanitize_integration_events( $int_in, 'slack_events' ),
+			// Discord: Slack's laws, Discord's keys.
+			'discord_enabled'  => ! empty( $int_in['discord_enabled'] ) && '' !== $discord_url,
+			'discord_url'      => $discord_url,
+			'discord_events'   => $this->sanitize_integration_events( $int_in, 'discord_events' ),
+			// Sheets: the same collapse — no spreadsheet, no connection. (The
+			// key it borrows lives in the Google store, never here; whether it
+			// still exists is connected()'s runtime question.)
+			'sheets_enabled'      => ! empty( $int_in['sheets_enabled'] ) && '' !== $sheets_spreadsheet,
+			'sheets_spreadsheet'  => $sheets_spreadsheet,
+			'sheets_events'       => $this->sanitize_integration_events( $int_in, 'sheets_events' ),
+		);
+
+		// Kept VERBATIM — no intersect with what is registered today. See the
+		// default's note: a veto has to survive the vetoed plugin being away.
+		$clean['post_types_vetoed'] = $this->sanitize_list( isset( $input['post_types_vetoed'] ) ? $input['post_types_vetoed'] : array(), 'sanitize_key' );
+
+		// The CHECKING scope, stored as refusals and as "already decided about".
+		// Verbatim for the same reason as the veto above: a decision about a type
+		// has to outlive the plugin that registered it being switched off for a
+		// week, or reactivating it would silently start reading twelve thousand
+		// pages nobody asked to have read.
+		$clean['check_types_off']  = $this->sanitize_list( isset( $input['check_types_off'] ) ? $input['check_types_off'] : array(), 'sanitize_key' );
+		$clean['check_types_seen'] = $this->sanitize_list( isset( $input['check_types_seen'] ) ? $input['check_types_seen'] : array(), 'sanitize_key' );
 
 		$available           = Content::available();
 		$requested           = $this->sanitize_list( isset( $input['post_types'] ) ? $input['post_types'] : array(), 'sanitize_key' );
@@ -651,6 +994,7 @@ final class Settings {
 			'expertise'     => $this->sanitize_list( isset( $identity_in['expertise'] ) ? $identity_in['expertise'] : array(), 'sanitize_text_field' ),
 			'same_as'       => $this->sanitize_list( isset( $identity_in['same_as'] ) ? $identity_in['same_as'] : array(), 'esc_url_raw' ),
 			'services'      => $this->sanitize_services( isset( $identity_in['services'] ) ? $identity_in['services'] : array() ),
+			'projects'      => $this->sanitize_projects( isset( $identity_in['projects'] ) ? $identity_in['projects'] : array() ),
 		);
 
 		// security.txt (RFC 9116) fields. Contacts accept an email or an http(s)/
@@ -673,6 +1017,14 @@ final class Settings {
 		// loop above; only the optional policy URL needs sanitising here.
 		$clean['tdm_policy_url'] = isset( $input['tdm_policy_url'] ) ? esc_url_raw( (string) $input['tdm_policy_url'] ) : '';
 
+		// Extra robots.txt rules: plain line-based text served as text/plain, so
+		// sanitising means normalising newlines, dropping control characters (keep
+		// newline + tab) and bounding the size — never rewriting the owner's rules.
+		$extra = isset( $input['robots_extra'] ) ? (string) $input['robots_extra'] : '';
+		$extra = str_replace( array( "\r\n", "\r" ), "\n", $extra );
+		$extra = preg_replace( '/[^\P{C}\n\t]/u', '', $extra );
+		$clean['robots_extra'] = substr( trim( is_string( $extra ) ? $extra : '' ), 0, 4000 );
+
 		// (enable_webmcp is handled by the boolean loop above.)
 		// Owner's per-tool hide list (deny-list of WebMCP tool names). Keep only
 		// tool-name-safe characters; empty = expose every registered tool.
@@ -694,9 +1046,35 @@ final class Settings {
 		// verify_bots) are handled by the boolean loop above — the isset-guard keeps
 		// block_spoofed's safe default on a partial update. Here we sanitise its lists.
 		$agents                  = isset( $input['blocked_agents'] ) ? $input['blocked_agents'] : array();
-		$clean['blocked_agents'] = $this->sanitize_list( $agents, 'sanitize_text_field' );
+		$clean['blocked_agents'] = $this->sanitize_list(
+			$agents,
+			static function ( $t ) {
+				$t = trim( sanitize_text_field( (string) $t ) );
+				// A 1–2 char entry is never a real bot name — matched as a substring it
+				// would deny half the internet at the AI endpoints. Same 3+ floor as the
+				// Verified-bots UA needle, so the two rules can't drift.
+				return strlen( $t ) < 3 ? '' : $t;
+			}
+		);
 		$allowed                 = isset( $input['allowed_agents'] ) ? $input['allowed_agents'] : array();
 		$clean['allowed_agents'] = $this->sanitize_list( $allowed, 'sanitize_text_field' );
+
+		// Verified-bots registry edits. Disabled built-ins: known tokens only, so a stray
+		// value can't accumulate. Custom entries: each needs a UA needle of 3+ chars (a
+		// 1-2 char needle would claim-match half the internet) and at least one actual
+		// verification source — rDNS suffixes and/or an https range-file URL. Entries
+		// keep their token across saves (it keys the range cache); new ones get one
+		// derived from the label. Bounded count.
+		$disabled_in                = isset( $input['verifier_disabled'] ) ? (array) $input['verifier_disabled'] : array();
+		$clean['verifier_disabled'] = array_values(
+			array_intersect(
+				array_unique( array_map( 'sanitize_key', $disabled_in ) ),
+				array_keys( VerifierRegistry::builtins() )
+			)
+		);
+		$clean['verifier_custom']   = $this->sanitize_verifier_custom(
+			isset( $input['verifier_custom'] ) ? (array) $input['verifier_custom'] : array()
+		);
 
 		// Owner-added paths/filenames for the exposed-files self-check. Keep only path-safe
 		// characters, AS ENTERED — a leading slash is NOT forced, because a bare filename (no
@@ -731,6 +1109,49 @@ final class Settings {
 		);
 		$clean['optimize_ignored'] = array_values( array_slice( array_unique( $ignored_ids ), 0, 1000 ) );
 
+		// Search "set aside" list: its own ledger, same rules. Deliberately SEPARATE
+		// from optimize_ignored — excusing a page from citability grading and
+		// excusing it from search suggestions are different judgements about
+		// different work, and each list is shown inside the screen that owns it.
+		$search_in                = isset( $input['search_ignored'] ) ? (array) $input['search_ignored'] : array();
+		$search_ids               = array_filter(
+			array_map( 'intval', $search_in ),
+			static function ( $n ) {
+				return $n > 0;
+			}
+		);
+		$clean['search_ignored'] = array_values( array_slice( array_unique( $search_ids ), 0, 1000 ) );
+
+		// …and its URL-keyed twin, for pages that map to no post. Same-host only
+		// (the ledger names this site's own pages, never arbitrary strings) and
+		// normalized so both trailing-slash spellings collapse to one entry.
+		$surl_in   = isset( $input['search_ignored_urls'] ) ? (array) $input['search_ignored_urls'] : array();
+		$surl      = array();
+		$home_host = strtolower( (string) wp_parse_url( home_url( '/' ), PHP_URL_HOST ) );
+		foreach ( $surl_in as $u ) {
+			$u = Search\Pages::key( esc_url_raw( (string) $u ) );
+			if ( '' !== $u && strtolower( (string) wp_parse_url( $u, PHP_URL_HOST ) ) === $home_host ) {
+				$surl[] = $u;
+			}
+		}
+		$clean['search_ignored_urls'] = array_values( array_slice( array_unique( $surl ), 0, 1000 ) );
+
+		// Dismissed SEARCHES — the strings, not pages. Normalized through the same
+		// helper that matches them, so a difference in case or spacing can never
+		// leave an entry that matches nothing and cannot be restored. Length is
+		// capped at the focus field's own limit: anything longer is already left
+		// out as a paste ({@see \Agentimus\Search\Noise::is_paste}), so storing it
+		// would be a ledger entry that changes nothing.
+		$dismissed_in = isset( $input['search_dismissed'] ) ? (array) $input['search_dismissed'] : array();
+		$dismissed    = array();
+		foreach ( $dismissed_in as $q ) {
+			$q = Search\Noise::normal( sanitize_text_field( (string) $q ) );
+			if ( '' !== $q && mb_strlen( $q ) <= Focus::MAX_LEN ) {
+				$dismissed[] = $q;
+			}
+		}
+		$clean['search_dismissed'] = array_values( array_slice( array_unique( $dismissed ), 0, 1000 ) );
+
 		/**
 		 * Filter the sanitised settings before they are stored.
 		 *
@@ -741,6 +1162,23 @@ final class Settings {
 		// Never persist a non-array: this result is written straight to the option,
 		// and a corrupt option would break every subsequent read + the admin.
 		return is_array( $filtered ) ? $filtered : $clean;
+	}
+
+	/**
+	 * One service's event choices, validated against the catalog — a stale or
+	 * invented event name can't linger in any service's subscription.
+	 *
+	 * @param array  $int_in The raw integrations block.
+	 * @param string $key    The service's events key (e.g. 'telegram_events').
+	 * @return string[]
+	 */
+	private function sanitize_integration_events( array $int_in, $key ) {
+		return array_values(
+			array_intersect(
+				array_map( 'strval', (array) ( isset( $int_in[ $key ] ) ? $int_in[ $key ] : array() ) ),
+				Integrations\Events::names()
+			)
+		);
 	}
 
 	/**
@@ -774,6 +1212,78 @@ final class Settings {
 			}
 		}
 		return array_values( $out );
+	}
+
+	/**
+	 * Sanitise owner-added verified-bot registry entries. Each survives only with a UA
+	 * needle of 3+ chars AND at least one verification source: rDNS domain suffixes
+	 * (normalised to leading-dot lowercase hostnames) and/or an https range-file URL.
+	 * A pre-existing custom token (c_*) is kept so the entry's identity — and its
+	 * cached range file — survives a re-save; new entries get one from the label.
+	 *
+	 * @param array $value Raw entries.
+	 * @return array
+	 */
+	private function sanitize_verifier_custom( array $value ) {
+		$out     = array();
+		$seen    = array_keys( VerifierRegistry::builtins() );
+		$needles = array();
+		foreach ( VerifierRegistry::builtins() as $b ) {
+			$needles[] = (string) $b['ua'];
+		}
+		foreach ( $value as $e ) {
+			if ( ! is_array( $e ) ) {
+				continue;
+			}
+			$label = sanitize_text_field( isset( $e['label'] ) ? (string) $e['label'] : '' );
+			$label = substr( $label, 0, 40 );
+			$ua    = strtolower( sanitize_text_field( isset( $e['ua'] ) ? (string) $e['ua'] : '' ) );
+			$ua    = substr( trim( $ua ), 0, 64 );
+
+			$domains = array();
+			foreach ( array_slice( (array) ( isset( $e['domains'] ) ? $e['domains'] : array() ), 0, 10 ) as $d ) {
+				// Accept "googlebot.com", ".googlebot.com" or a pasted URL; store ".host".
+				$d = strtolower( trim( (string) $d ) );
+				$d = preg_replace( '#^https?://#', '', $d );
+				$d = trim( preg_replace( '#[^a-z0-9.\-]#', '', $d ), '.' );
+				if ( '' !== $d && false !== strpos( $d, '.' ) ) {
+					$domains[] = '.' . $d;
+				}
+			}
+
+			$url = isset( $e['url'] ) ? esc_url_raw( trim( (string) $e['url'] ), array( 'https' ) ) : '';
+			if ( 0 !== strpos( $url, 'https://' ) ) {
+				$url = ''; // https only, enforced here too — the fetcher refuses anything else anyway.
+			}
+
+			if ( '' === $label || strlen( $ua ) < 3 || ( empty( $domains ) && '' === $url ) ) {
+				continue;
+			}
+			if ( in_array( $ua, $needles, true ) ) {
+				continue; // One claim, one entry: a needle another entry already owns is rejected.
+			}
+
+			$token = isset( $e['token'] ) && preg_match( '/^c_[a-z0-9_\-]{1,40}$/', (string) $e['token'] )
+				? (string) $e['token']
+				: 'c_' . substr( sanitize_key( str_replace( ' ', '_', $label ) ), 0, 40 );
+			if ( in_array( $token, $seen, true ) ) {
+				continue; // No shadowing a built-in and no duplicate customs.
+			}
+			$seen[]    = $token;
+			$needles[] = $ua;
+
+			$out[] = array(
+				'token'   => $token,
+				'label'   => $label,
+				'ua'      => $ua,
+				'domains' => array_values( array_unique( $domains ) ),
+				'url'     => $url,
+			);
+			if ( count( $out ) >= VerifierRegistry::MAX_CUSTOM ) {
+				break;
+			}
+		}
+		return $out;
 	}
 
 	/**
@@ -828,6 +1338,39 @@ final class Settings {
 			);
 			if ( count( $out ) >= 50 ) {
 				break; // Bound the services list.
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Sanitise the owner-declared projects list into clean
+	 * `{name, description, url, repo, download, version}` rows. Same rules as
+	 * services: a row with no name is dropped, every other field is optional.
+	 *
+	 * @param mixed $value Raw projects list.
+	 * @return array<int,array{name:string,description:string,url:string,repo:string,download:string,version:string}>
+	 */
+	private function sanitize_projects( $value ) {
+		$out = array();
+		foreach ( (array) $value as $row ) {
+			if ( ! is_array( $row ) ) {
+				continue;
+			}
+			$name = isset( $row['name'] ) ? $this->clip( sanitize_text_field( (string) $row['name'] ), 200 ) : '';
+			if ( '' === $name ) {
+				continue;
+			}
+			$out[] = array(
+				'name'        => $name,
+				'description' => isset( $row['description'] ) ? $this->clip( sanitize_textarea_field( (string) $row['description'] ), 1000 ) : '',
+				'url'         => isset( $row['url'] ) ? esc_url_raw( (string) $row['url'] ) : '',
+				'repo'        => isset( $row['repo'] ) ? esc_url_raw( (string) $row['repo'] ) : '',
+				'download'    => isset( $row['download'] ) ? esc_url_raw( (string) $row['download'] ) : '',
+				'version'     => isset( $row['version'] ) ? $this->clip( sanitize_text_field( (string) $row['version'] ), 50 ) : '',
+			);
+			if ( count( $out ) >= 50 ) {
+				break; // Bound the projects list.
 			}
 		}
 		return $out;

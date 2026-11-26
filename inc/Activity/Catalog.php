@@ -96,6 +96,18 @@ final class Catalog {
 	}
 
 	/**
+	 * The full recognition map — lowercase UA token => [ name, operator, kind,
+	 * url ], filters applied, ordered specific-first. For consumers that need
+	 * the stable TOKEN as a storage key; {@see identify()} returns only the
+	 * identity card, not the token it matched on.
+	 *
+	 * @return array<string,array{0:string,1:string,2:string,3:string}>
+	 */
+	public static function known() {
+		return self::catalog();
+	}
+
+	/**
 	 * Identify a User-Agent against the catalog.
 	 *
 	 * @param string $ua Raw User-Agent.
@@ -126,8 +138,9 @@ final class Catalog {
 	 *
 	 *  - `name`   : the bot's product token parsed from the UA (e.g. "SomeNewBot"),
 	 *               a better row title than the generic classifier label.
-	 *  - `url`    : the "+https://…" the crawler declares in its OWN User-Agent, if
-	 *               any. This is the client's CLAIM, not verified (a spoofer can put
+	 *  - `url`    : the home page the crawler declares in its OWN User-Agent, if
+	 *               any — "+https://…" by convention, but a bare "https://…" counts
+	 *               too. This is the client's CLAIM, not verified (a spoofer can put
 	 *               anything here) — the UI labels it so and shows the host. Only
 	 *               http(s) is accepted and the value is sanitised before output.
 	 *  - `host`   : that URL's host (sans www), so the UI can show where it leads.
@@ -143,9 +156,11 @@ final class Catalog {
 			return $out;
 		}
 
-		// The "+https://…" many well-behaved crawlers include. Attacker-controlled,
-		// so require an http(s) scheme and sanitise before it can become a link.
-		if ( preg_match( '~\+\s*(https?://[^\s)\]};,"\']+)~i', $ua, $m ) ) {
+		// The home page many well-behaved crawlers include — usually "+https://…",
+		// but some omit the "+" ("ethicrawl/0.1 (…; http://ethicrawl.ai/crawler; …)").
+		// Attacker-controlled either way, so require an http(s) scheme and sanitise
+		// before it can become a link.
+		if ( preg_match( '~(https?://[^\s)\]};,"\']+)~i', $ua, $m ) ) {
 			$url = esc_url_raw( rtrim( $m[1], '.,;:)' ) );
 			if ( '' !== $url && preg_match( '~^https?://~i', $url ) ) {
 				$out['url']  = $url;
@@ -173,6 +188,13 @@ final class Catalog {
 			if ( '' === $out['name'] && ! empty( $names ) ) {
 				$out['name'] = $names[0];
 			}
+		}
+
+		// No "Name/version" pair, but a bot-looking token straight after "compatible;"
+		// ("compatible; archive.org_bot +http://…"). Bot words only, so old IE's
+		// "compatible; MSIE 10.0" never becomes a name.
+		if ( '' === $out['name'] && preg_match( '~compatible;\s*([A-Za-z][A-Za-z0-9._-]{1,40})~i', $ua, $cm ) && preg_match( '~bot|crawl|spider|agent~i', $cm[1] ) ) {
+			$out['name'] = $cm[1];
 		}
 
 		$q = '' !== $out['name'] ? $out['name'] : $out['host'];

@@ -29,6 +29,7 @@
 
 namespace Agentimus\AgentAccess;
 
+use Agentimus\McpToken;
 use Agentimus\Settings;
 
 defined( 'ABSPATH' ) || exit;
@@ -427,7 +428,18 @@ final class Module {
 	 *
 	 * @return string
 	 */
-	private static function current_credential() {
+	public static function current_credential() {
+		// The connection token first: it authenticates without an application
+		// password, and without this branch its runs would wear the misleading
+		// "logged-in session" fallback.
+		if ( McpToken::used_this_request() ) {
+			return McpToken::CRED;
+		}
+		// Same for an OAuth grant — its credential names the approved client.
+		$oauth = \Agentimus\Oauth\Server::request_credential();
+		if ( '' !== $oauth ) {
+			return $oauth;
+		}
 		if ( ! function_exists( 'rest_get_authenticated_app_password' ) ) {
 			return '';
 		}
@@ -492,9 +504,13 @@ final class Module {
 					'permission_callback' => array( $this, 'can_manage' ),
 					'args'                => array(
 						'before' => array(
-							'type'              => 'integer',
-							'default'           => 0,
-							'sanitize_callback' => 'absint',
+							'type'              => 'string',
+							'default'           => '',
+							'sanitize_callback' => 'sanitize_text_field',
+						),
+						'offset' => array(
+							'type'    => 'integer',
+							'default' => 0,
 						),
 					),
 				),
@@ -525,12 +541,14 @@ final class Module {
 	 */
 	public function read( $request = null ) {
 		$coverage = self::coverage();
-		$before   = ( $request instanceof \WP_REST_Request ) ? (int) $request->get_param( 'before' ) : 0;
+		$before   = ( $request instanceof \WP_REST_Request ) ? (string) $request->get_param( 'before' ) : '';
+		$offset   = ( $request instanceof \WP_REST_Request ) ? max( 0, (int) $request->get_param( 'offset' ) ) : 0;
 
-		// A cursor walk, the same shape the request log uses — so every row is reachable, however
-		// many there are. A "show more" that stops at 500 would leave the rest of a 5,000-row table
-		// permanently unreachable, which on a flood is exactly when the owner most needs to look.
-		$page = Store::page( Store::DEFAULT_LIMIT, null, $before );
+		// Numbered pages over the same ordered set the cursor walk used — so every row is
+		// reachable, however many there are, and the owner can jump straight to any page. A "show
+		// more" that stops at 500 would leave the rest of a 5,000-row table permanently
+		// unreachable, which on a flood is exactly when the owner most needs to look.
+		$page = Store::page( Store::DEFAULT_LIMIT, null, $before, $offset );
 
 		return rest_ensure_response(
 			array(
@@ -544,6 +562,10 @@ final class Module {
 				// about its blind spots, that is the worst possible place to hide one. See
 				// RequestLog's footer, which makes the same promise.
 				'total'        => Store::total(),
+				// The headline facts: distinct abilities seen, and when anything last
+				// happened. "Watching every ability" is true but abstract; these say
+				// whether the watching has ever caught anything.
+				'headline'     => Store::headline(),
 				'retention'    => (int) apply_filters( 'agentimus_agent_access_retention_days', Store::RETENTION_DAYS ),
 				'maxRows'      => Store::MAX_ROWS,
 				// The four-state ladder. The UI renders a different, ACTIONABLE message for each —

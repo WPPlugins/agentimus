@@ -26,6 +26,11 @@ final class Runner {
 	 * stale and may be stolen — a ceiling on one run, so monitoring can never wedge. */
 	const LOCK_TTL = HOUR_IN_SECONDS;
 
+	/** @var int Re-stamp the lock every this-many checks so a genuinely long run
+	 * (many checks × up to the web timeout each) stays fresh well inside LOCK_TTL and
+	 * isn't judged stale and stolen mid-flight — which would start a second, paid run. */
+	const LOCK_HEARTBEAT_EVERY = 10;
+
 	/** @var int Default hard ceiling on (prompt × provider) checks per run — a spend
 	 * backstop above the structural product/prompt/provider caps. Filterable. */
 	const DEFAULT_MAX_CHECKS = 1000;
@@ -51,9 +56,17 @@ final class Runner {
 	 *     @type string $reason Why it didn't run (when $ran is false).
 	 *     @type int    $runId  The run identifier (unix time of the run).
 	 *     @type int    $checks Number of (prompt × provider) checks stored.
+	 *     @type string $trigger What started it: 'scheduled' or 'manual'.
 	 * }
+	 *
+	 * @param string $trigger What started this run — 'scheduled' (the cron
+	 *                        cadence) or 'manual' (the owner pressed Run check
+	 *                        now). It travels in the result and the completion
+	 *                        hook because the two are not the same event to
+	 *                        anyone listening: nobody is watching a scheduled
+	 *                        run, and somebody is always watching a manual one.
 	 */
-	public function run() {
+	public function run( $trigger = 'scheduled' ) {
 		$reason = $this->blocking_reason();
 		if ( '' !== $reason ) {
 			return array( 'ran' => false, 'reason' => $reason );
@@ -70,7 +83,7 @@ final class Runner {
 			return array( 'ran' => false, 'reason' => 'already_running' );
 		}
 		try {
-			return $this->do_run();
+			return $this->do_run( $trigger );
 		} finally {
 			self::release_run_lock();
 		}
@@ -81,9 +94,10 @@ final class Runner {
 	 * product × prompt × provider, stores each result, and stops early if the per-run
 	 * check ceiling is reached.
 	 *
+	 * @param string $trigger 'scheduled' or 'manual' — see run().
 	 * @return array
 	 */
-	private function do_run() {
+	private function do_run( $trigger ) {
 		$targets   = array_values( (array) $this->settings->get( 'targets', array() ) );
 		$providers = $this->settings->active_providers();
 
@@ -94,6 +108,7 @@ final class Runner {
 		}
 
 		$run_id     = time();
+		$refused    = array(); // Engines that refused the key this run: provider id => true.
 		$checks     = 0;
 		$capped     = false;
 		$max_checks = $this->max_checks_per_run();
@@ -112,7 +127,7 @@ final class Runner {
 			foreach ( $prompts as $prompt ) {
 				foreach ( $providers as $pid => $cfg ) {
 					$provider = Provider::make( $pid );
-					if ( ! $provider ) {
+					if ( ! $provider || isset( $refused[ $pid ] ) ) {
 						continue;
 					}
 
@@ -143,6 +158,19 @@ final class Runner {
 					);
 					$checks++;
 
+					// A refused key or a spent quota answers for the rest of the run:
+					// the recorded error says why, and the other engines keep going.
+					if ( Provider::refused( $result ) ) {
+						$refused[ $pid ] = true;
+					}
+
+					// Keep our own lock fresh so a long run isn't judged stale (LOCK_TTL)
+					// and stolen by a scheduled tick mid-flight — which would start a
+					// second, money-spending run. We hold the lock; this only re-stamps it.
+					if ( 0 === $checks % self::LOCK_HEARTBEAT_EVERY ) {
+						update_option( self::LOCK_OPTION, time(), false );
+					}
+
 					// Spend backstop: stop the whole run once the ceiling is hit,
 					// rather than keep spending past it.
 					if ( $checks >= $max_checks ) {
@@ -156,12 +184,29 @@ final class Runner {
 		Store::prune( (int) $this->settings->get( 'retention_days', 180 ) );
 		update_option( self::LAST_RUN_OPTION, $run_id, false );
 
-		return array(
-			'ran'    => true,
-			'runId'  => $run_id,
-			'checks' => $checks,
-			'capped' => $capped,
+		$result = array(
+			'ran'     => true,
+			'runId'   => $run_id,
+			'checks'  => $checks,
+			'capped'  => $capped,
+			'trigger' => 'manual' === $trigger ? 'manual' : 'scheduled',
 		);
+
+		/**
+		 * Fires when a citation monitoring run completed and its results are
+		 * stored. Integrations relay the summary counts from here.
+		 *
+		 * ⭐ `trigger` says whether anybody was watching. The built-in
+		 * integrations announce the scheduled runs only — see
+		 * {@see \Agentimus\Integrations\Events::on_citation_run_finished()} —
+		 * but the hook reports every run, so a listener that wants them all
+		 * still gets them.
+		 *
+		 * @param array $result { ran, runId, checks, capped, trigger }.
+		 */
+		do_action( 'agentimus_citation_run_finished', $result );
+
+		return $result;
 	}
 
 	/**
@@ -194,11 +239,21 @@ final class Runner {
 	 */
 	public static function acquire_run_lock() {
 		$held = (int) get_option( self::LOCK_OPTION, 0 );
-		if ( $held > 0 && ( time() - $held ) < self::LOCK_TTL ) {
-			return false;
+		if ( $held > 0 ) {
+			if ( ( time() - $held ) < self::LOCK_TTL ) {
+				return false; // A live run holds it.
+			}
+			// Stale — a crashed run. Steal it (best effort; the money-losing race is
+			// the free-lock one below, which add_option makes atomic).
+			update_option( self::LOCK_OPTION, time(), false );
+			return true;
 		}
-		update_option( self::LOCK_OPTION, time(), false );
-		return true;
+		// Free: acquire atomically. add_option is a single INSERT that fails when the
+		// row already exists, so if two runs start at once (a second "Run now", or a
+		// cron tick racing a manual run) exactly one wins — the loser does not run and
+		// does not spend a second round of API calls. update_option's get-then-set
+		// could let both through.
+		return add_option( self::LOCK_OPTION, time(), '', 'no' );
 	}
 
 	/**

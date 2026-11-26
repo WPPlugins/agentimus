@@ -354,13 +354,32 @@ final class Topics {
 	 * entirely when the feature is off.
 	 */
 	public function add_meta_box() {
-		if ( ! self::enabled() ) {
+		// One SHARED box for both AI-dressing features — description on top,
+		// topics below — instead of two stacked boxes fighting for sidebar
+		// space. Registered under the long-standing 'agentimus-topics' id so
+		// any saved metabox order (and muscle memory) carries over. The title
+		// tells the truth about which halves are on.
+		$topics      = self::enabled();
+		$description = Description::enabled();
+		$seo_title   = Seo::title_ui_enabled();
+		if ( ! $topics && ! $description && ! $seo_title ) {
 			return;
+		}
+		if ( $seo_title ) {
+			// With the solo-mode SEO title in the box, enumerating every half in
+			// the title stops scaling — this covers the box's whole job.
+			$title = __( 'Search & AI', 'agentimus' );
+		} elseif ( $topics && $description ) {
+			$title = __( 'AI Description & Topics', 'agentimus' );
+		} elseif ( $topics ) {
+			$title = __( 'Topics for AI', 'agentimus' );
+		} else {
+			$title = __( 'AI Description', 'agentimus' );
 		}
 		foreach ( Content::post_types() as $type ) {
 			add_meta_box(
 				'agentimus-topics',
-				self::meta_box_title( __( 'Topics for AI', 'agentimus' ) ),
+				self::meta_box_title( $title ),
 				array( $this, 'render_meta_box' ),
 				$type,
 				'side',
@@ -380,12 +399,8 @@ final class Topics {
 	 * @param string $text The plain-text title (already translated).
 	 * @return string
 	 */
-	private static function meta_box_title( $text ) {
-		$icon = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#146b64" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" style="flex:none">'
-			. '<rect x="2.6" y="2.6" width="18.8" height="18.8" rx="5.4"/><path d="M8.4 16.6 12 8 15.6 16.6"/><path d="M9.9 13.6H14.1"/></svg>';
-		// Glue the mark + text into ONE inline-flex unit so the header's flex layout
-		// can't spread them apart, and so they read as a single left-aligned label.
-		return '<span style="display:inline-flex;align-items:center;gap:5px;white-space:nowrap">' . $icon . esc_html( $text ) . '</span>';
+	public static function meta_box_title( $text ) {
+		return Admin::brand_title( $text ); // The one shared brand tile.
 	}
 
 	/**
@@ -397,6 +412,45 @@ final class Topics {
 	 * @param \WP_Post $post Post being edited.
 	 */
 	public function render_meta_box( $post ) {
+		// Up to three fields share this one box, and three paragraphs of prose with
+		// no names read as a wall of text. Each section gets a short heading (what
+		// the field IS) with its sentence demoted to a hint below (what it does) —
+		// the natural scan order, and truer label semantics too. Printed HERE, by
+		// the box itself, because each field's own stylesheet only loads when that
+		// field is enabled — and the SEO title has no stylesheet at all.
+		echo '<style>'
+			. '.agentimus-fieldhead{margin:0 0 3px;font-size:12px;font-weight:600;color:#1d2327;line-height:1.4}'
+			. '.agentimus-fieldhead label{font-weight:600;cursor:pointer}'
+			. '.agentimus-fieldhint{margin:0 0 8px;font-size:11.5px;line-height:1.5;color:#646970}'
+			. '</style>';
+
+		// SEARCH SNIPPET ORDER, top to bottom: title, then what the page is for,
+		// then the description. The focus led this box for a while on the
+		// argument that the title answers it — true, but it put a diagnosis
+		// above the field it diagnoses, and the field is what an author opens
+		// this box to edit. Each half keeps its own save hook; only the
+		// container is shared.
+		if ( Seo::title_ui_enabled() ) {
+			( new Seo( $this->settings ) )->render_title_field( $post );
+			echo '<hr style="margin:14px 0 12px;border:0;border-top:1px solid #dcdcde" />';
+		}
+
+		( new Focus( $this->settings ) )->render_field( $post );
+		if ( Description::enabled() || self::enabled() ) {
+			echo '<hr style="margin:14px 0 12px;border:0;border-top:1px solid #dcdcde" />';
+		}
+		// The AI description, when that feature is on.
+		// Its own save/assets hooks are untouched — only the container is shared.
+		if ( Description::enabled() ) {
+			( new Description( $this->settings ) )->render_meta_box( $post );
+			if ( self::enabled() ) {
+				echo '<hr style="margin:14px 0 12px;border:0;border-top:1px solid #dcdcde" />';
+			}
+		}
+		if ( ! self::enabled() ) {
+			return;
+		}
+
 		wp_nonce_field( self::NONCE, self::NONCE );
 
 		$manual   = self::manual( $post->ID );
@@ -427,7 +481,9 @@ final class Topics {
 		$obj  = get_post_type_object( $post->post_type );
 		$noun = ( $obj && ! empty( $obj->labels->singular_name ) ) ? strtolower( $obj->labels->singular_name ) : $post->post_type;
 
-		echo '<p><label for="agentimus-topics-input">'
+		echo '<p class="agentimus-fieldhead"><label for="agentimus-topics-input">'
+			. esc_html__( 'Topics for AI', 'agentimus' ) . '</label></p>';
+		echo '<p class="agentimus-fieldhint">'
 			. esc_html(
 				sprintf(
 					/* translators: %s: the content type in lowercase, e.g. "post", "page", "product". */
@@ -435,7 +491,7 @@ final class Topics {
 					$noun
 				)
 			)
-			. '</label></p>';
+			. '</p>';
 
 		echo '<textarea id="agentimus-topics-input" name="agentimus_topics" class="widefat agentimus-topics__raw" rows="3" placeholder="'
 			. esc_attr__( 'e.g. llms.txt, AI visibility, structured data', 'agentimus' ) . '">'
@@ -464,6 +520,7 @@ final class Topics {
 
 		echo '</div>';
 	}
+
 
 	/**
 	 * Progressively enhance the editor meta box into a chip input with a live
@@ -505,6 +562,32 @@ final class Topics {
 	 */
 	private static function inline_js() {
 		return <<<'JS'
+(function(){
+  // Arriving through an "Improve meta title & description" door: the link's
+  // hash names this box. Gutenberg mounts meta boxes late and moves them, so
+  // the browser's own anchor jump silently misses — retry briefly, land the
+  // box in view, and put the cursor ON the field the link promised. Focus is
+  // preventScroll so the box's own scroll position stays where we put it.
+  if (window.location.hash === '#agentimus-topics') {
+    var landTries = 40;
+    var land = function () {
+      var box = document.getElementById('agentimus-topics');
+      if (!box || box.offsetParent === null) {
+        if (landTries-- > 0) { setTimeout(land, 150); }
+        return;
+      }
+      // Center the FIELD, not the box: the box is tall, and centering it
+      // parks its top — where the title field lives — above the viewport,
+      // leaving the cursor in an input nobody can see.
+      var input = document.getElementById('agentimus-seo-title-input');
+      (input || box).scrollIntoView({ block: 'center' });
+      if (input) {
+        try { input.focus({ preventScroll: true }); } catch (e) { input.focus(); }
+      }
+    };
+    setTimeout(land, 300);
+  }
+})();
 (function(){
   var root = document.querySelector('.agentimus-topics');
   if (!root) { return; }
@@ -639,9 +722,13 @@ JS;
 	 * @return string
 	 */
 	private static function inline_css() {
-		// Keep the "A" mark + title on one line beside WP's own header controls
-		// (move up/down + collapse) in the narrow sidebar, instead of wrapping.
-		return '#agentimus-topics .hndle{white-space:nowrap}'
+		// Header reads like a core sidebar panel (Categories/Tags): title + the
+		// collapse toggle only — Heera's call 2026-07-25. The classic move-up/down
+		// arrows add ~88px of chrome (wider still since 7.1 wrapped them in
+		// tooltips) and forced long titles onto two lines in the 280px sidebar;
+		// the box stays drag-sortable by its header. Long titles can still wrap
+		// (no nowrap — see Admin::brand_title()) rather than overflow.
+		return '#agentimus-topics .handle-order-higher,#agentimus-topics .handle-order-lower{display:none}'
 			. '.agentimus-topics__chips{display:flex;flex-wrap:wrap;gap:5px;align-items:center;padding:5px;min-height:36px;border:1px solid #8c8f94;border-radius:4px;background:#fff;cursor:text}'
 			. '.agentimus-topics__chips:focus-within{border-color:#2271b1;box-shadow:0 0 0 1px #2271b1}'
 			. '.agentimus-topics__chip{display:inline-flex;align-items:center;gap:5px;background:#f0f0f1;border:1px solid #dcdcde;border-radius:3px;padding:2px 4px 2px 8px;font-size:12px;line-height:1.7;color:#2c3338}'
@@ -663,19 +750,7 @@ JS;
 	 * @param \WP_Post $post    Post — unused (kept for the save_post signature).
 	 */
 	public function save( $post_id, $post ) {
-		if ( ! isset( $_POST[ self::NONCE ] ) ) {
-			return; // Not our form (quick-edit, REST, autosave-only, …).
-		}
-		if ( ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST[ self::NONCE ] ) ), self::NONCE ) ) {
-			return;
-		}
-		if ( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE ) {
-			return;
-		}
-		if ( wp_is_post_revision( $post_id ) ) {
-			return;
-		}
-		if ( ! current_user_can( 'edit_post', $post_id ) ) {
+		if ( ! MetaSave::verified( $post_id, self::NONCE ) ) {
 			return;
 		}
 
@@ -718,7 +793,10 @@ JS;
 		$out  = array();
 		$seen = array();
 		foreach ( (array) $list as $item ) {
-			$item = trim( wp_strip_all_tags( (string) $item ) );
+			// Text, not HTML: WordPress stores a term typed "Tips & Tricks" as
+			// "Tips &amp; Tricks", and topics leave as JSON-LD and markdown.
+			// Strip again after decoding, so "&lt;b&gt;" can't come back as a tag.
+			$item = trim( wp_strip_all_tags( html_entity_decode( wp_strip_all_tags( (string) $item ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) );
 			if ( '' === $item ) {
 				continue;
 			}
@@ -813,7 +891,10 @@ JS;
 		$out  = array();
 		$seen = array();
 		foreach ( (array) $pool as $item ) {
-			$item = trim( wp_strip_all_tags( (string) $item ) );
+			// Text, not HTML: WordPress stores a term typed "Tips & Tricks" as
+			// "Tips &amp; Tricks", and topics leave as JSON-LD and markdown.
+			// Strip again after decoding, so "&lt;b&gt;" can't come back as a tag.
+			$item = trim( wp_strip_all_tags( html_entity_decode( wp_strip_all_tags( (string) $item ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) );
 			if ( '' === $item ) {
 				continue;
 			}

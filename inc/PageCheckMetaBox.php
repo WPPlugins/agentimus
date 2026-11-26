@@ -60,6 +60,10 @@ final class PageCheckMetaBox {
 		// Resolved once here, not per row.
 		$ai = Assist::ai_available();
 
+		// The featured-image row's one-click Generate needs a longer chain — block
+		// editor, writes switch, image-capable provider, upload rights. Also once.
+		$genfeat = AssistantEditor::featured_one_click();
+
 		ob_start();
 		printf( '<div class="agentimus-pc" data-post="%d">', (int) $post->ID );
 
@@ -73,6 +77,10 @@ final class PageCheckMetaBox {
 			: esc_html__( 'Looks good — nothing to improve.', 'agentimus' );
 
 		echo '<p class="agentimus-pc__head">' . esc_html( $head ) . '</p>';
+		// The audience, stated ONCE. Every row below then says what to do without
+		// having to re-justify who it is for.
+		echo '<p class="agentimus-pc__lead">' . esc_html__( 'How easily this page can be read, sectioned and quoted — by AI assistants, by search engines and by people.', 'agentimus' ) . '</p>';
+		echo '<p class="agentimus-pc__reflect">' . esc_html__( 'Updates when you save.', 'agentimus' ) . '</p>';
 
 		echo '<ul class="agentimus-pc__list">';
 		foreach ( $rows as $r ) {
@@ -90,6 +98,17 @@ final class PageCheckMetaBox {
 					. '</button><div class="agentimus-pc__fixout" hidden></div>';
 			}
 
+			// The featured-image row gets a one-click of its own — not a text
+			// suggestion but the assistant's generate-and-set-featured (bound by
+			// delegation in AssistantEditor's editor script). Its class is NOT
+			// agentimus-pc__fix, so the Fix-with-AI handler never catches it.
+			if ( $genfeat && 'featured_image' === $r['id'] && 'pass' !== $status ) {
+				$fix = '<button type="button" class="agentimus-pc__genfeat">'
+					. '<svg class="agentimus-assist__icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l1.9 4.7L18.6 9l-4.7 1.9L12 15.6 10.1 10.9 5.4 9l4.7-1.3z"/></svg>'
+					. esc_html__( 'Generate with AI', 'agentimus' )
+					. '</button>';
+			}
+
 			printf(
 				'<li class="agentimus-pc__row is-%1$s"><span class="agentimus-pc__mark" aria-hidden="true">%2$s</span><span class="agentimus-pc__text"><strong>%3$s</strong>%4$s%5$s</span></li>',
 				esc_attr( $status ),
@@ -102,7 +121,6 @@ final class PageCheckMetaBox {
 		}
 		echo '</ul>';
 
-		echo '<p class="agentimus-pc__reflect">' . esc_html__( 'Updates when you save.', 'agentimus' ) . '</p>';
 		echo '</div>';
 		return (string) ob_get_clean();
 	}
@@ -113,7 +131,10 @@ final class PageCheckMetaBox {
 	 * @return string
 	 */
 	public static function css() {
-		return '.agentimus-pc__head{margin:0 0 10px;font-weight:600;font-size:13px}'
+		return '.agentimus-pc__head{margin:0 0 2px;font-weight:600;font-size:13px}'
+			// The audience line: quieter than the head, above the "updates when you
+			// save" note, and it wraps rather than squeezing the list.
+			. '.agentimus-pc__lead{margin:0 0 4px;font-size:12px;line-height:1.5;color:#50575e}'
 			. '.agentimus-pc__list{margin:0;padding:0;list-style:none}'
 			. '.agentimus-pc__row{display:flex;gap:9px;align-items:flex-start;padding:7px 0;border-top:1px solid #f0f0f1;font-size:13px}'
 			. '.agentimus-pc__row:first-child{border-top:0}'
@@ -121,8 +142,25 @@ final class PageCheckMetaBox {
 			. '.agentimus-pc__row.is-pass .agentimus-pc__mark{background:#00a32a}'
 			. '.agentimus-pc__row.is-warn .agentimus-pc__mark{background:#dba617}'
 			. '.agentimus-pc__row.is-fail .agentimus-pc__mark{background:#d63638}'
-			. '.agentimus-pc__text{display:block}'
+			// ⭐ A MEASURE, not the window. This box sits in the editor's meta-box
+			// area, which is as wide as the screen — so on a 2000px display a
+			// verdict ran the whole way across in one line and stopped being
+			// readable at all (his catch, 2026-08-19). 68ch is inside the 45-75
+			// characters typography has settled on for body text, and it CAPS
+			// rather than sets: a narrow editor, a phone or a sidebar never sees
+			// it, because max-width can only ever take width away.
+			. '.agentimus-pc__text{display:block;max-width:68ch}'
 			. '.agentimus-pc__detail{display:block;color:#646970;margin-top:2px}'
-			. '.agentimus-pc__reflect{color:#646970;font-size:12px;margin:10px 0 0}';
+			// The two paragraphs above the list are the same sentence-shaped
+			// content and take the same measure — a capped list under a
+			// full-width lead reads as two different panels.
+			. '.agentimus-pc__lead,.agentimus-pc__reflect{max-width:68ch}'
+			. '.agentimus-pc__reflect{color:#646970;font-size:12px;margin:0 0 10px}'
+			// The featured row's one-click, dressed like the Fix-with-AI button but
+			// styled here (its own class keeps it out of that handler's reach).
+			. '.agentimus-pc__genfeat{display:inline-flex;align-items:center;gap:4px;margin-top:6px;background:none;border:1px solid #c3c4c7;border-radius:3px;padding:2px 8px;font-size:12px;color:#2271b1;cursor:pointer}'
+			. '.agentimus-pc__genfeat:hover{border-color:#2271b1;background:#f6f7f7}'
+			. '.agentimus-pc__genfeat[disabled]{opacity:.7;cursor:progress}'
+			. '.agentimus-pc__genfeat .agentimus-assist__icon{color:#8073a6}';
 	}
 }

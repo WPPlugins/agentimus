@@ -255,7 +255,7 @@ final class Assist {
 			return new \WP_Error( 'agentimus_not_found', __( 'That content is not available.', 'agentimus' ), array( 'status' => 404 ) );
 		}
 		if ( ! $this->settings->enabled( 'enable_page_checks' ) ) {
-			return new \WP_Error( 'agentimus_field_off', __( 'AI Readability is turned off.', 'agentimus' ), array( 'status' => 400 ) );
+			return new \WP_Error( 'agentimus_field_off', __( 'Readability is turned off.', 'agentimus' ), array( 'status' => 400 ) );
 		}
 		if ( ! self::ai_available() ) {
 			return new \WP_Error( 'agentimus_ai_unavailable', __( 'No AI provider is configured. Add one under Settings → AI.', 'agentimus' ), array( 'status' => 503 ) );
@@ -335,7 +335,7 @@ final class Assist {
 	 * @return array{title:string,body:string}
 	 */
 	private function context( \WP_Post $post ) {
-		$title = html_entity_decode( wp_strip_all_tags( (string) get_the_title( $post ) ), ENT_QUOTES, 'UTF-8' );
+		$title = Worklist::title_of( $post );
 
 		// markdown_source() returns the page's HTML (the source the .md converter reads); the
 		// raw content is the off-loop-safe fallback. Either way, strip to plain text so the
@@ -410,9 +410,20 @@ final class Assist {
 	 * @param int    $max_tokens Output cap.
 	 * @return string|\WP_Error
 	 */
-	private function generate( $system, $prompt, $max_tokens ) {
+	public function generate( $system, $prompt, $max_tokens ) {
+		// Public since the in-admin Assistant: this is the ONE choke point every
+		// Agentimus generation goes through — it carries the per-user rate limit and
+		// the site's Content Guidelines, so a new caller gets both for free and a
+		// bypassed budget can't exist.
 		if ( ! function_exists( 'wp_ai_client_prompt' ) ) {
 			return new \WP_Error( 'agentimus_ai_unavailable', __( 'AI is not available in this environment.', 'agentimus' ), array( 'status' => 503 ) );
+		}
+
+		// The site's Content Guidelines (WP's experimental editorial-rules feature),
+		// when present, ride every generation so drafts land in the site's own voice.
+		$guidelines = Guidelines::digest();
+		if ( '' !== $guidelines ) {
+			$system = "Site content guidelines — follow these where relevant:\n" . $guidelines . "\n\n" . $system;
 		}
 
 		$builder = wp_ai_client_prompt( $prompt )
@@ -447,7 +458,7 @@ final class Assist {
 		}
 		$text = is_string( $text ) ? trim( $text ) : '';
 		if ( '' === $text ) {
-			return new \WP_Error( 'agentimus_ai_empty', __( 'The AI returned an empty response — please try again.', 'agentimus' ), array( 'status' => 502 ) );
+			return new \WP_Error( 'agentimus_ai_empty', __( 'The AI returned an empty response — try again, and if it keeps happening, check the provider key under Settings → AI.', 'agentimus' ), array( 'status' => 502 ) );
 		}
 		return $text;
 	}
@@ -653,7 +664,7 @@ final class Assist {
     return true;
   }
 
-  // ---- AI Readability: "Fix with AI" on warn/fail rows ----
+  // ---- Readability: "Fix with AI" on warn/fail rows ----
   // The readability panel is server-rendered AND re-rendered over REST after each save, so
   // the click is delegated on the document (survives innerHTML replacement) not bound per button.
   function canInsertBlocks(){
@@ -780,7 +791,7 @@ JS;
 			. '.agentimus-assist__btn.is-busy .agentimus-assist__icon{animation:agentimus-assist-spin 1s linear infinite}'
 			. '.agentimus-assist__note{font-size:12px;color:#646970;line-height:1.5}'
 			. '.agentimus-assist__note.is-error{color:#d63638}'
-			// AI Readability "Fix with AI" affordance.
+			// Readability "Fix with AI" affordance.
 			. '.agentimus-pc__fix{display:inline-flex;align-items:center;gap:4px;margin-top:6px;background:none;border:1px solid #c3c4c7;border-radius:3px;padding:2px 8px;font-size:12px;color:#2271b1;cursor:pointer}'
 			. '.agentimus-pc__fix:hover{border-color:#2271b1;background:#f6f7f7}'
 			. '.agentimus-pc__fix .agentimus-assist__icon{color:#8073a6}'

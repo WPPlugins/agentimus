@@ -64,19 +64,15 @@ final class BotVerifier {
 
 	/**
 	 * Verifiable engines: the token as it appears in the UA => the reverse-DNS domain
-	 * suffixes an IP claiming it must resolve into. Filterable, so a site can add its
-	 * CDN's own verified crawler or tighten the set.
+	 * suffixes an IP claiming it must resolve into. Sourced from the owner-editable
+	 * {@see VerifierRegistry} (its rDNS half), so disabling a built-in or adding a
+	 * custom entry changes every consumer of this map at once. Filterable, so a site
+	 * can still add its CDN's own verified crawler or tighten the set in code.
 	 *
 	 * @return array<string,string[]>
 	 */
 	public static function engine_domains() {
-		$map = array(
-			'googlebot'   => array( '.googlebot.com', '.google.com' ),
-			'bingbot'     => array( '.search.msn.com' ),
-			'duckduckbot' => array( '.duckduckgo.com' ),
-			'applebot'    => array( '.applebot.apple.com', '.apple.com' ),
-			'yandex'      => array( '.yandex.com', '.yandex.net', '.yandex.ru' ),
-		);
+		$map = VerifierRegistry::rdns_map();
 
 		/**
 		 * Filter the verifiable-engine map (UA token => rDNS domain suffixes).
@@ -94,12 +90,14 @@ final class BotVerifier {
 	 * @return string Engine token, or ''.
 	 */
 	public static function claimed_engine( $ua_lc ) {
-		foreach ( self::engine_domains() as $token => $domains ) {
-			if ( false !== strpos( (string) $ua_lc, (string) $token ) ) {
-				return (string) $token;
-			}
+		// Resolve through the registry's UA needles, not the map's tokens: for built-ins
+		// they're identical, but a custom entry's token (c_*) never appears in a UA.
+		$token = VerifierRegistry::claimed( (string) $ua_lc );
+		if ( '' === $token ) {
+			return '';
 		}
-		return '';
+		$all = self::engine_domains();
+		return isset( $all[ $token ] ) ? $token : ''; // rDNS-verifiable entries only.
 	}
 
 	/**
@@ -113,7 +111,11 @@ final class BotVerifier {
 	public static function verify_engine( $ua_lc, $ip ) {
 		$engine = self::claimed_engine( $ua_lc );
 		if ( '' === $engine ) {
-			return false; // Not a claim we verify (the Guard gates on is_real_engine).
+			// Not a claim this map can verify → INDETERMINATE, never "conclusively fake".
+			// The map is owner-editable now: removing Googlebot from the registry must
+			// make it unverifiable, not strip the real crawler's always-allow (the Guard
+			// only acts on a conclusive false).
+			return null;
 		}
 		if ( '' === (string) $ip ) {
 			return null; // No IP to check → cannot determine → keep the crawler protected.
@@ -205,13 +207,64 @@ final class BotVerifier {
 	public static function reverify_engine( $ua_lc, $ip ) {
 		$engine = self::claimed_engine( $ua_lc );
 		if ( '' === $engine ) {
-			return false;
+			return null; // No rDNS claim in the (editable) registry — indeterminate, as above.
 		}
 		if ( '' === (string) $ip ) {
 			return null;
 		}
 		$all = self::engine_domains();
 		return self::reverify_ip( (string) $ip, isset( $all[ $engine ] ) ? (array) $all[ $engine ] : array() );
+	}
+
+	/**
+	 * The claim cascade, in ONE place: forward-confirmed reverse DNS first, the
+	 * operator's published IP-range file when rDNS is inapplicable (a range-only
+	 * operator like GPTBot) or inconclusive — or when rDNS said no. Every consumer
+	 * of "is this UA's claim genuine?" reads THIS function — the serve-path Guard,
+	 * the activity ingest, and the admin re-check — so blocking, reporting and the
+	 * re-check button can never drift apart on what verified/spoofed means.
+	 *
+	 * An address the operator's own list names is the operator's, whatever its PTR
+	 * says: a crawler run from cloud addresses has no hostname in the operator's
+	 * domain, and judging that absence first called the real one an impostor.
+	 * The list may only rescue, never condemn, a claim rDNS already rejected — a
+	 * stale or unfetched list leaves the rDNS "no" standing.
+	 *
+	 * @param string $ua    User-Agent, any case.
+	 * @param string $ip    Source IP.
+	 * @param bool   $fresh true = the admin re-check variant: fresh FCrDNS past
+	 *                      the lookup budget, and the range file may refetch;
+	 *                      false = the serve-path variant — cached verdicts and
+	 *                      the cron-fetched range cache, no network ever.
+	 * @return int 0 = unchecked/inconclusive, 1 = verified, 2 = spoofed.
+	 */
+	public static function claim_verdict( $ua, $ip, $fresh = false ) {
+		$ua_lc = strtolower( (string) $ua );
+		$ip    = ClientIp::normalize( (string) $ip );
+		// ⛔ A private or loopback source is the proxy in front of the site, not
+		// the crawler: its PTR and its absence from every published list prove
+		// nothing about who sent the request. Unchecked — never an impostor.
+		// Behind a non-Cloudflare proxy this once condemned every real crawler.
+		if ( '' !== $ip && ! ClientIp::is_public( $ip ) ) {
+			return 0;
+		}
+		$r     = $fresh
+			? self::reverify_engine( $ua_lc, (string) $ip )
+			: self::verify_engine( $ua_lc, (string) $ip ); // true | false | null.
+		if ( true === $r ) {
+			return 1;
+		}
+		$token = VerifierRegistry::claimed( $ua_lc );
+		$range = 0; // No claim in the registry — nothing to fail. Fail open.
+		if ( '' !== $token ) {
+			$range = $fresh
+				? BotRanges::recheck( $token, (string) $ip )
+				: BotRanges::verdict( $token, (string) $ip );
+		}
+		if ( false === $r ) {
+			return 1 === $range ? 1 : 2;
+		}
+		return $range;
 	}
 
 	/**
@@ -621,10 +674,16 @@ final class BotVerifier {
 	 * @return bool True while the budget allows a new lookup.
 	 */
 	private static function spend_lookup() {
-		$max = (int) apply_filters( 'agentimus_verify_lookup_budget', self::BUDGET_MAX );
+		$cap = max( 1, (int) apply_filters( 'agentimus_verify_lookup_budget', self::BUDGET_MAX ) );
 		$key = self::BUDGET_PREFIX . (int) floor( time() / self::BUDGET_WINDOW );
-		$n   = (int) get_transient( $key ) + 1;
-		set_transient( $key, $n, self::BUDGET_WINDOW * 2 );
-		return $n <= max( 1, $max );
+		$n   = (int) get_transient( $key );
+		if ( $n >= $cap ) {
+			// Budget already spent this window — deny WITHOUT another write, so a flood
+			// past the cap can't keep hammering wp_options. (The sibling spend_dns_budget /
+			// spend_fetch / beacon_within_rate guards check-before-write for the same reason.)
+			return false;
+		}
+		set_transient( $key, $n + 1, self::BUDGET_WINDOW * 2 );
+		return true;
 	}
 }

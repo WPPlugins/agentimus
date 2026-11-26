@@ -39,6 +39,24 @@ final class McpSurface {
 	}
 
 	/**
+	 * Whether Agentimus's own MCP endpoint is registered and answering right now.
+	 * A cheap, envelope-free check for the settings-card status probe — asks the REST
+	 * server whether our route exists, exactly the liveness question the old browser
+	 * ping asked (a live server 401s, a disabled one 404s), but from the server so the
+	 * admin never has to fire an unauthenticated request that logs a console 401. Only
+	 * meaningful inside a REST request, where the MCP adapter has registered its route.
+	 *
+	 * @return bool
+	 */
+	public static function agentimus_server_live() {
+		if ( ! function_exists( 'rest_get_server' ) ) {
+			return false;
+		}
+		$routes = rest_get_server()->get_routes();
+		return isset( $routes['/agentimus/v1/mcp'] );
+	}
+
+	/**
 	 * The MCP/tools surface — served at /.well-known/mcp.json and shown on the admin
 	 * Discovery screen, but intentionally NOT part of the frozen discovery.json core
 	 * (MCP discovery is still an unsettled proposal).
@@ -126,7 +144,10 @@ final class McpSurface {
 			return '';
 		}
 		foreach ( $mcp['servers'] as $s ) {
-			if ( isset( $s['id'] ) && (string) $s['id'] === $id && ! empty( $s['tool_list'] ) ) {
+			// ⚠️ Matched on the id alone. It used to require a non-empty tool_list,
+			// which was harmless while every server published its tools and became a
+			// 404 on an advertised address the moment one stopped.
+			if ( isset( $s['id'] ) && (string) $s['id'] === $id ) {
 				return $this->encode( $this->build_server_card( $s, $mcp ) );
 			}
 		}
@@ -134,7 +155,8 @@ final class McpSurface {
 	}
 
 	/**
-	 * Deduped union of every resource's MCP tools.
+	 * Deduped union of every resource's PUBLISHED MCP tools — what mcp.json serves,
+	 * and what the Discovery screen shows under "Listed in your public file".
 	 *
 	 * @param array[] $resources Resources.
 	 * @return array[]
@@ -144,11 +166,34 @@ final class McpSurface {
 		$seen  = array();
 		foreach ( $resources as $resource ) {
 			foreach ( $resource['tools'] as $tool ) {
-				if ( isset( $seen[ $tool['name'] ] ) ) {
+				$name = isset( $tool['name'] ) ? $tool['name'] : '';
+				if ( '' === $name || isset( $seen[ $name ] ) ) {
 					continue;
 				}
-				$seen[ $tool['name'] ] = true;
-				$tools[]               = $tool;
+				// A document is not a tool. It is offered through MCP's resources
+				// list, and putting it in `tools` is the same conflation that had
+				// the admin counting 4 documents as tools.
+				if ( isset( $tool['kind'] ) && 'resource' === $tool['kind'] ) {
+					continue;
+				}
+				// ⛔ THE PUBLICATION BOUNDARY IS PER TOOL, not per resource. A vendor
+				// with a mixed hand — some abilities marked `mcp.public`, some not —
+				// publishes exactly the hand they dealt. Envelope::wire_resource()
+				// draws this line for discovery.json; without it here, a kept-back
+				// tool rode into mcp.json on a published group, carrying its full
+				// description and input schema.
+				if ( isset( $tool['public'] ) && ! (bool) $tool['public'] ) {
+					continue;
+				}
+				$seen[ $name ] = true;
+				// `kind`, `public` and `uri` are internal — same reason
+				// Envelope::wire_resource() strips them from discovery.json: this
+				// document has consumers too. ⛔ `public` is the dangerous one:
+				// printed beside `"auth": "wp"` on the same tool, the word says
+				// "anyone may run this" to whoever reads the document — the exact
+				// misreading that once shipped 32 tools as "no sign-in needed".
+				unset( $tool['kind'], $tool['public'], $tool['uri'] );
+				$tools[] = $tool;
 			}
 		}
 		return $tools;
@@ -176,16 +221,20 @@ final class McpSurface {
 			foreach ( $servers as $server ) {
 				$tools += $server['tools'];
 			}
-			// The adapter's default auth is application-password; when the owner has
-			// declared an OAuth authorization server, the protected resources (this
-			// server included) use OAuth — reflect that, and link its metadata below.
-			$oauth = trim( (string) $this->settings->get( 'oauth_auth_server', '' ) );
-			$mcp   = array(
+			// The adapter's default auth is application-password; OAuth applies when
+			// the owner has declared an external authorization server OR the built-in
+			// one is live (it ships with the MCP server since 1.32 — application
+			// passwords still work, but OAuth is the settled discovery handshake, so
+			// the hint names it and links its metadata below). Advertising basic-only
+			// here made scanners conclude the site "does not implement OAuth".
+			$oauth   = trim( (string) $this->settings->get( 'oauth_auth_server', '' ) );
+			$builtin = $this->settings->enabled( 'enable_mcp_server' );
+			$mcp     = array(
 				'available' => true,
 				'source'    => 'wordpress-mcp',
 				'endpoint'  => $servers[0]['endpoint'],
 				'transport' => $servers[0]['transport'],
-				'auth'      => '' !== $oauth ? 'oauth' : 'application-password',
+				'auth'      => ( '' !== $oauth || $builtin ) ? 'oauth' : 'application-password',
 				'tools'     => $tools,
 				'servers'   => $servers,
 			);
@@ -265,22 +314,39 @@ final class McpSurface {
 					continue;
 				}
 				$route     = method_exists( $server, 'get_server_route' ) ? (string) $server->get_server_route() : '';
-				$tool_list = self::server_tools( $server );
+				$held      = method_exists( $server, 'get_tools' ) ? count( (array) $server->get_tools() ) : 0;
 				$id        = method_exists( $server, 'get_server_id' ) ? (string) $server->get_server_id() : '';
+				$allow     = $this->publishable_tool_names();
+				if ( 'agentimus' === $id && $this->settings->enabled( 'mcp_public_tool_list' ) ) {
+					$allow = self::with_our_tools( $server, $allow );
+				}
+				$tool_list = self::server_tools( $server, $allow );
 				$entry     = array(
-					'id'        => $id,
-					'name'      => method_exists( $server, 'get_server_name' ) ? (string) $server->get_server_name() : '',
-					'version'   => method_exists( $server, 'get_server_version' ) ? (string) $server->get_server_version() : '',
+					'id'          => $id,
+					'name'        => method_exists( $server, 'get_server_name' ) ? (string) $server->get_server_name() : '',
+					'description' => method_exists( $server, 'get_server_description' ) ? (string) $server->get_server_description() : '',
+					'version'     => method_exists( $server, 'get_server_version' ) ? (string) $server->get_server_version() : '',
 					'endpoint'  => esc_url_raw( rest_url( trailingslashit( $namespace ) . ltrim( $route, '/' ) ) ),
 					'transport' => 'streamable-http',
-					'tools'     => count( $tool_list ),
-					// The server's real, directly-registered tools (name + description) —
-					// what's actually callable at this endpoint, by these exact names.
+					// ⭐ THE COUNT IS WHAT THE SERVER REALLY HOLDS, not what this
+					// document names. Withholding the list must never become a claim
+					// that there is nothing here — "34 tools, sign in to see them" is
+					// true and useful; "0 tools" would be a lie told by omission, and
+					// it is the shape a reader mistakes for "this server is empty".
+					'tools'     => $held,
+					// Only the tools something has actually marked publishable. On a
+					// stock install that is none of Agentimus's own, by its own
+					// declaration — an agent gets the full list over the protocol once
+					// it has a key.
 					'tool_list' => $tool_list,
 				);
-				// Link each tool-bearing server to its own SEP-2127 card, so an agent can
-				// enumerate servers here and jump straight to each card without guessing.
-				if ( '' !== $id && ! empty( $tool_list ) ) {
+				// Link each server to its own SEP-2127 card, so an agent can enumerate
+				// servers here and jump straight to each card without guessing.
+				// ⚠️ Gated on the ID, never on the tool list: withholding the names
+				// must not withdraw the card's ADDRESS, or a link we advertise here
+				// starts 404ing — advertising an address that does not exist fails
+				// the same honesty test as advertising a tool that is kept back.
+				if ( '' !== $id ) {
 					$entry['card'] = esc_url_raw( home_url( '/.well-known/mcp/' . rawurlencode( $id ) . '/server-card.json' ) );
 				}
 				$out[] = $entry;
@@ -298,28 +364,100 @@ final class McpSurface {
 	 * adapter shape drift (string entries, missing getters).
 	 *
 	 * @param object $server An MCP server object.
+	 * @param array|null $publishable The names allowed through; null names none.
+	 * @param bool   $every  Read every tool, ignoring $publishable. Only for
+	 *                       {@see with_our_tools()}, which filters what it gets.
 	 * @return array<int,array{name:string,description:string}>
 	 */
-	private static function server_tools( $server ) {
+	private static function server_tools( $server, ?array $publishable = null, $every = false ) {
+		// ⛔⛔ THE SAME PUBLICATION RULE AS EVERY OTHER SURFACE — added 2026-08-24,
+		// after this path was found ignoring it for as long as it has existed.
+		//
+		// This asks the LIVE server what it holds, which is why it drifted: the
+		// per-tool `public` boundary is drawn over REGISTRY resources ({@see
+		// tools()} and Envelope::wire_resource()), and a server object knows
+		// nothing about that. So every Agentimus tool — all of them registered
+		// with `mcp.public => false`, deliberately, so their signatures stay off
+		// public surfaces — was printed into /.well-known/mcp.json with its full
+		// description anyway. Four surfaces, one of them saying the opposite of
+		// the other three, and the dashboard's own "0 listed" was the truthful one.
+		//
+		// ⭐ THE RULE, his call: we hold ourselves to what we hold other plugins
+		// to. A tool nobody has marked publishable is not named in a served
+		// document — ours included. An agent that connects still sees every one
+		// of them over the protocol, because that is a question asked WITH a key.
+		// ⚠️ The COUNT still goes out ({@see mcp_servers()}), so withholding the
+		// names never becomes "this server is empty".
+		//
+		// ⚠️ $publishable is the set of names {@see tools()} allows through. Null
+		// means the caller could not work it out, and then this fails CLOSED —
+		// naming nothing is recoverable, naming something kept back is not.
 		if ( ! is_object( $server ) || ! method_exists( $server, 'get_tools' ) ) {
 			return array();
 		}
+		$allow = null === $publishable ? array() : $publishable;
 		$tools = array();
 		foreach ( (array) $server->get_tools() as $tool ) {
 			if ( is_object( $tool ) && method_exists( $tool, 'get_name' ) ) {
 				$name = (string) $tool->get_name();
 				$desc = method_exists( $tool, 'get_description' ) ? (string) $tool->get_description() : '';
+			} elseif ( is_object( $tool ) && method_exists( $tool, 'getName' ) ) {
+				// Adapter 0.5+: get_tools() returns php-mcp-schema DTOs, whose
+				// accessors are camelCase (getName/getDescription, nullable).
+				$name = (string) $tool->getName();
+				$desc = method_exists( $tool, 'getDescription' ) ? (string) $tool->getDescription() : '';
 			} elseif ( is_string( $tool ) ) {
 				$name = $tool;
 				$desc = '';
 			} else {
 				continue;
 			}
-			if ( '' !== $name ) {
+			if ( '' !== $name && ( $every || isset( $allow[ $name ] ) ) ) {
 				$tools[] = array( 'name' => $name, 'description' => $desc );
 			}
 		}
 		return $tools;
+	}
+
+	/**
+	 * The publishable set, plus Agentimus's own tools on its own server.
+	 *
+	 * ⭐ HIS RULING 2026-11-22: with `mcp_public_tool_list` on, anonymous
+	 * tools/list names our tools ({@see \Agentimus\McpPublicSurface}), and the
+	 * card must say the same — two public answers about one server may not
+	 * disagree. Only `agentimus-*` names: a tool another plugin added to our
+	 * server through a filter is still theirs to publish.
+	 *
+	 * @param object             $server The Agentimus MCP server.
+	 * @param array<string,true> $allow  The publishable set so far.
+	 * @return array<string,true>
+	 */
+	private static function with_our_tools( $server, array $allow ) {
+		foreach ( self::server_tools( $server, null, true ) as $tool ) {
+			if ( 0 === strpos( $tool['name'], 'agentimus-' ) ) {
+				$allow[ $tool['name'] ] = true;
+			}
+		}
+		return $allow;
+	}
+
+	/**
+	 * The names {@see tools()} lets into a served document, as a lookup.
+	 *
+	 * Built from the same resources and the same per-tool boundary, so the server
+	 * card can never name a tool discovery.json withholds — the two documents
+	 * disagreeing is exactly the bug this closes.
+	 *
+	 * @return array<string,true>
+	 */
+	private function publishable_tool_names() {
+		$names = array();
+		foreach ( $this->tools( $this->envelope->all_resources() ) as $tool ) {
+			if ( isset( $tool['name'] ) && '' !== $tool['name'] ) {
+				$names[ (string) $tool['name'] ] = true;
+			}
+		}
+		return $names;
 	}
 
 	/**
@@ -387,21 +525,56 @@ final class McpSurface {
 	 * @return array
 	 */
 	private function build_server_card( $server, $mcp ) {
-		$site = $this->envelope->site();
-		$card = array(
+		$site        = $this->envelope->site();
+		$name        = ( isset( $server['name'] ) && '' !== $server['name'] ) ? $server['name'] : $site['name'];
+		$version     = ( isset( $server['version'] ) && '' !== $server['version'] ) ? $server['version'] : '1.0.0';
+		$description = ( isset( $server['description'] ) && '' !== $server['description'] ) ? $server['description'] : $site['description'];
+		$endpoint    = isset( $server['endpoint'] ) ? $server['endpoint'] : '';
+		$card        = array(
 			'schemaVersion' => '2024-11-05',
+			// The same identity twice: top-level name/description/version/serverUrl is
+			// the flat shape scanners validate a server card against; serverInfo +
+			// transport is the SEP-2127 nesting MCP clients read. Serving only the
+			// nested form read as "card missing name/description/version" to the flat
+			// consumers, so the card speaks both.
+			'name'          => $name,
+			'description'   => $description,
+			'version'       => $version,
+			'serverUrl'     => $endpoint,
 			'serverInfo'    => array(
-				'name'    => ( isset( $server['name'] ) && '' !== $server['name'] ) ? $server['name'] : $site['name'],
-				'version' => ( isset( $server['version'] ) && '' !== $server['version'] ) ? $server['version'] : '1.0.0',
+				'name'    => $name,
+				'version' => $version,
 			),
 			'transport'     => array(
 				'type' => ( isset( $server['transport'] ) && '' !== $server['transport'] ) ? $server['transport'] : 'http',
-				'url'  => isset( $server['endpoint'] ) ? $server['endpoint'] : '',
+				'url'  => $endpoint,
 			),
 			'tools'         => self::card_tools( $server ),
 		);
+		// A branded listing is name + description + icon together; the site icon is
+		// the only image the owner has actually chosen, so it is the only candidate.
+		$icon = function_exists( 'get_site_icon_url' ) ? (string) get_site_icon_url( 512 ) : '';
+		if ( '' !== $icon ) {
+			$card['icon'] = esc_url_raw( $icon );
+		}
 		if ( ! empty( $mcp['auth'] ) ) {
-			$card['auth'] = array( 'type' => $mcp['auth'] );
+			// The card speaks standard vocabulary, not WordPress-isms: an
+			// application password IS HTTP Basic (RFC 7617), and "oauth2" is the
+			// scheme name every client toolchain recognises. A client that has
+			// never heard of WordPress can read `http` + `basic` and know exactly
+			// how to sign in. The mcp.json descriptor keeps its own established
+			// `auth` strings — this translation is card-only.
+			if ( 'application-password' === $mcp['auth'] ) {
+				$card['auth'] = array(
+					'type'        => 'http',
+					'scheme'      => 'basic',
+					'description' => 'WordPress application password',
+				);
+			} elseif ( 'oauth' === $mcp['auth'] ) {
+				$card['auth'] = array( 'type' => 'oauth2' );
+			} else {
+				$card['auth'] = array( 'type' => $mcp['auth'] );
+			}
 			if ( ! empty( $mcp['auth_metadata'] ) ) {
 				$card['auth']['metadata'] = $mcp['auth_metadata'];
 			}
@@ -419,6 +592,12 @@ final class McpSurface {
 	 * @return string Absolute URL, or ''.
 	 */
 	private function oauth_prm_url() {
+		// The built-in OAuth server (live whenever the MCP server is on) publishes
+		// its PRM at the issuer-path form — the same URL the endpoint's own 401
+		// WWW-Authenticate hints. Prefer it: it describes the MCP endpoint itself.
+		if ( $this->settings->enabled( 'enable_mcp_server' ) ) {
+			return home_url( '/.well-known/oauth-protected-resource/agentimus/mcp' );
+		}
 		$served = '' !== trim( (string) $this->settings->get( 'oauth_auth_server', '' ) )
 			|| file_exists( \Agentimus\Paths::site_root() . '.well-known/oauth-protected-resource' )
 			|| isset( $this->registry->well_known()['oauth-protected-resource'] );

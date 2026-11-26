@@ -55,7 +55,10 @@ final class Module {
 	 * find it from a single header without guessing.
 	 */
 	public function link_header() {
-		if ( is_admin() ) {
+		// headers_sent(): the same guard ai_signal_headers() has always carried.
+		// A theme or plugin that echoes before send_headers has already lost the
+		// header; emitting anyway only adds a PHP warning on top of their bug.
+		if ( is_admin() || headers_sent() ) {
 			return;
 		}
 		$url = esc_url_raw( home_url( '/.well-known/discovery.json' ) );
@@ -120,6 +123,33 @@ final class Module {
 							} ) ),
 							'resources' => count( $this->registry->resources() ),
 							'notices'   => $notices,
+						)
+					);
+				},
+			)
+		);
+
+		// The MCP-server liveness status for the settings card. Authenticated (nonce →
+		// clean 200), so the admin no longer probes the auth-gated MCP endpoint with an
+		// unauthenticated GET that logged a red 401 in the browser console on every admin
+		// load. Answers the same question server-side: is our MCP route registered?
+		register_rest_route(
+			'agentimus/v1',
+			'/mcp-status',
+			array(
+				'methods'             => 'GET',
+				'permission_callback' => function () {
+					return current_user_can( 'manage_options' );
+				},
+				'callback'            => function () {
+					// Also the live "last call" fact. It used to ride the page-load
+					// payload alone, so approving a connection in another window left
+					// the card claiming yesterday's news until a manual reload — the
+					// screen has to be true without the owner forcing it.
+					return rest_ensure_response(
+						array(
+							'running'      => McpSurface::agentimus_server_live(),
+							'lastToolCall' => \Agentimus\Admin::last_tool_call(),
 						)
 					);
 				},

@@ -12,6 +12,8 @@ namespace Agentimus\Activity;
 use Agentimus\Settings;
 use Agentimus\Guard;
 use Agentimus\BotVerifier;
+use Agentimus\BotRanges;
+use Agentimus\VerifierRegistry;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -59,6 +61,10 @@ final class Module {
 		self::schedule();
 		// Count human visits referred from AI assistants (the mirror of the bot log).
 		add_action( 'template_redirect', array( Referrals::class, 'maybe_record' ), 30 );
+		// The machine half of the same moment: Referrals counts the humans an AI sent,
+		// this records the machines that read the page themselves. One hook, one
+		// priority, two mutually exclusive tests — see PageViews::is_machine().
+		add_action( 'template_redirect', array( PageViews::class, 'maybe_record' ), 30 );
 		// Opt-in "CDN mode": when on, the server-side recorder above stands down and a tiny
 		// front-end beacon counts instead, so referrals survive a full-page cache. A default
 		// install adds no front-end script at all.
@@ -70,6 +76,9 @@ final class Module {
 		add_action( self::CRON, array( Referrals::class, 'prune' ) );
 		add_action( self::CRON, array( UnknownSources::class, 'prune' ) );
 		add_action( self::CRON, array( FlaggedIps::class, 'prune' ) );
+		// Rows logged before they carried a post are matched to one, a batch a day as a floor;
+		// any screen that reads per-post traffic also moves it along {@see \Agentimus\PostTraffic::backfill()}.
+		add_action( self::CRON, array( \Agentimus\PostTraffic::class, 'backfill' ), 20, 0 );
 		// Opting back out of IP storage purges what was kept (Settings::update fires this).
 		add_action( 'agentimus_flagged_ips_purge', array( FlaggedIps::class, 'clear' ) );
 		// Suggest privacy-policy text for the site owner — but only while the opt-in
@@ -105,14 +114,7 @@ final class Module {
 					'methods'             => 'GET',
 					'permission_callback' => array( $this, 'can_manage' ),
 					'callback'            => function () {
-						$stats = Repository::stats( $this->settings );
-						// The Agent Access nav badge rides THIS payload — the one the dashboard
-						// already polls for the review bell — rather than polling its own endpoint
-						// every tick. One COUNT query on a request that was happening anyway, versus
-						// a second HTTP round-trip that would also drag back up to 100 event rows
-						// just to render a number.
-						$stats['agentAccessUnseen'] = \Agentimus\AgentAccess\Store::unseen_count();
-						return rest_ensure_response( $stats );
+						return rest_ensure_response( $this->stats_payload() );
 					},
 				),
 				array(
@@ -120,7 +122,7 @@ final class Module {
 					'permission_callback' => array( $this, 'can_manage' ),
 					'callback'            => function () {
 						Repository::clear();
-						return rest_ensure_response( Repository::stats( $this->settings ) );
+						return rest_ensure_response( $this->stats_payload() );
 					},
 				),
 			)
@@ -242,12 +244,36 @@ final class Module {
 					'agent'    => array( 'type' => 'string' ),
 					'endpoint' => array( 'type' => 'string' ),
 					'network'  => array( 'type' => 'string' ),
-					// 0 = unchecked/inconclusive, 1 = verified, 2 = spoofed.
-					'verdict'  => array( 'type' => 'integer' ),
+					// 0 = unchecked/inconclusive, 1 = verified, 2 = spoofed, or the
+					// outcome "refused" — and now a comma-separated list of them.
+					// ⛔ BOTH TYPES, and the integer is not vestigial. A query string
+					// can only carry text, so the screen sends `2,refused`; but a
+					// caller inside PHP passes a real int, and WP validates the
+					// declared type BEFORE this route's handler runs — so declaring
+					// string alone turned `verdict => 0` into a 400 with
+					// rest_invalid_param, which is a rejection the handler never saw
+					// and could not explain. Caught by ActivityLogRestTest on 2026-08-21.
+					// ⚠️ The handler casts to string and validates per token, so both
+					// shapes land on the same check.
+					'verdict'  => array( 'type' => array( 'string', 'integer' ) ),
+					// Web Bot Auth. A list of exact signers, and/or the wildcard `*`
+					// meaning "carried a signature at all" — the only way to ask the
+					// question an owner asks first. {@see Repository::log()}
+					'signer'   => array( 'type' => 'string' ),
 					// Prefix match only — see Repository::log().
 					'ua'       => array( 'type' => 'string' ),
+					// One post's reads — the hand-off from Your Content's traffic detail.
+					'post'     => array( 'type' => 'integer' ),
 					'before'   => array( 'type' => 'integer' ),
 					'per_page' => array( 'type' => 'integer' ),
+					// Sorting. 'at' (newest first) is the default and the only one
+					// that pages by cursor; the rest page by offset. {@see Repository::log()}
+					'orderby'  => array( 'type' => 'string' ),
+					'order'    => array( 'type' => 'string' ),
+					'offset'   => array( 'type' => 'integer' ),
+					// "visits" groups each visitor's requests into visits, newest first and
+					// cursor-paged; sorting and offset do not apply. {@see Repository::visits()}
+					'group'    => array( 'type' => 'string' ),
 				),
 			)
 		);
@@ -299,6 +325,79 @@ final class Module {
 				'args'                => array(
 					'ua'   => array( 'type' => 'string' ),
 					'hits' => array( 'type' => 'integer' ),
+				),
+			)
+		);
+
+		// A short-lived token for the readiness screen's own live checks: those fetches
+		// are deliberately anonymous (they grade what an agent receives), so they carry
+		// this token in a header to keep the owner's self-tests out of the visit log.
+		register_rest_route(
+			'agentimus/v1',
+			'/activity/selfcheck-token',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => array( $this, 'can_manage' ),
+				'callback'            => static function () {
+					return rest_ensure_response(
+						array(
+							'token' => Owner::mint_self_check_token(),
+							'ttl'   => Owner::SELFCHECK_TTL,
+						)
+					);
+				},
+			)
+		);
+
+		// The client manager (Settings → AI Access): every standing decision about a
+		// client — blocked, trusted, ignored — in one payload, with dates and the
+		// recognition catalog's identity where a token is a known crawler.
+		register_rest_route(
+			'agentimus/v1',
+			'/activity/clients',
+			array(
+				'methods'             => 'GET',
+				'permission_callback' => array( $this, 'can_manage' ),
+				'callback'            => array( $this, 'clients' ),
+			)
+		);
+
+		register_rest_route(
+			'agentimus/v1',
+			'/activity/undismiss',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => array( $this, 'can_manage' ),
+				'callback'            => array( $this, 'undismiss' ),
+				'args'                => array(
+					'key' => array(
+						'type'     => 'string',
+						'required' => true,
+					),
+				),
+			)
+		);
+
+		register_rest_route(
+			'agentimus/v1',
+			'/activity/client-remove',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => array( $this, 'can_manage' ),
+				'callback'            => array( $this, 'client_remove' ),
+				// No enum on `list`: WP validates args BEFORE the permission callback,
+				// so an unauthenticated probe with a junk value would get 400 where the
+				// gate must answer 401/403 first (the RestPermissionTest sweep enforces
+				// this). Settings::remove_agent_token() constrains the value instead.
+				'args'                => array(
+					'token' => array(
+						'type'     => 'string',
+						'required' => true,
+					),
+					'list'  => array(
+						'type'     => 'string',
+						'required' => true,
+					),
 				),
 			)
 		);
@@ -410,12 +509,18 @@ final class Module {
 		if ( $max < 1 ) {
 			return true; // Cap disabled.
 		}
-		$key   = 'agentimus_beacon_rate';
+		// ⛔ One key PER CLOCK WINDOW, like every sibling limiter. A single
+		// fixed key got a fresh 60-second life on every hit, so under steady
+		// traffic it never expired: it climbed to the cap and then refused
+		// every hit for a minute, over and over — about 30% of real visits
+		// lost at half the cap (found in the 2026-10-23 audit). Kept for two
+		// windows so a hit at a window's edge still finds its count.
+		$key   = 'agentimus_beacon_rate_' . (int) floor( time() / self::BEACON_RATE_WINDOW );
 		$count = (int) get_transient( $key );
 		if ( $count >= $max ) {
 			return false;
 		}
-		set_transient( $key, $count + 1, self::BEACON_RATE_WINDOW );
+		set_transient( $key, $count + 1, self::BEACON_RATE_WINDOW * 2 );
 		return true;
 	}
 
@@ -471,7 +576,15 @@ final class Module {
 			);
 		}
 		$this->settings->block_agent( $token );
-		return rest_ensure_response( $this->block_payload() );
+		$payload = $this->block_payload();
+
+		// The owner's click only. An agent's block goes through Review and stays local.
+		$cloudflare = new \Agentimus\Cloudflare\Settings();
+		$core       = new Settings();
+		if ( $core->get( 'cf_edge_block', false ) && $cloudflare->connected() ) {
+			$payload['edge'] = ( new \Agentimus\Cloudflare\EdgeBlock( $cloudflare, $core ) )->add( $token );
+		}
+		return rest_ensure_response( $payload );
 	}
 
 	/**
@@ -501,8 +614,8 @@ final class Module {
 	 * the client so it drops out of the list WITHOUT being allow- or block-listed (no
 	 * policy change), remembering the volume the owner saw so it can reappear if the
 	 * client later changes materially. Returns the refreshed stats so the row leaves in
-	 * place. No settings are touched, so — unlike block/allow — the response is stats
-	 * only.
+	 * place. No settings are touched, so — unlike block/allow — the response carries
+	 * no settings block.
 	 *
 	 * @param \WP_REST_Request $request Request.
 	 * @return \WP_REST_Response
@@ -512,7 +625,86 @@ final class Module {
 			(string) $request->get_param( 'ua' ),
 			(int) $request->get_param( 'hits' )
 		);
-		return rest_ensure_response( Repository::stats( $this->settings ) );
+		return rest_ensure_response( $this->stats_payload() );
+	}
+
+	/**
+	 * REST: GET /activity/clients — the client manager's payload: the block and
+	 * trust lists (token, decision date where recorded, catalog identity where
+	 * recognised) plus every review-queue dismissal.
+	 *
+	 * @return \WP_REST_Response
+	 */
+	public function clients() {
+		$decisions = Settings::decisions();
+		// The robots.txt trainer-block names, lowercased once. A TRUSTED client
+		// whose name is also on that list is a contradiction the owner may well
+		// mean — public "stay away", private "never refused" — but the two
+		// surfaces may only disagree OUT LOUD, so the Allowed row must say it.
+		// Exact name match (case-insensitive): the robots.txt line is per exact
+		// User-agent name, and a looser match would claim a line that isn't there.
+		$trainers = array_map( 'strtolower', array_map( 'trim', array_map( 'strval', (array) $this->settings->get( 'blocked_trainers', array() ) ) ) );
+		$describe = static function ( $tokens, $dates, array $robots_blocked = array() ) {
+			$rows = array();
+			foreach ( (array) $tokens as $token ) {
+				$token = (string) $token;
+				$known = Catalog::identify( $token );
+				$rows[] = array(
+					'token'  => $token,
+					'at'     => isset( $dates[ strtolower( $token ) ] ) ? (int) $dates[ strtolower( $token ) ] : 0,
+					'known'  => $known,
+					// True when this same name is on the robots.txt trainer list.
+					'robots' => in_array( strtolower( $token ), $robots_blocked, true ),
+				);
+			}
+			return $rows;
+		};
+
+		return rest_ensure_response(
+			array(
+				'blocked'  => $describe( $this->settings->get( 'blocked_agents', array() ), $decisions['block'] ),
+				'allowed'  => $describe( $this->settings->get( 'allowed_agents', array() ), $decisions['allow'], $trainers ),
+				'ignored'  => Repository::dismissals(),
+				// Settings-shaped mirror of the two lists, so the app can hand it to
+				// the same syncBlockSettings() the review queue's Allow/Block use —
+				// keeping the open Settings form and its saved snapshot in step
+				// (else a later Save would resurrect a token removed here).
+				'settings' => array(
+					'blocked_agents' => (array) $this->settings->get( 'blocked_agents', array() ),
+					'allowed_agents' => (array) $this->settings->get( 'allowed_agents', array() ),
+					'block_agents'   => (bool) $this->settings->enabled( 'block_agents' ),
+					'block_spoofed'  => (bool) $this->settings->enabled( 'block_spoofed' ),
+				),
+			)
+		);
+	}
+
+	/**
+	 * REST: POST /activity/undismiss — the client manager's "Un-ignore". Returns
+	 * the refreshed manager payload so the dialog re-renders from one truth.
+	 *
+	 * @param \WP_REST_Request $request Request with `key`.
+	 * @return \WP_REST_Response
+	 */
+	public function undismiss( \WP_REST_Request $request ) {
+		Repository::undismiss( (string) $request->get_param( 'key' ) );
+		return $this->clients();
+	}
+
+	/**
+	 * REST: POST /activity/client-remove — take one token off the block or trust
+	 * list (the manager's "Unblock" / "Un-trust"). Writes through Settings, so
+	 * the removal also drops the token's decision date.
+	 *
+	 * @param \WP_REST_Request $request Request with `token` and `list`.
+	 * @return \WP_REST_Response
+	 */
+	public function client_remove( \WP_REST_Request $request ) {
+		$this->settings->remove_agent_token(
+			(string) $request->get_param( 'token' ),
+			(string) $request->get_param( 'list' )
+		);
+		return $this->clients();
 	}
 
 	/**
@@ -546,10 +738,11 @@ final class Module {
 
 		$ua    = (string) $request->get_param( 'ua' );
 		$ua_lc = strtolower( $ua );
-		if ( '' === BotVerifier::claimed_engine( $ua_lc ) ) {
+		$token = VerifierRegistry::claimed( $ua_lc );
+		if ( '' === $token ) {
 			return new \WP_Error(
 				'agentimus_not_verifiable',
-				__( 'This client doesn’t claim a search engine we can reverse-DNS verify, so there’s nothing to re-check.', 'agentimus' ),
+				__( 'This client doesn’t claim a bot in the verified-bots list, so there’s nothing to re-check.', 'agentimus' ),
 				array( 'status' => 422 )
 			);
 		}
@@ -567,18 +760,21 @@ final class Module {
 				array(
 					'status'   => 'no-ip',
 					'message'  => __( 'No address is on record for this client to re-check.', 'agentimus' ),
-					'activity' => Repository::stats( $this->settings ),
+					'activity' => $this->stats_payload(),
 				)
 			);
 		}
 
-		// Fresh FCrDNS for each address; fold to the WORST (spoofed > verified > undetermined),
-		// mirroring how the ingest verdict is aggregated across a client's hits.
+		// Fresh FCrDNS for each address, with the published-IP-range check as fallback when
+		// rDNS is inapplicable (a range-only operator like GPTBot), inconclusive, or says no
+		// to an address the operator's own list names. Fold to
+		// the WORST (spoofed > verified > undetermined), mirroring the ingest aggregation.
 		$verdict = 0;
 		$per_ip  = array();
 		foreach ( $ips as $ip ) {
-			$r = BotVerifier::reverify_engine( $ua_lc, $ip ); // true | false | null
-			$v = ( true === $r ) ? 1 : ( ( false === $r ) ? 2 : 0 );
+			// The shared cascade, fresh variant — same definition the ingest and the
+			// Guard read, just past the lookup budget and allowed to refetch ranges.
+			$v = BotVerifier::claim_verdict( $ua_lc, $ip, true );
 			if ( $v > $verdict ) {
 				$verdict = $v;
 			}
@@ -597,7 +793,7 @@ final class Module {
 				'status'   => 'checked',
 				'verdict'  => $verdict,
 				'perIp'    => $per_ip,
-				'activity' => Repository::stats( $this->settings ),
+				'activity' => $this->stats_payload(),
 			)
 		);
 	}
@@ -656,9 +852,43 @@ final class Module {
 	 */
 	private function block_payload() {
 		return array(
-			'activity' => Repository::stats( $this->settings ),
+			'activity' => $this->stats_payload(),
 			'settings' => $this->settings->all(),
 		);
+	}
+
+	/**
+	 * The activity payload, assembled ONE way for every route that returns one.
+	 *
+	 * The admin app replaces its whole `activity` object with whatever an activity
+	 * route hands back, and the audience / systems cards gate their skeletons on
+	 * those blocks being present — so a route answering with bare Repository::stats()
+	 * silently strips them and both cards flash their first-load loading state on a
+	 * one-row action (that is exactly how the review queue's Ignore made "Who Reached
+	 * Your Site" reload). Same drift shape as the MCP projections: two surfaces, one
+	 * payload — never a slimmer copy per route.
+	 *
+	 * @return array Stats plus the blocks the dashboard screens ride on:
+	 *               agentAccessUnseen, audience, systems.
+	 */
+	private function stats_payload() {
+		$stats = Repository::stats( $this->settings );
+		// The Agent Access nav badge rides THIS payload — the one the dashboard
+		// already polls for the review bell — rather than polling its own endpoint
+		// every tick. One COUNT query on a request that was happening anyway, versus
+		// a second HTTP round-trip that would also drag back up to 100 event rows
+		// just to render a number.
+		$stats['agentAccessUnseen'] = \Agentimus\AgentAccess\Store::unseen_count();
+		// People and machines, side by side, from the payload above
+		// plus one indexed aggregate per connected search source.
+		// Assembled server-side so the two halves can never drift
+		// apart between the screens that show them.
+		$stats['audience'] = \Agentimus\Audience::from_stats( $stats );
+		// The systems roll-up card rides here too: option reads, two
+		// indexed COUNTs and two file_exists — see Systems for why the
+		// expensive truths it points at are NOT recomputed on this poll.
+		$stats['systems'] = \Agentimus\Systems::summary( $this->settings, $stats );
+		return $stats;
 	}
 
 	/**
@@ -697,36 +927,113 @@ final class Module {
 			);
 		}
 
-		foreach ( array( 'agent', 'endpoint', 'network', 'ua' ) as $key ) {
-			$value = sanitize_text_field( (string) $request->get_param( $key ) );
-			if ( '' !== $value ) {
-				// The columns are varchar(64)/(128)/(255); a longer needle can never match,
-				// so clamp rather than hand the database a pointless comparison.
-				$args[ $key ] = substr( $value, 0, 255 );
+		// ⭐ THE VALUE FILTERS TAKE A LIST — "ChatGPT,Cursor" narrows to either.
+		// ⛔ `ua` is NOT one of them: it is a prefix match, and a list of prefixes
+		// is a different question ("starts with any of these") that the index
+		// cannot answer the same way. One needle, as before.
+		foreach ( array( 'agent', 'endpoint', 'network', 'signer' ) as $key ) {
+			$raw = (string) $request->get_param( $key );
+			if ( '' === $raw ) {
+				continue;
+			}
+			$parts = array();
+			foreach ( explode( ',', $raw ) as $part ) {
+				$part = sanitize_text_field( $part );
+				if ( '' !== $part ) {
+					// The columns are varchar(64)/(128)/(255); a longer needle can never match,
+					// so clamp rather than hand the database a pointless comparison.
+					$parts[] = substr( $part, 0, 255 );
+				}
+			}
+			if ( $parts ) {
+				$args[ $key ] = $parts;
 			}
 		}
 
-		$verdict = $request->get_param( 'verdict' );
-		if ( null !== $verdict && '' !== $verdict ) {
-			$verdict = (int) $verdict;
-			if ( $verdict < 0 || $verdict > 2 ) {
+		$ua = sanitize_text_field( (string) $request->get_param( 'ua' ) );
+		if ( '' !== $ua ) {
+			$args['ua'] = substr( $ua, 0, 255 );
+		}
+
+		$post = absint( $request->get_param( 'post' ) );
+		if ( $post > 0 ) {
+			$args['post'] = $post;
+		}
+
+		// ⚠️ Validated per TOKEN, not on the joined string: one bad entry in a
+		// list is still a typo the owner should be told about, and a silent drop
+		// would quietly widen the result set instead of narrowing it.
+		$verdict = (string) $request->get_param( 'verdict' );
+		if ( '' !== $verdict ) {
+			$picked = array();
+			foreach ( explode( ',', $verdict ) as $token ) {
+				$token = trim( $token );
+				if ( '' === $token ) {
+					continue;
+				}
+				if ( 'refused' === $token ) {
+					$picked[] = 'refused';
+					continue;
+				}
+				if ( ! preg_match( '/^[0-2]$/', $token ) ) {
+					return new \WP_Error(
+						'agentimus_bad_verdict',
+						__( 'Verdict must be 0 (unchecked), 1 (verified), 2 (spoofed) or "refused".', 'agentimus' ),
+						array( 'status' => 400 )
+					);
+				}
+				$picked[] = (int) $token;
+			}
+			if ( $picked ) {
+				$args['verdict'] = $picked;
+			}
+		}
+
+		// ⛔ Whitelisted, not passed through: an ORDER BY is an SQL identifier and
+		// can never be bound as a value. An unknown column is not an error the
+		// owner can act on, so it falls back to the default rather than 400ing —
+		// but a MISSPELLED order ('ascending') would silently reverse the list,
+		// so that one is refused.
+		$orderby = strtolower( trim( (string) $request->get_param( 'orderby' ) ) );
+		if ( '' !== $orderby && in_array( $orderby, array( 'at', 'client', 'endpoint', 'ua', 'status', 'network' ), true ) ) {
+			$args['orderby'] = $orderby;
+		}
+		$order = strtolower( trim( (string) $request->get_param( 'order' ) ) );
+		if ( '' !== $order ) {
+			if ( ! in_array( $order, array( 'asc', 'desc' ), true ) ) {
 				return new \WP_Error(
-					'agentimus_bad_verdict',
-					__( 'Verdict must be 0 (unchecked), 1 (verified) or 2 (spoofed).', 'agentimus' ),
+					'agentimus_bad_order',
+					__( 'Order must be "asc" or "desc".', 'agentimus' ),
 					array( 'status' => 400 )
 				);
 			}
-			$args['verdict'] = $verdict;
+			$args['order'] = $order;
 		}
 
-		foreach ( array( 'before', 'per_page' ) as $key ) {
+		foreach ( array( 'before', 'per_page', 'offset' ) as $key ) {
 			$value = $request->get_param( $key );
 			if ( null !== $value && '' !== $value ) {
 				$args[ $key ] = (int) $value; // Repository clamps both.
 			}
 		}
 
-		return rest_ensure_response( Repository::log( $args ) );
+		$group = strtolower( trim( (string) $request->get_param( 'group' ) ) );
+		if ( '' !== $group && ! in_array( $group, array( 'rows', 'visits', 'pages' ), true ) ) {
+			return new \WP_Error(
+				'agentimus_bad_group',
+				__( 'Group must be "rows", "visits" or "pages".', 'agentimus' ),
+				array( 'status' => 400 )
+			);
+		}
+
+		if ( 'pages' === $group ) {
+			// ⭐ Only the dates narrow the Pages view: a page's line is the same reads
+			// its Your Content row counts, and a client or status filter would make
+			// the two disagree. The screen hides the other controls in this view.
+			return rest_ensure_response( \Agentimus\PostTraffic::pages( array_intersect_key( $args, array_flip( array( 'from', 'to', 'offset', 'per_page' ) ) ) ) );
+		}
+
+		return rest_ensure_response( 'visits' === $group ? Repository::visits( $args ) : Repository::log( $args ) );
 	}
 
 	/**

@@ -10,10 +10,15 @@
  *   Readable  (15) — content comes back clean            ├ the readiness ladder
  *   Trusted   (25) — it can identify & trust the source ┘  (= "agent-ready")
  *   Optimized (30) — content written to be cited: the per-page {@see PageCheck}
- *                    signals, averaged over a cached sample of posts.
- *   Cited     (15) — measured citation: the AI-Visibility "seen in answers" rate.
+ *                    signals, averaged over EVERY published article-like page,
+ *                    read back from the {@see Grades} store the sweep fills.
+ *                    ⚠️ It was a 25-post recency sample until 2026-08-18; the
+ *                    number moved when it stopped being one, and it should have.
+ *   Mentioned (15) — measured: the AI-Visibility "seen in answers" rate, how often AI
+ *                    names the site. Its key stays `cited` (stored options, the API);
+ *                    the label says what it measures — a link is counted in the note.
  *
- * A pillar with no data yet (no published posts to grade; AI Visibility not set up)
+ * A pillar with no data yet (no published posts to grade; citation checks not set up)
  * is EXCLUDED and its weight redistributed across the rest — a well-configured new
  * site is never penalised for an outcome it hasn't had the chance to produce. If the
  * site is hidden from crawlers ("Search engine visibility" fails) the score is floored
@@ -45,9 +50,6 @@ final class Score {
 	const READABLE_IDS = array( 'llms', 'llms_words', 'llms_full', 'llms_full_size', 'schema', 'post_types', 'topics' );
 	const TRUSTED_IDS  = array( 'about', 'expertise', 'same_as', 'entity_image', 'entity_role', 'security_txt', 'ai_usage' );
 
-	/** How many recent posts the Optimize pillar samples (each is parsed). */
-	const OPTIMIZE_SAMPLE = 25;
-
 	/** Cap on affected pages listed per issue in the content worklist. */
 	const WORKLIST_POSTS_PER_ISSUE = 6;
 
@@ -60,11 +62,43 @@ final class Score {
 	/** @var Settings */
 	private $settings;
 
+	/** @var array<int,string[]> Per-request memo for {@see page_flags()} — each answer parses a post. */
+	private $flags_memo = array();
+
 	/**
 	 * @param Settings $settings Settings store.
 	 */
 	public function __construct( Settings $settings ) {
 		$this->settings = $settings;
+	}
+
+	/**
+	 * The citability labels ONE page trips — the same checks, gates and wording
+	 * the Optimize worklist uses, answered for a single page instead of the
+	 * sampled average. Empty when the page passes everything, and equally empty
+	 * when the page isn't gradeable at all (a container, a commerce page, a
+	 * set-aside) — a caller must never flag what the worklist itself would
+	 * excuse. This is what frees the search worklist's cross-flag from the
+	 * recency sample: whether a page's problems show must not depend on when
+	 * it was last edited.
+	 *
+	 * @param int $post_id The page.
+	 * @return string[] Failed-check labels, in check order.
+	 */
+	public function page_flags( $post_id ) {
+		$post_id = (int) $post_id;
+		if ( isset( $this->flags_memo[ $post_id ] ) ) {
+			return $this->flags_memo[ $post_id ];
+		}
+		$flags = array();
+		$post  = $post_id > 0 ? get_post( $post_id ) : null;
+		if ( $post && 'publish' === $post->post_status
+			&& in_array( (string) $post->post_type, Gradeability::post_types(), true )
+			&& Gradeability::is_gradeable( $post, $this->ignored_ids() ) ) {
+			$flags = PageCheck::flags( $post );
+		}
+		$this->flags_memo[ $post_id ] = $flags;
+		return $flags;
 	}
 
 	/**
@@ -77,7 +111,7 @@ final class Score {
 	public function report( $readiness = null ) {
 		$readiness = is_array( $readiness ) ? $readiness : ( new Readiness( $this->settings ) )->report();
 		$optimize  = $this->optimize();
-		// AI Visibility (citation tracking) is opt-in. When off, the Cited rung is dropped
+		// Citation checks are opt-in. When off, the Cited rung is dropped
 		// entirely — no measurement, no rung — and its weight is redistributed across the
 		// rest, so the score is a clean four-rung ladder.
 		$track   = (bool) $this->settings->get( 'enable_visibility', false );
@@ -107,24 +141,95 @@ final class Score {
 			$this->signal_rung( 'optimized', __( 'Optimized', 'agentimus' ), $scores['optimized'], $this->optimize_note( $optimize ), '' ),
 		);
 		if ( $track ) {
-			// Route the Cited rung to the right AI Visibility sub-view: Settings when the
+			// Route the Cited rung to the right Visibility sub-view: Settings when the
 			// setup isn't complete enough to run a check (no engine key / no questions),
 			// otherwise Results.
 			$ready_to_run = '' === ( new Visibility\Runner( new Visibility\Settings() ) )->blocking_reason();
-			$rungs[]      = $this->signal_rung( 'cited', __( 'Cited', 'agentimus' ), $scores['cited'], $measure['note'], 'visibility', $ready_to_run ? 'results' : 'settings' );
+			$rungs[]      = $this->signal_rung( 'cited', __( 'Mentioned', 'agentimus' ), $scores['cited'], $measure['note'], 'visibility', $ready_to_run ? 'results' : 'settings' );
 		}
 
 		return array(
-			'score'    => $score,
-			'band'     => self::band( $blocked ? 0 : $score ),
-			'blocked'  => $blocked,
-			'ready'    => $ready,
-			'measured' => $track && null !== $measure['score'],
-			'rungs'    => $rungs,
-			'actions'  => $this->actions( $readiness, $optimize, $measure ),
-			'content'  => $this->content_worklist( $optimize ),
-			'graded'   => (int) $optimize['posts'],
-			'ignored'  => $this->ignored_list(),
+			'score'      => $score,
+			'band'       => self::band( $blocked ? 0 : $score ),
+			'blocked'    => $blocked,
+			'ready'      => $ready,
+			'measured'   => $track && null !== $measure['score'],
+			'rungs'      => $rungs,
+			'actions'    => $this->actions( $readiness, $optimize, $measure ),
+			'content'    => $this->content_worklist( $optimize ),
+			'graded'     => (int) $optimize['posts'],
+			// ⭐ How many of the `graded` actually have something wrong. Without
+			// it a screen can only reach for the largest issue group — which is
+			// the FLOOR of that number, and was printed as its ceiling ("up to
+			// 65 of your 103" on a site where 84 pages carried a flag).
+			// ⛔ Not derivable from `content`: the groups overlap, so their sum
+			// counts a page once per issue and their maximum counts it once.
+			'flagged'    => (int) ( isset( $optimize['flagged'] ) ? $optimize['flagged'] : 0 ),
+			// How many pages are worth fixing for a reason this card cannot show
+			// {@see compute_optimize()}. ⛔ Never added to `flagged`: they are
+			// different measurements over different populations, and adding them
+			// would invent a third number nobody could reconcile with either.
+			'unanswered' => (int) ( isset( $optimize['unanswered'] ) ? $optimize['unanswered'] : 0 ),
+			// ⚠️ How many published pages the sweep has NOT read yet. Without it a
+			// screen cannot tell "every page is clean" from "we have only looked
+			// at some of them" — and now that `graded` counts the whole site
+			// rather than a deliberate sample, that difference is the only thing
+			// standing between an honest all-clear and an early one.
+			// ⛔ Taken from the SAME cached snapshot as `graded`, never re-read
+			// here: two numbers describing one moment must be measured at it.
+			'grading'    => (int) ( isset( $optimize['grading'] ) ? $optimize['grading'] : 0 ),
+			// ⚠️ How many of the `graded` pages were edited after they were read.
+			// They keep their place in `content` — a verdict that is out of date is
+			// still the last thing anybody actually measured, and dropping those
+			// rows made a page look mended the moment one of its issues was fixed.
+			// This is the number that stops the rest of the card reading as today's.
+			'rechecking' => (int) ( isset( $optimize['rechecking'] ) ? $optimize['rechecking'] : 0 ),
+			'ignored'    => $this->ignored_list(),
+			// ⭐ Whether this site's scheduled work is actually happening. Every
+			// number above it — graded, still to read, being read again — is a
+			// promise that a background job will move it. On a host whose
+			// loopback is blocked that promise is false, and a card that keeps
+			// counting without saying so is the frozen number he sat in front of
+			// for an evening. {@see \Agentimus\Cron}.
+			'cron'       => Cron::health(),
+			// ⭐ WHAT was graded, in the site's own words — and what was checked
+			// but deliberately not graded.
+			//
+			// The checking scope can now be wider than the gradeable one: a store
+			// checks its products for the search they are found for, and grades
+			// none of them for quoting, because a product page is short by design
+			// and "this is thin" is bad advice on one. Both facts are true and
+			// they sit on adjacent screens, so the card has to SAY so — a count
+			// of 75 next to a content list holding 400 products, with nothing
+			// explaining the difference, is the same contradiction this whole
+			// change exists to remove. An all-clear also can't name "posts and
+			// pages" on a site that graded four kinds of thing.
+			'scope'      => $this->optimize_scope(),
+		);
+	}
+
+	/**
+	 * The names behind the Optimize card's numbers: the types it grades, and the
+	 * types it checks without grading.
+	 *
+	 * @return array{graded:array<int,string>,notGraded:array<int,string>}
+	 */
+	private function optimize_scope() {
+		$checked = Content::check_post_types();
+		$off     = empty( $checked );
+		// While checking is off the numbers describe the LAST reading, so the
+		// names have to describe that same reading — not an empty list, which
+		// would read as "nothing was ever graded" over a card full of grades.
+		$graded  = $off ? Gradeability::last_known_post_types() : Gradeability::post_types();
+
+		return array(
+			'graded'    => array_values( array_map( array( Content::class, 'label' ), $graded ) ),
+			'notGraded' => array_values( array_map( array( Content::class, 'label' ), array_diff( $checked, $graded ) ) ),
+			// ⚠️ An explicit flag, not "both lists are empty". Since the lists now
+			// stay populated while checking is off, emptiness no longer implies
+			// anything — and a screen that has to infer this fact would infer it
+			// wrongly the moment either list changes shape again.
+			'off'       => $off,
 		);
 	}
 
@@ -136,6 +241,13 @@ final class Score {
 	 * Score a subset of readiness rows: pass = 1, warn = 0.5, fail = 0, as a 0–100
 	 * average. Null when none of the ids are present (nothing to score). Pure.
 	 *
+	 * 'off' rows are left out of BOTH sides of the fraction. Counting one as a
+	 * pass paid a full point for a switched-off feature (100 is earned, never
+	 * rounded into); counting it as anything else would fine the owner twice,
+	 * because the feature's own warn row already carries the cost of the switch.
+	 * A rung somehow all-off ends up with $n = 0 and returns null — excluded
+	 * from the blend, never a division by zero.
+	 *
 	 * @param array<int,array<string,mixed>> $rows Readiness rows.
 	 * @param array<int,string>              $ids  Ids that belong to this pillar.
 	 * @return int|null
@@ -145,6 +257,9 @@ final class Score {
 		$n   = 0;
 		foreach ( $rows as $r ) {
 			if ( ! isset( $r['id'] ) || ! in_array( $r['id'], $ids, true ) ) {
+				continue;
+			}
+			if ( isset( $r['status'] ) && 'off' === $r['status'] ) {
 				continue;
 			}
 			++$n;
@@ -171,7 +286,15 @@ final class Score {
 			$acc     += (float) $val * $w;
 			$total_w += $w;
 		}
-		return $total_w > 0 ? (int) round( $acc / $total_w ) : 0;
+		if ( $total_w <= 0 ) {
+			return 0;
+		}
+		$avg = $acc / $total_w;
+		// 100 is EARNED, never rounded into. Three perfect pillars and a 99
+		// blend to 99.65, which round() proudly called 100 — on a card whose
+		// own rung column said "4 to fix" two lines below. A composite may
+		// only read 100 when every pillar it counted actually is.
+		return ( $avg < 100 ) ? min( 99, (int) round( $avg ) ) : 100;
 	}
 
 	/**
@@ -252,6 +375,11 @@ final class Score {
 	/**
 	 * Count passing vs total checks for a rung's ids. Pure.
 	 *
+	 * 'off' rows stay out of the total, mirroring rows_score(): a rung scoring
+	 * 100 must also read "6/6", and the rail's "N to fix" chip is total minus
+	 * pass — an off row in the total would wear that chip as work to do, when
+	 * there is nothing to do here (the feature's warn row holds the work).
+	 *
 	 * @param array<int,array<string,mixed>> $rows Readiness rows.
 	 * @param array<int,string>              $ids  Ids in this rung.
 	 * @return array{pass:int,total:int}
@@ -261,6 +389,9 @@ final class Score {
 		$total = 0;
 		foreach ( $rows as $r ) {
 			if ( ! isset( $r['id'] ) || ! in_array( $r['id'], $ids, true ) ) {
+				continue;
+			}
+			if ( isset( $r['status'] ) && 'off' === $r['status'] ) {
 				continue;
 			}
 			++$total;
@@ -304,147 +435,201 @@ final class Score {
 	}
 
 	/**
-	 * Post types graded for content citability (the Optimize pillar): articles, pages
-	 * and doc-like content — the stuff written to be read and cited. Commerce products
-	 * are excluded, because a product page is short by design and isn't written to be
-	 * quoted, so article checks (thin content, quotable passages) misfire on it. Starts
-	 * from the agent-visible types, drops known commerce types, and is filterable both
-	 * ways so an adapter can exclude its own type or force a custom one back in.
+	 * ⭐ READ FROM THE GRADE STORE, over the WHOLE site — not computed here over
+	 * a sample.
 	 *
-	 * @return string[]
+	 * This used to parse the 25 most recently modified posts inside whatever
+	 * request asked for the score, because that was the only affordable shape
+	 * before the grade table existed. The cost of that shape was not speed, it
+	 * was TRUTH: the Readiness card said "every graded post and page is ready
+	 * for AI to quote" about eighteen items, on a site where twelve pages
+	 * carried content flags, directly above a list that said so.
+	 *
+	 * The sweep already runs exactly these checks on every published page and
+	 * stores the result. Reading it back makes the pillar mean "this site"
+	 * rather than "this site's last 25 edits", and costs one indexed query.
+	 *
+	 * ⚠️ `score => null` when the sweep has read nothing yet — N/A, so blend()
+	 * redistributes the weight rather than scoring the site zero for pages
+	 * nobody has looked at. Same answer a commerce-only site gets, and for the
+	 * same reason: no article-like content to grade is not a bad grade.
+	 *
+	 * @return array{score:int|null,posts:int,issues:array<string,array>}
 	 */
-	private function citability_post_types() {
-		/**
-		 * Commerce/product post types to exclude from citability grading. Seeded with the
-		 * common carts (WooCommerce, EDD, FluentCart).
-		 *
-		 * @param string[] $commerce Post-type slugs treated as commerce, not articles.
-		 */
-		$commerce = (array) apply_filters(
-			'agentimus_commerce_post_types',
-			array( 'product', 'product_variation', 'download', 'shop_order', 'shop_coupon', 'fluent-products' )
-		);
-
-		$types = array_values( array_diff( Content::post_types(), $commerce ) );
-
-		/**
-		 * The exact post types graded for content citability, after commerce is removed.
-		 *
-		 * @param string[] $types Post-type slugs to grade.
-		 */
-		return array_values( (array) apply_filters( 'agentimus_citability_post_types', $types ) );
-	}
-
-	/**
-	 * Whether a sampled post is a real article whose content can be graded for citability.
-	 * Excludes the structural and empty pages that would otherwise read as false positives:
-	 *
-	 *  - The blog-index container ("Posts page"): WordPress renders the loop, so it has no
-	 *    authored content of its own — grading it "thin" is always wrong.
-	 *  - Any page with no extractable text: a front page the theme renders, a page-builder
-	 *    or form page, a placeholder. There's nothing to expand, or the content lives where
-	 *    neither the plugin nor an agent can read it — either way "thin content" is a false
-	 *    positive, not an article to improve.
-	 *
-	 * @param \WP_Post $post The sampled post.
-	 * @return bool
-	 */
-	private function is_gradeable( \WP_Post $post ) {
-		if ( (int) $post->ID === (int) get_option( 'page_for_posts' ) ) {
-			return false;
-		}
-		// Owner set-aside: pages marked "not cited content" from the worklist — content
-		// that isn't meant to be quoted (a landing/utility/index page). Always surfaced
-		// as a visible "set aside" count, so this never silently inflates the score.
-		if ( in_array( (int) $post->ID, $this->ignored_ids(), true ) ) {
-			return false;
-		}
-		if ( str_word_count( wp_strip_all_tags( (string) Content::markdown_source( $post ) ) ) < 1 ) {
-			return false;
-		}
-		/**
-		 * Exclude a specific page/post from content-citability grading (the Optimize
-		 * pillar) — e.g. a utility page an owner or adapter doesn't want graded as an article.
-		 *
-		 * @param bool     $gradeable Default true.
-		 * @param \WP_Post $post      The post being considered.
-		 */
-		return (bool) apply_filters( 'agentimus_gradeable_post', true, $post );
-	}
-
 	private function compute_optimize() {
-		$types = $this->citability_post_types();
+		// ⭐⭐ The owner has switched every content type off. The pillar must NOT
+		// simply go N/A here: blend() redistributes an N/A pillar's weight, so a
+		// site could RAISE its score by declining to be looked at — the one
+		// incentive this plugin must never create. Instead the store is read back
+		// over everything this site could check, which returns the grades of the
+		// last real sweep: the score neither rises nor is punished for a decision
+		// about what to read NEXT, and the card says it is an older reading.
+		$off   = empty( Content::check_post_types() );
+		$types = $off ? Gradeability::last_known_post_types() : Gradeability::post_types();
 		if ( empty( $types ) ) {
-			// No article-like content to grade (e.g. a commerce-only site) → the Optimize
-			// pillar is N/A (null), so blend() redistributes its weight instead of scoring 0.
-			return array( 'score' => null, 'posts' => 0, 'issues' => array() );
-		}
-		$ids = get_posts(
-			array(
-				'post_type'        => $types,
-				'post_status'      => 'publish',
-				'numberposts'      => self::OPTIMIZE_SAMPLE,
-				'orderby'          => 'modified',
-				'order'            => 'DESC',
-				'fields'           => 'ids',
-				// `suppress_filters` is deliberately NOT set: get_posts() already defaults it to
-				// true (wp-includes/post.php), so naming it here changed nothing and only tripped
-				// the VIP rule that prohibits setting it explicitly.
-			)
-		);
-		if ( empty( $ids ) ) {
-			return array( 'score' => null, 'posts' => 0, 'issues' => array() );
+			return array( 'score' => null, 'posts' => 0, 'flagged' => 0, 'unanswered' => 0, 'issues' => array(), 'grading' => 0, 'rechecking' => 0, 'pending' => array() );
 		}
 
-		$sum    = 0.0;
-		$graded = 0;
+		// ⚠️ Read in the SAME breath as the grades themselves, and cached with
+		// them. `grading` used to be taken fresh in report() while `posts` came
+		// from this cached payload, so mid-sweep the card could say "11 graded ·
+		// 0 still to read" when 64 were graded — two true numbers from two
+		// different instants, which is a contradiction on screen and the exact
+		// species of bug this whole change exists to remove.
+		//
+		// ⛔ Zero while checking is off, never the real backlog: "still to read"
+		// is a promise that the sweep is coming, and with every type switched off
+		// it is not. A number that counts work nobody will do is the same lie as
+		// a count that can never reach zero.
+		$outstanding = $off ? 0 : Grades::remaining( $types );
+
+		// Pages whose verdict is older than the owner's last edit — saved, and
+		// waiting for the sweep to read them again. Same breath, same cached
+		// payload, same reason: it is printed beside `posts` and a number taken
+		// at another instant can contradict the one next to it.
+		//
+		// ⛔ Zero while checking is off, for the reason above it: no sweep is
+		// coming, so there is no re-reading to promise. The card says the whole
+		// card is an older reading in that state.
+		// ⚠️ GRADEABLE ONLY — the same population `posts` counts two lines down.
+		// Without that, heera.it's card read "75 graded · 88 being read again":
+		// both numbers true of what they measured, and the pair impossible.
+		$rechecking = $off ? 0 : Grades::rechecking( $types, true, $this->ignored_ids() );
+
+		$read = Grades::optimize( $types, $this->ignored_ids(), self::WORKLIST_POSTS_PER_ISSUE );
+		if ( $read['posts'] < 1 ) {
+			return array( 'score' => null, 'posts' => 0, 'flagged' => 0, 'unanswered' => 0, 'issues' => array(), 'grading' => $outstanding, 'rechecking' => $rechecking, 'pending' => array() );
+		}
+
 		$issues = array();
-		foreach ( (array) $ids as $id ) {
-			$post = get_post( (int) $id );
-			if ( ! $post || ! $this->is_gradeable( $post ) ) {
-				continue;
-			}
-			$rows  = PageCheck::analyze( $post );
-			$pts   = 0.0;
-			$count = 0;
-			foreach ( $rows as $r ) {
-				++$count;
-				$pts += self::points( (string) $r['status'] );
-				if ( 'pass' !== $r['status'] ) {
-					$key = (string) $r['id'];
-					if ( ! isset( $issues[ $key ] ) ) {
-						$issues[ $key ] = array( 'count' => 0, 'label' => (string) $r['label'], 'posts' => array() );
-					}
-					++$issues[ $key ]['count'];
-					// Collect the affected posts (capped) so the worklist — and the
-					// action's fix link — can point straight at each post's editor.
-					if ( count( $issues[ $key ]['posts'] ) < self::WORKLIST_POSTS_PER_ISSUE ) {
-						$issues[ $key ]['posts'][] = (int) $id;
-					}
-				}
-			}
-			if ( $count > 0 ) {
-				$sum += $pts / $count;
-				++$graded;
-			}
+		foreach ( $read['issues'] as $id => $issue ) {
+			// The label is resolved HERE, from the id, so a stored grade never
+			// carries translated words it would have to be re-swept to update.
+			$issues[ (string) $id ] = array(
+				'count' => (int) $issue['count'],
+				'label' => PageCheck::issue_label( $id ),
+				'posts' => array_map( 'intval', (array) $issue['posts'] ),
+					// Per-type tally, so the worklist can say "3 Posts, 1 Page"
+					// instead of calling every flagged item a "page".
+					// ⚠️ From the STORE, over every flagged page — not from the
+					// handful sampled below. Naming it from the sample printed
+					// "6 Posts" above "Showing 6 of 22".
+					'types' => isset( $issue['types'] ) && $issue['types']
+						? (array) $issue['types']
+						: self::type_tally( (array) $issue['posts'] ),
+			);
 		}
 
 		return array(
-			'score'  => $graded > 0 ? (int) round( $sum / $graded * 100 ) : null,
-			'posts'  => $graded,
-			'issues' => $issues,
+			'score'      => $read['score'],
+			'posts'      => (int) $read['posts'],
+			// ⭐⭐ THE PAGES THIS CARD DOES NOT SPEAK FOR. It lists content
+			// issues; a page whose only problem is that its words do not answer
+			// the search it is found for has none, so it is not here at all —
+			// and the owner who just fixed this card's complaint on such a page
+			// watched it vanish from Readiness while the front door still called
+			// it worth fixing. Both were right about what they measured; neither
+			// said which. This is the number that lets the card name the half it
+			// is not showing, and it comes from the SAME split the front door
+			// prints, over the same population.
+			'unanswered' => (int) Grades::fixable_split( Content::check_post_types(), $this->ignored_ids() )['unanswered'],
+			// ⚠️ Pages, not issues. The card names the biggest issue GROUP beside
+			// the graded total, and a group is not a page count — one page can
+			// carry three. Read in the same breath as `posts`, from the same
+			// rows, so the pair can never describe two different moments.
+			'flagged'    => (int) $read['flagged'],
+			'issues'     => $issues,
+			'grading'    => $outstanding,
+			'rechecking' => $rechecking,
+			// Which of the pages named above carry a verdict older than the edit,
+			// so each row can say so where it stands.
+			'pending'    => array_map( 'intval', (array) $read['pending'] ),
 		);
+	}
+
+	/**
+	 * How many of these posts are of each type. Reads the post objects already
+	 * in WordPress's cache from the query above — no rendering, no parsing.
+	 *
+	 * @param array<int,int> $ids Post IDs.
+	 * @return array<string,int>
+	 */
+	private static function type_tally( array $ids ) {
+		$out = array();
+		foreach ( $ids as $id ) {
+			$type = (string) get_post_type( (int) $id );
+			if ( '' === $type ) {
+				continue;
+			}
+			$out[ $type ] = 1 + ( isset( $out[ $type ] ) ? (int) $out[ $type ] : 0 );
+		}
+		return $out;
 	}
 
 	private function optimize_note( array $optimize ) {
 		if ( null === $optimize['score'] ) {
-			return __( 'No published posts to grade yet.', 'agentimus' );
+			return __( 'No published posts read yet — this rung starts measuring as soon as your content has been looked at.', 'agentimus' );
+		}
+		$n     = (int) $optimize['posts'];
+		$aside = count( $this->ignored_list() );
+		// ⚠️ "all N of your published" is false once the owner has set pages aside —
+		// heera.it 10-27 read "all 88" with 13 left out. Name the ones left out instead.
+		if ( $aside > 0 ) {
+			return sprintf(
+				/* translators: 1: number of items graded, 2: the kinds of content graded, 3: number of pages set aside. */
+				_n( 'How easily an assistant, a search engine or a screen reader can read, quote and credit %1$d of your published %2$s — the %3$d you set aside is left out.', 'How easily an assistant, a search engine or a screen reader can read, quote and credit %1$d of your published %2$s — the %3$d you set aside are left out.', $aside, 'agentimus' ),
+				$n,
+				self::graded_noun( $n ),
+				$aside
+			);
 		}
 		return sprintf(
-			/* translators: %d: number of posts sampled. */
-			_n( 'Citability across your %d most recent post.', 'Citability across your %d most recent posts.', (int) $optimize['posts'], 'agentimus' ),
-			(int) $optimize['posts']
+			// ⚠️ "your %1$d" — the whole graded site now, NOT "your %1$d most
+			// recently edited". The words moved with the measurement; a note that
+			// still said "recently edited" over a site-wide average would be the
+			// same lie the old sample told, only quieter.
+			//
+			// ⚠️ And the NOUN is the graded scope, not the words "posts and
+			// pages". That pair was hardcoded, so a site that graded Pages and
+			// Docs — or had switched Posts off — read a sentence naming content
+			// it had not graded.
+			// ⚠️ AND THE AUDIENCE IS NOT ONLY AI. Twelve of the fourteen checks
+			// behind this number — headings, alt text, thin content, reading ease,
+			// freshness — are what a search engine and a screen reader need too.
+			// Naming only assistants made the whole rung look like a bet on one
+			// kind of visitor, and let an owner who is unsure about AI dismiss
+			// work that pays either way.
+			/* translators: 1: number of items graded, 2: the kinds of content graded, e.g. "Pages" or "Posts and Docs". */
+			_n( 'How easily an assistant, a search engine or a screen reader can read, quote and credit your %1$d published %2$s.', 'How easily an assistant, a search engine or a screen reader can read, quote and credit all %1$d of your published %2$s.', $n, 'agentimus' ),
+			$n,
+			self::graded_noun( $n )
 		);
+	}
+
+	/**
+	 * The kinds of content behind the Optimized pillar's numbers, named for a
+	 * sentence. Mirrors {@see \Agentimus\Findings::scope_noun()} — the two
+	 * sentences sit on adjacent screens over the same measurement, so they must
+	 * name it the same way.
+	 *
+	 * @param int $n How many items — decides singular or plural.
+	 * @return string
+	 */
+	private static function graded_noun( $n ) {
+		$types = Gradeability::post_types();
+		if ( ! $types || count( $types ) > 3 ) {
+			return _n( 'piece of content', 'pieces of content', (int) $n, 'agentimus' );
+		}
+		$names = array();
+		foreach ( $types as $type ) {
+			$names[] = 1 === (int) $n ? Content::singular( $type ) : Content::label( $type );
+		}
+		if ( 1 === count( $names ) ) {
+			return $names[0];
+		}
+		$last = array_pop( $names );
+		/* translators: 1: comma-separated list of content types, 2: the last one. */
+		return sprintf( __( '%1$s and %2$s', 'agentimus' ), implode( ', ', $names ), $last );
 	}
 
 	/**
@@ -457,7 +642,8 @@ final class Score {
 	 * @return array<int,array<string,mixed>>
 	 */
 	private function content_worklist( array $optimize ) {
-		$issues = isset( $optimize['issues'] ) ? $optimize['issues'] : array();
+		$issues  = isset( $optimize['issues'] ) ? $optimize['issues'] : array();
+		$pending = isset( $optimize['pending'] ) ? array_map( 'intval', (array) $optimize['pending'] ) : array();
 		uasort(
 			$issues,
 			static function ( $a, $b ) {
@@ -473,22 +659,26 @@ final class Score {
 				if ( '' === $edit ) {
 					continue; // No edit access → nowhere useful to send them.
 				}
-				$title   = html_entity_decode( wp_strip_all_tags( get_the_title( (int) $pid ) ), ENT_QUOTES, 'UTF-8' );
+				$title   = Worklist::title_of( (int) $pid );
 				$pages[] = array(
 					'id'    => (int) $pid,
 					'title' => '' !== $title ? $title : __( '(untitled)', 'agentimus' ),
 					'url'   => $edit,
+					// TRUE when this verdict was measured before the owner's last
+					// save. The row stays — this is what stops it posing as current.
+					'stale' => in_array( (int) $pid, $pending, true ),
 				);
 			}
 			if ( empty( $pages ) ) {
 				continue;
 			}
 			$out[] = array(
-				'id'    => (string) $id,
-				'label' => (string) $issue['label'],
-				'why'   => self::content_guidance( (string) $id ),
-				'count' => (int) $issue['count'],
-				'pages' => $pages,
+				'id'         => (string) $id,
+				'label'      => (string) $issue['label'],
+				'why'        => self::content_guidance( (string) $id ),
+				'count'      => (int) $issue['count'],
+				'countLabel' => self::kind_count_label( isset( $issue['types'] ) ? (array) $issue['types'] : array(), (int) $issue['count'] ),
+				'pages'      => $pages,
 			);
 		}
 		return $out;
@@ -496,24 +686,79 @@ final class Score {
 
 	/**
 	 * A short, plain imperative for a content check — what to do about it, at the group
-	 * level (the per-post specifics live in each post's AI Readability panel). Pure.
+	 * level (the per-post specifics live in each post's Readability panel). Pure.
 	 *
 	 * @param string $id PageCheck check id.
 	 * @return string
 	 */
 	private static function content_guidance( $id ) {
 		$map = array(
-			'words'         => __( 'Expand it — an agent has little to read or cite.', 'agentimus' ),
-			'summary'       => __( 'Open with a line that states what the page is about.', 'agentimus' ),
-			'evidence'      => __( 'Add a figure, a statistic, or a cited source.', 'agentimus' ),
-			'headings'      => __( 'Add H2/H3 headings so an agent can section it.', 'agentimus' ),
-			'heading_order' => __( 'Fix the heading levels so they don’t skip.', 'agentimus' ),
-			'passages'      => __( 'Break the long block into shorter, quotable paragraphs.', 'agentimus' ),
-			'link_density'  => __( 'Add prose or trim link lists — it reads as navigation.', 'agentimus' ),
-			'alt_text'      => __( 'Describe images with alt text.', 'agentimus' ),
-			'freshness'     => __( 'Refresh it — engines favour current pages.', 'agentimus' ),
+			'words'          => __( 'Expand it — an agent has little to read, and search sees a thin page.', 'agentimus' ),
+			'summary'        => __( 'Open with a line that states what the page is about.', 'agentimus' ),
+			'evidence'       => __( 'Add a figure, a statistic, or a cited source.', 'agentimus' ),
+			'sources'        => __( 'Cite a source — link where its facts come from.', 'agentimus' ),
+			'headings'       => __( 'Add H2/H3 headings so agents, readers and search can see its parts.', 'agentimus' ),
+			'heading_order'  => __( 'Fix the heading levels so they don’t skip.', 'agentimus' ),
+			'passages'       => __( 'Break the long block into shorter, quotable paragraphs.', 'agentimus' ),
+			'reading_ease'   => __( 'Simplify the prose — shorter sentences, plainer words.', 'agentimus' ),
+			'link_density'   => __( 'Add prose or trim link lists — it reads as navigation.', 'agentimus' ),
+			'alt_text'       => __( 'Describe images — for assistants, screen readers and image search.', 'agentimus' ),
+			'featured_image' => __( 'Set a featured image so link previews have a picture.', 'agentimus' ),
+			'featured_alt'   => __( 'Describe the featured image — image search and screen readers use it.', 'agentimus' ),
+			'freshness'      => __( 'Refresh it — engines favour current pages.', 'agentimus' ),
 		);
-		return isset( $map[ $id ] ) ? $map[ $id ] : __( 'Improve this page’s citability in the editor.', 'agentimus' );
+		return isset( $map[ $id ] ) ? $map[ $id ] : __( 'Open it in the editor — the Agentimus box shows what to improve.', 'agentimus' );
+	}
+
+	/**
+	 * "6 Posts" / "3 Posts, 1 Page" / "2 Products" — the human count for one
+	 * worklist issue, named from the real content types behind it (the graded
+	 * set is posts AND pages, plus any article-like public type). Falls back to
+	 * "N items" when the type map is missing (a cached pre-upgrade sample) or a
+	 * type has no label to speak with.
+	 *
+	 * @param array $types Post-type slug → flagged count.
+	 * @param int   $count Total flagged, for the fallback.
+	 * @return string
+	 */
+	private static function kind_count_label( array $types, $count ) {
+		$parts = array();
+		foreach ( $types as $slug => $n ) {
+			$obj  = get_post_type_object( (string) $slug );
+			$name = '';
+			if ( $obj && isset( $obj->labels ) ) {
+				$name = 1 === (int) $n ? (string) $obj->labels->singular_name : (string) $obj->labels->name;
+			}
+			if ( '' === $name ) {
+				$parts = array();
+				break;
+			}
+			$parts[] = sprintf( '%1$s %2$s', number_format_i18n( (int) $n ), $name );
+		}
+		if ( empty( $parts ) ) {
+			/* translators: %d: how many posts/pages flag this check. */
+			return sprintf( _n( '%d item', '%d items', max( 1, (int) $count ), 'agentimus' ), (int) $count );
+		}
+		return implode( ', ', $parts );
+	}
+
+	/**
+	 * Every published, gradeable page a given content check flags — the full set,
+	 * not the worklist's capped preview. Feeds the "set all aside" action.
+	 *
+	 * @param string $issue_id PageCheck check id (e.g. 'featured_image').
+	 * @return int[]
+	 */
+	public function issue_post_ids( $issue_id ) {
+		$issue_id = (string) $issue_id;
+		if ( '' === $issue_id ) {
+			return array();
+		}
+		// ⚠️ The WHOLE set, from the store. It used to walk the 25-post sample —
+		// so "set all aside" under a count of twelve could park only the four of
+		// them that happened to be recent, and report success. A bulk action has
+		// to act on the number the owner read before they pressed it.
+		return Grades::posts_with_flag( Gradeability::post_types(), $this->ignored_ids(), $issue_id );
 	}
 
 	/** Post IDs the owner set aside as "not cited content". */
@@ -529,8 +774,15 @@ final class Score {
 	 * @return array<int,array<string,mixed>>
 	 */
 	private function ignored_list() {
+		$ids = $this->ignored_ids();
+		// ⭐ Read back, not re-analyzed. This used to render up to 25 of these
+		// pages just to name what they were flagged for, and list every one after
+		// that with NO flags — so a long set-aside list quietly changed its own
+		// meaning halfway down. The sweep already knows.
+		$stored = Grades::flag_ids_for( $ids );
+
 		$out = array();
-		foreach ( $this->ignored_ids() as $id ) {
+		foreach ( $ids as $id ) {
 			$post = get_post( $id );
 			if ( ! $post || 'publish' !== $post->post_status ) {
 				continue;
@@ -539,17 +791,25 @@ final class Score {
 			if ( '' === $edit ) {
 				continue;
 			}
+			// What this page was flagged for — so "set aside" rows still say why
+			// they were on the worklist. Empty means the sweep has not read this
+			// one yet, which the screens already state elsewhere.
+			$flags = array();
+			foreach ( ( isset( $stored[ (int) $id ] ) ? $stored[ (int) $id ] : array() ) as $flag_id ) {
+				$flags[] = PageCheck::issue_label( $flag_id );
+			}
 			$out[] = array(
 				'id'    => $id,
-				'title' => html_entity_decode( wp_strip_all_tags( get_the_title( $id ) ), ENT_QUOTES, 'UTF-8' ),
+				'title' => Worklist::title_of( $id ),
 				'url'   => $edit,
+				'flags' => $flags,
 			);
 		}
 		return $out;
 	}
 
 	/* ---------------------------------------------------------------------- *
-	 *  Measure — the one pillar that reflects a real outcome (AI Visibility).
+	 *  Measure — the one pillar that reflects a real outcome (citation checks).
 	 * ---------------------------------------------------------------------- */
 
 	/**
@@ -605,6 +865,7 @@ final class Score {
 		$checks   = 0;
 		$errors   = 0;
 		$mentions = 0;
+		$linked   = 0;
 		$vscore   = 0;
 		$ago      = '';
 		$stale    = false;
@@ -613,10 +874,11 @@ final class Score {
 			$checks   = (int) $summary['checks'];
 			$errors   = (int) $summary['errors'];
 			$mentions = (int) $summary['mentions'];
+			$linked   = (int) $summary['citations'];
 			$vscore   = (int) $summary['visibilityScore'];
 			$ago      = human_time_diff( $run, time() );
 			// A citation reading goes stale with time. Past the cutoff it no longer
-			// represents today, so it's kept only as a dated reference (the AI Visibility
+			// represents today, so it's kept only as a dated reference (the Citations
 			// tab still shows the figure + "Last run" date) and dropped from the composite.
 			$stale_after = (int) apply_filters( 'agentimus_cited_stale_days', self::CITED_STALE_DAYS );
 			$stale       = $stale_after > 0 && ( time() - $run ) > $stale_after * DAY_IN_SECONDS;
@@ -626,10 +888,10 @@ final class Score {
 
 		switch ( $state ) {
 			case 'unset':
-				$note = __( 'Not measured — add an AI provider key under AI Visibility to track whether engines cite you.', 'agentimus' );
+				$note = __( 'Not measured — add an AI provider key under Visibility → Citations to track whether engines cite you.', 'agentimus' );
 				break;
 			case 'failed':
-				$note = __( 'Every check failed on the last run — check your AI provider key.', 'agentimus' );
+				$note = __( 'Every check failed on the last run — open Visibility → Citations to check the provider key and re-run.', 'agentimus' );
 				break;
 			case 'stale':
 				$note = sprintf(
@@ -640,11 +902,17 @@ final class Score {
 				);
 				break;
 			case 'ok':
+				// The score counts being named; the note also says how many answers
+				// linked to the site, so a 100 over zero links can't pass for one.
 				$note = sprintf(
-					/* translators: 1: mentions, 2: checks, 3: human-readable time difference. */
-					__( 'AI named you in %1$d of %2$d answers · checked %3$s ago.', 'agentimus' ),
+					/* translators: 1: mentions, 2: checks, 3: "none linked to your site" or "N linked to your site", 4: human-readable time difference. */
+					__( 'AI named you in %1$d of %2$d answers · %3$s · checked %4$s ago.', 'agentimus' ),
 					$mentions,
 					$checks,
+					0 === $linked
+						? __( 'none linked to your site', 'agentimus' )
+						/* translators: %d: answers that linked to the site. */
+						: sprintf( __( '%d linked to your site', 'agentimus' ), $linked ),
 					$ago
 				);
 				// A partial run still measured a real, smaller sample — KEEP that score, but
@@ -658,7 +926,7 @@ final class Score {
 				}
 				break;
 			default: // 'never'.
-				$note = __( 'AI Visibility is set up — run a check to measure whether engines cite you.', 'agentimus' );
+				$note = __( 'Citation checks are set up — run one to measure whether engines cite you.', 'agentimus' );
 				break;
 		}
 
@@ -685,8 +953,11 @@ final class Score {
 		$out = array();
 
 		// Config gaps — reuse each readiness row's own fix + jump-to-fix action.
+		// 'off' rows are skipped with the passes: they carry no fix of their own,
+		// and the switched-off feature's warn row is already in this list — one
+		// switch must never queue two actions.
 		foreach ( $readiness as $r ) {
-			if ( 'pass' === $r['status'] ) {
+			if ( 'pass' === $r['status'] || 'off' === $r['status'] ) {
 				continue;
 			}
 			$out[] = array(
@@ -716,13 +987,18 @@ final class Score {
 				'id'       => 'content_' . $id,
 				'pillar'   => 'optimized',
 				'title'    => $issue['label'],
+				// Named, not generic: the old "could be more citable" framing fit the
+				// text-quality checks but misdescribed others (a missing featured
+				// image is about link previews, not citability). Quoting the check's
+				// own label stays accurate for every check, present and future.
 				'why'      => sprintf(
-					/* translators: %d: number of posts. */
-					_n( '%d post could be more citable — open it to fix in the editor (its AI Readability panel).', '%d posts could be more citable — open one to fix in the editor (its AI Readability panel).', (int) $issue['count'], 'agentimus' ),
-					(int) $issue['count']
+					/* translators: 1: number of flagged posts/pages, 2: the check's warning label. */
+					_n( '%1$d item flags “%2$s” — open it and the Agentimus box in the editor shows the fix.', '%1$d items flag “%2$s” — open one and the Agentimus box in the editor shows the fix.', (int) $issue['count'], 'agentimus' ),
+					(int) $issue['count'],
+					(string) $issue['label']
 				),
 				'severity' => 'content',
-				'action'   => '' !== $edit ? array( 'label' => __( 'Open the post', 'agentimus' ), 'href' => $edit ) : null,
+				'action'   => '' !== $edit ? array( 'label' => __( 'Open in the editor', 'agentimus' ), 'href' => $edit ) : null,
 			);
 		}
 
@@ -736,19 +1012,19 @@ final class Score {
 				$out[] = array(
 					'id'       => 'visibility_failing',
 					'pillar'   => 'cited',
-					'title'    => __( 'AI Visibility checks are failing', 'agentimus' ),
-					'why'      => __( 'Every check failed on the last run — usually an expired or rate-limited provider key. Open AI Visibility to check the key and re-run.', 'agentimus' ),
+					'title'    => __( 'Citation checks are failing', 'agentimus' ),
+					'why'      => __( 'Every check failed on the last run — usually an expired or rate-limited provider key. Open Visibility → Citations to check the key and re-run.', 'agentimus' ),
 					'severity' => 'warn',
-					'action'   => array( 'label' => __( 'Open AI Visibility', 'agentimus' ), 'tab' => 'visibility' ),
+					'action'   => array( 'label' => __( 'Open Visibility', 'agentimus' ), 'tab' => 'visibility' ),
 				);
 			} elseif ( in_array( $state, array( 'unset', 'never' ), true ) ) {
 				$out[] = array(
 					'id'       => 'measure_setup',
 					'pillar'   => 'cited',
-					'title'    => __( 'Measure whether AI cites you', 'agentimus' ),
-					'why'      => __( 'Set up AI Visibility (your own AI keys) to track whether engines mention and link to you over time.', 'agentimus' ),
+					'title'    => __( 'Measure AI citations', 'agentimus' ),
+					'why'      => __( 'Set up citation checks (your own AI keys, under Visibility → Citations) to track whether engines mention and link to you over time.', 'agentimus' ),
 					'severity' => 'info',
-					'action'   => array( 'label' => __( 'Open AI Visibility', 'agentimus' ), 'tab' => 'visibility' ),
+					'action'   => array( 'label' => __( 'Open Visibility', 'agentimus' ), 'tab' => 'visibility' ),
 				);
 			}
 		}
