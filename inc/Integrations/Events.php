@@ -41,6 +41,7 @@ namespace Agentimus\Integrations;
 
 use Agentimus\Findings;
 use Agentimus\Settings;
+use Agentimus\Worklist;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -137,7 +138,7 @@ final class Events {
 			),
 			self::AGENT_WROTE_CONTENT   => array(
 				'label'       => __( 'Agent wrote content', 'agentimus' ),
-				'description' => __( 'An AI assistant created or edited a post or page.', 'agentimus' ),
+				'description' => __( 'An AI assistant created, edited, trashed or restored a post or page.', 'agentimus' ),
 			),
 		);
 
@@ -338,13 +339,17 @@ final class Events {
 	 * citation_run_finished: the run's summary counts, as the runner reported them.
 	 *
 	 * @param array $result Visibility\Runner run result.
-	 * @return array{runId:int,checks:int,capped:bool}
+	 * @return array{runId:int,checks:int,capped:bool,trigger:string}
 	 */
 	public static function citation_payload( array $result ) {
 		return array(
-			'runId'  => isset( $result['runId'] ) ? (int) $result['runId'] : 0,
-			'checks' => isset( $result['checks'] ) ? (int) $result['checks'] : 0,
-			'capped' => ! empty( $result['capped'] ),
+			'runId'   => isset( $result['runId'] ) ? (int) $result['runId'] : 0,
+			'checks'  => isset( $result['checks'] ) ? (int) $result['checks'] : 0,
+			'capped'  => ! empty( $result['capped'] ),
+			// Always 'scheduled' on a delivered event today, but carried anyway:
+			// a webhook's own automation may want to know, and a payload that
+			// drops the field would make a later change to this rule invisible.
+			'trigger' => isset( $result['trigger'] ) && 'manual' === $result['trigger'] ? 'manual' : 'scheduled',
 		);
 	}
 
@@ -360,10 +365,29 @@ final class Events {
 	public static function wrote_payload( $post_id, $action, $ability ) {
 		return array(
 			'postId'  => (int) $post_id,
-			'title'   => html_entity_decode( wp_strip_all_tags( (string) get_the_title( (int) $post_id ) ), ENT_QUOTES, 'UTF-8' ),
-			'action'  => 'update' === (string) $action ? 'update' : 'create',
+			'title'   => Worklist::title_of( (int) $post_id ),
+			'action'  => in_array( (string) $action, array( 'update', 'trash', 'restore' ), true ) ? (string) $action : 'create',
 			'ability' => substr( (string) $ability, 0, 100 ),
 		);
+	}
+
+	/**
+	 * PURE: an agent write in the two shapes the services print, so a page taken offline
+	 * can't be announced as "created".
+	 *
+	 * @param string $action The payload's action.
+	 * @return array{verb:string,heading:string}
+	 */
+	public static function wrote_words( $action ) {
+		switch ( (string) $action ) {
+			case 'update':
+				return array( 'verb' => __( 'updated', 'agentimus' ), 'heading' => __( 'Content updated by an AI assistant', 'agentimus' ) );
+			case 'trash':
+				return array( 'verb' => __( 'trashed', 'agentimus' ), 'heading' => __( 'Content moved to the trash by an AI assistant', 'agentimus' ) );
+			case 'restore':
+				return array( 'verb' => __( 'restored', 'agentimus' ), 'heading' => __( 'Content restored as a draft by an AI assistant', 'agentimus' ) );
+		}
+		return array( 'verb' => __( 'created', 'agentimus' ), 'heading' => __( 'Content created by an AI assistant', 'agentimus' ) );
 	}
 
 	/* -- Listeners ----------------------------------------------------------- */
@@ -429,12 +453,24 @@ final class Events {
 	/**
 	 * A citation run completed.
 	 *
+	 * ⛔ A run the owner STARTED is not announced. His catch, 2026-08-25: he
+	 * pressed "Run check now", watched the screen fill in, and Telegram told him
+	 * it had finished — news to nobody. These channels exist to carry what
+	 * happened while you were not looking, which is the same reasoning that took
+	 * the review-queue row off Findings once the bell already carried it.
+	 * ⭐ The HOOK still fires for every run, with `trigger` on it, so a listener
+	 * of one's own can have them all.
+	 *
 	 * @param array $result Runner result.
 	 */
 	public function on_citation_run_finished( $result ) {
-		if ( is_array( $result ) && ! empty( $result['ran'] ) ) {
-			$this->emit( self::CITATION_RUN_FINISHED, self::citation_payload( $result ) );
+		if ( ! is_array( $result ) || empty( $result['ran'] ) ) {
+			return;
 		}
+		if ( 'manual' === ( isset( $result['trigger'] ) ? $result['trigger'] : '' ) ) {
+			return;
+		}
+		$this->emit( self::CITATION_RUN_FINISHED, self::citation_payload( $result ) );
 	}
 
 	/**

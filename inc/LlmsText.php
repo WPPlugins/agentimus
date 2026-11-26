@@ -36,7 +36,7 @@ final class LlmsText {
 			return $cached;
 		}
 
-		$name    = $this->text( $this->settings->identity( 'name', get_bloginfo( 'name' ) ) );
+		$name    = $this->text( $this->settings->display_name() );
 		$tagline = $this->text( get_bloginfo( 'description' ) );
 
 		$out = '# ' . ( '' !== $name ? $name : home_url( '/' ) ) . "\n\n";
@@ -47,11 +47,18 @@ final class LlmsText {
 		// see Endpoints::negotiates_markdown). Advertising it otherwise would send agents
 		// to a page URL asking for markdown, which is both a dead end and, on a CDN that
 		// force-caches page URLs, the request that poisons the cache for human readers.
-		$out .= sprintf(
-			"%s. Plain-text and markdown versions of any page are available by appending `.md` to its URL%s.\n",
-			'' !== $tagline ? $tagline : 'A WordPress site',
-			Endpoints::negotiates_markdown() ? ', or by requesting it with `Accept: text/markdown`' : ''
-		);
+		// The .md route needs pretty permalinks: on plain ones ("?p=123") there is
+		// no path to append it to, so the sentence names only what works.
+		$routes = array();
+		if ( Endpoints::markdown_urls_work() ) {
+			$routes[] = 'by appending `.md` to its URL';
+		}
+		if ( Endpoints::negotiates_markdown() ) {
+			$routes[] = 'by requesting it with `Accept: text/markdown`';
+		}
+		$out .= ( '' !== $tagline ? $tagline : 'A WordPress site' ) . '.'
+			. ( $routes ? ' Plain-text and markdown versions of any page are available ' . implode( ', or ', $routes ) . '.' : '' )
+			. "\n";
 
 		// Bridge agents that enter via llms.txt to the structured manifest. The
 		// manifest is the single source of truth for this site's machine surfaces
@@ -66,6 +73,7 @@ final class LlmsText {
 		);
 
 		$out .= $this->about_block();
+		$out .= $this->projects_block();
 
 		// A section per agent-visible post type (pages, posts, products, CPTs…).
 		foreach ( Content::index_sections() as $post_type ) {
@@ -141,7 +149,7 @@ final class LlmsText {
 	 * @return string
 	 */
 	private function build_llms_full() {
-		$name    = $this->text( $this->settings->identity( 'name', get_bloginfo( 'name' ) ) );
+		$name    = $this->text( $this->settings->display_name() );
 		$tagline = $this->text( get_bloginfo( 'description' ) );
 
 		$out = '# ' . ( '' !== $name ? $name : home_url( '/' ) ) . "\n\n";
@@ -151,6 +159,7 @@ final class LlmsText {
 		$out .= "Full-text edition: the profile below, then the complete content of each page and recent article, concatenated for ingestion in a single pass. The link-only index is at /llms.txt.\n";
 
 		$out .= $this->about_block();
+		$out .= $this->projects_block();
 
 		// Bounded generation. This runs synchronously on a PUBLIC request (a
 		// crawler can trigger a cold-cache build), so on a large site — many post
@@ -255,7 +264,10 @@ final class LlmsText {
 	private function truncation_note() {
 		return "\n---\n\n> Note: this full-text edition was truncated to stay within a size limit, so not every page is included above. "
 			. 'For the complete list of pages see the index at ' . esc_url_raw( home_url( '/llms.txt' ) )
-			. ', and append `.md` to any page URL' . ( Endpoints::negotiates_markdown() ? ' (or send `Accept: text/markdown`)' : '' ) . ' to fetch that page in full.' . "\n";
+			. ( Endpoints::markdown_urls_work()
+				? ', and append `.md` to any page URL' . ( Endpoints::negotiates_markdown() ? ' (or send `Accept: text/markdown`)' : '' ) . ' to fetch that page in full.'
+				: ( Endpoints::negotiates_markdown() ? ', and request any page with `Accept: text/markdown` to fetch it in full.' : '.' ) )
+			. "\n";
 	}
 
 	/**
@@ -299,6 +311,35 @@ final class LlmsText {
 			}
 		}
 		return $out;
+	}
+
+	/**
+	 * The `## Projects` block: one line per project the owner listed, so an agent
+	 * reading llms.txt learns what this person or company made and where its
+	 * source and download live. Empty when the owner listed none.
+	 *
+	 * @return string
+	 */
+	private function projects_block() {
+		$lines = '';
+		foreach ( (array) $this->settings->identity( 'projects', array() ) as $project ) {
+			$name = is_array( $project ) && isset( $project['name'] ) ? $this->text( $project['name'] ) : '';
+			if ( '' === $name ) {
+				continue;
+			}
+			$url     = isset( $project['url'] ) ? esc_url_raw( (string) $project['url'] ) : '';
+			$details = array_filter(
+				array(
+					isset( $project['description'] ) ? $this->text( $project['description'] ) : '',
+					! empty( $project['version'] ) ? 'Version ' . $this->text( $project['version'] ) : '',
+					! empty( $project['repo'] ) ? 'Source: ' . esc_url_raw( (string) $project['repo'] ) : '',
+					! empty( $project['download'] ) ? 'Download: ' . esc_url_raw( (string) $project['download'] ) : '',
+				)
+			);
+			$lines .= '- ' . ( '' !== $url ? '[' . $name . '](' . $url . ')' : $name )
+				. ( $details ? ': ' . implode( ' · ', $details ) : '' ) . "\n";
+		}
+		return '' !== $lines ? "\n## Projects\n\n" . $lines : '';
 	}
 
 	/**

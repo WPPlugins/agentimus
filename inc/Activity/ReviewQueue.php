@@ -79,22 +79,31 @@ final class ReviewQueue {
 		// MAX(verdict) folds the per-hit reverse-DNS results to the WORST seen for this UA
 		// (2 spoofed > 1 verified > 0 unchecked): if any hit under this UA conclusively
 		// failed verification, the client is an impersonator and must surface as one.
+		// The CASE aggregates carry the split behind that fold: one UA string can serve
+		// TWO populations — the real engine (verdict 1) and an impersonator borrowing its
+		// exact name (verdict 2) — and a row branded "spoofed" whose hits/last_seen span
+		// both would let the impostor's verdict wear the real engine's volume and recency.
+		// Caught live 2026-08-29: "Failed verification · 95 requests · 5h ago" where the
+		// 5h-ago request was the REAL Googlebot's verified sitemap fetch and the last
+		// actual forgery was six days old.
 		$sources = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT ua, MAX(agent) AS agent, COUNT(*) AS hits, MAX(verdict) AS verdict, MAX(network) AS network, MAX(signer) AS signer, MAX(refused) AS refused, MIN(hit_at) AS first_seen, MAX(hit_at) AS last_seen FROM $table WHERE hit_at >= %s GROUP BY ua ORDER BY hits DESC LIMIT 200",
+				"SELECT ua, MAX(agent) AS agent, COUNT(*) AS hits, MAX(verdict) AS verdict, SUM(CASE WHEN verdict = 2 THEN 1 ELSE 0 END) AS spoof_hits, MAX(CASE WHEN verdict = 2 THEN hit_at END) AS spoof_last_seen, SUM(CASE WHEN verdict = 1 THEN 1 ELSE 0 END) AS verified_hits, MAX(network) AS network, MAX(signer) AS signer, MAX(refused) AS refused, MIN(hit_at) AS first_seen, MAX(hit_at) AS last_seen FROM $table WHERE hit_at >= %s GROUP BY ua ORDER BY hits DESC LIMIT 200",
 				$since
 			),
 			ARRAY_A
 		);
 		$recent_rows = $wpdb->get_results(
-			$wpdb->prepare( "SELECT ua, COUNT(*) AS c FROM $table WHERE hit_at >= %s GROUP BY ua", $hour ),
+			$wpdb->prepare( "SELECT ua, COUNT(*) AS c, SUM(CASE WHEN verdict = 1 THEN 1 ELSE 0 END) AS v FROM $table WHERE hit_at >= %s GROUP BY ua", $hour ),
 			ARRAY_A
 		);
 		// phpcs:enable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter
 
-		$recent = array();
+		$recent          = array();
+		$recent_verified = array();
 		foreach ( (array) $recent_rows as $r ) {
-			$recent[ (string) $r['ua'] ] = (int) $r['c'];
+			$recent[ (string) $r['ua'] ]          = (int) $r['c'];
+			$recent_verified[ (string) $r['ua'] ] = (int) $r['v'];
 		}
 
 		$result = self::analyze_threats(
@@ -104,12 +113,17 @@ final class ReviewQueue {
 			array(
 				'blockingOn'   => (bool) $settings->enabled( 'block_agents' ),
 				'blockSpoofed' => (bool) $settings->enabled( 'block_spoofed' ),
+				// Whether "Verify bot identities" is on (filter included, like the request
+				// log's verifyOn) — the panel needs it to say WHY a row is unchecked:
+				// "checking is off" and "checked, no clear answer" are different advice.
+				'verifyOn'     => Guard::verification_on(),
 				'newSecs'      => (int) apply_filters( 'agentimus_new_agent_seconds', self::NEW_AGENT_HOURS * HOUR_IN_SECONDS ),
 				'burstMin'   => (int) apply_filters( 'agentimus_burst_min_hits', self::BURST_MIN_HITS ),
 				'heavyMin'   => (int) apply_filters( 'agentimus_heavy_min_hits', self::HEAVY_MIN_HITS ),
 				'limit'      => (int) apply_filters( 'agentimus_threats_limit', self::THREATS_LIMIT ),
 				'dismissed'  => self::dismissed_map(),
 				'reverified' => self::reverified_map(),
+				'recentVerified' => $recent_verified,
 			)
 		);
 
@@ -186,6 +200,7 @@ final class ReviewQueue {
 		$out        = array();
 		$counts     = array( 'new' => 0, 'heavy' => 0, 'spoof' => 0 );
 		$reverified = isset( $opts['reverified'] ) ? (array) $opts['reverified'] : array();
+		$rec_proven = isset( $opts['recentVerified'] ) ? (array) $opts['recentVerified'] : array();
 
 		foreach ( $sources as $s ) {
 			$ua      = isset( $s['ua'] ) ? (string) $s['ua'] : '';
@@ -221,10 +236,31 @@ final class ReviewQueue {
 			$last  = isset( $s['last_seen'] ) ? strtotime( $s['last_seen'] . ' UTC' ) : 0;
 			$rec   = isset( $recent[ $ua ] ) ? (int) $recent[ $ua ] : 0;
 
-			$is_new      = $first > 0 && ( $now - $first ) <= $new_secs;
-			$is_heavy    = $rec >= $burst_min || $hits >= $heavy_min;
-			$is_spoof    = Classifier::is_spoof( $ua );
+			// The population split behind a shared name (see the query note in threats()):
+			// how many of this UA's requests FAILED the identity check, when the last
+			// failure was, and how many forward-confirmed as the genuine engine. Zero /
+			// empty when the caller predates the split or verification never ran.
+			$spoof_hits    = isset( $s['spoof_hits'] ) ? (int) $s['spoof_hits'] : 0;
+			$spoof_last    = empty( $s['spoof_last_seen'] ) ? 0 : strtotime( $s['spoof_last_seen'] . ' UTC' );
+			$verified_hits = isset( $s['verified_hits'] ) ? (int) $s['verified_hits'] : 0;
+
 			$fake_engine = 2 === $verdict; // Live reverse-DNS: claims an engine it isn't.
+
+			// What this row is weighed by. A caught impostor is weighed on the requests
+			// that did NOT prove genuine: the verified ones are the real engine sharing its
+			// name, and counting them made the forgery "heavy" on the real crawler's volume.
+			// Caught live 2026-09-17: two failed requests topped the queue on the real
+			// Bingbot's 741 verified ones, ranked above a 422-request impersonation.
+			$volume  = $hits;
+			$vol_rec = $rec;
+			if ( $fake_engine ) {
+				$volume  = max( 0, $hits - $verified_hits );
+				$vol_rec = max( 0, $rec - ( isset( $rec_proven[ $ua ] ) ? (int) $rec_proven[ $ua ] : 0 ) );
+			}
+
+			$is_new      = $first > 0 && ( $now - $first ) <= $new_secs;
+			$is_heavy    = $vol_rec >= $burst_min || $volume >= $heavy_min;
+			$is_spoof    = Classifier::is_spoof( $ua );
 
 			if ( ! $is_new && ! $is_heavy && ! $is_spoof && ! $fake_engine ) {
 				continue; // Nothing flags it.
@@ -286,11 +322,18 @@ final class ReviewQueue {
 				'guide'     => $known ? null : Catalog::self_declared( $ua ),
 				'hits'      => $hits,
 				'recent'    => $rec,
+				// The volume the queue judges this row by — `hits`, or on a caught impostor
+				// only the requests that did not prove genuine. Heavy, the ranking and an
+				// Ignore's come-back test all read this one number.
+				'volume'    => $volume,
 				'firstSeen' => $first ? gmdate( 'c', $first ) : '',
 				'lastSeen'  => $last ? gmdate( 'c', $last ) : '',
 				'flags'     => array(
 					'new'   => $is_new,
 					'heavy' => $is_heavy,
+					// Heavy ONLY from its last hour: the row leaves when the burst ends
+					// (unless something else holds it), so the card can say so.
+					'burst' => $is_heavy && $volume < $heavy_min,
 					'spoof' => $is_spoof,
 				),
 				'severity'  => $severity,
@@ -323,6 +366,14 @@ final class ReviewQueue {
 				// This client was turned away at the door — the card says so, so the
 				// owner never wonders whether it got through.
 				'refused'    => ! empty( $s['refused'] ),
+				// The split behind a spoofed verdict: a verdict must count and date the
+				// requests that EARNED it. `hits`/`lastSeen` above span every request
+				// under this name — on a row where the real engine shares the UA with
+				// its impersonator, they are mostly the real engine's, so a "failed
+				// verification" surface must quote these instead.
+				'spoofHits'     => $spoof_hits,
+				'spoofLastSeen' => $spoof_last ? gmdate( 'c', $spoof_last ) : '',
+				'verifiedHits'  => $verified_hits,
 			);
 		}
 
@@ -359,7 +410,7 @@ final class ReviewQueue {
 
 		// Rank for a "review" panel: rows that still need a decision lead; an
 		// already-blocked client is handled, so it sinks. Within each group, most
-		// severe first, then by raw volume.
+		// severe first, then by the volume each row is weighed by.
 		usort(
 			$out,
 			static function ( $a, $b ) {
@@ -369,7 +420,7 @@ final class ReviewQueue {
 				if ( $a['severity'] !== $b['severity'] ) {
 					return $b['severity'] - $a['severity'];
 				}
-				return $b['hits'] - $a['hits'];
+				return $b['volume'] - $a['volume'];
 			}
 		);
 
@@ -381,9 +432,13 @@ final class ReviewQueue {
 			// means a PROVEN impostor is refused at the AI endpoints automatically, and
 			// the panel's advice can say so instead of implying the owner must act.
 			'blockSpoofed' => ! empty( $opts['blockSpoofed'] ),
+			// Whether identity verification is on, so an unchecked row can say why it is
+			// unchecked — and the panel never advises turning on a setting already on.
+			'verifyOn'   => ! empty( $opts['verifyOn'] ),
 			// How long the "new" flag lasts. The queue is rebuilt from the log on every
 			// read, so a novelty-only row leaves ON ITS OWN when this window lapses —
-			// the UI needs the number to say so up front ("leaves in 31h") instead of
+			// the UI needs the number to say so up front ("card disappears in 31h")
+			// instead of
 			// letting the owner discover a silent disappearance. From the resolved
 			// option, so a filtered `agentimus_new_agent_seconds` shows its real value.
 			'newSecs'    => $new_secs,
@@ -432,7 +487,15 @@ final class ReviewQueue {
 	private static function fold_variant( array $keep, array $add ) {
 		$keep['hits']    += $add['hits'];
 		$keep['recent']  += $add['recent'];
+		$keep['volume']  += $add['volume'];
 		$keep['severity'] = max( $keep['severity'], $add['severity'] );
+		// The population split folds like the totals it splits: counts sum, and the
+		// newest failure dates the merged verdict (ISO-8601 +00:00 sorts lexically).
+		$keep['spoofHits']    += $add['spoofHits'];
+		$keep['verifiedHits'] += $add['verifiedHits'];
+		if ( '' !== $add['spoofLastSeen'] && ( '' === $keep['spoofLastSeen'] || $add['spoofLastSeen'] > $keep['spoofLastSeen'] ) ) {
+			$keep['spoofLastSeen'] = $add['spoofLastSeen'];
+		}
 		// Worst verdict wins (spoofed > verified > unchecked): a client that impersonated
 		// its claimed engine in ANY variant is an impersonator.
 		if ( 'spoofed' === $add['verdict'] || ( 'verified' === $add['verdict'] && '' === $keep['verdict'] ) ) {
@@ -443,6 +506,10 @@ final class ReviewQueue {
 		if ( '' === ( $keep['signer'] ?? '' ) && '' !== ( $add['signer'] ?? '' ) ) {
 			$keep['signer'] = $add['signer'];
 		}
+		// Burst-only survives the fold only if no variant is heavy on its window volume
+		// alone — one sustained variant holds the merged row past any burst.
+		$sustained              = ( $keep['flags']['heavy'] && ! $keep['flags']['burst'] ) || ( $add['flags']['heavy'] && ! $add['flags']['burst'] );
+		$keep['flags']['burst'] = ! $sustained && ( $keep['flags']['burst'] || $add['flags']['burst'] );
 		foreach ( array( 'new', 'heavy', 'spoof' ) as $flag ) {
 			$keep['flags'][ $flag ] = $keep['flags'][ $flag ] || $add['flags'][ $flag ];
 		}
@@ -518,7 +585,7 @@ final class ReviewQueue {
 			$key = self::dismiss_key( $row['ua'] );
 			if ( isset( $dismissed[ $key ] ) ) {
 				$was  = isset( $dismissed[ $key ]['hits'] ) ? (int) $dismissed[ $key ]['hits'] : 0;
-				$grew = (int) $row['hits'] >= max( $was * 2, $was + (int) $burst_min );
+				$grew = (int) $row['volume'] >= max( $was * 2, $was + (int) $burst_min );
 				if ( ! $grew ) {
 					continue; // Dismissed and materially unchanged — suppress.
 				}

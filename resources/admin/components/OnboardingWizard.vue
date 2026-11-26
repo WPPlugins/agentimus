@@ -1,9 +1,10 @@
 <script>
 import TagInput from './TagInput.vue';
+import SelectMenu from './SelectMenu.vue';
 
 /**
  * Setup wizard. Two entry points share these screens:
- *   • first run  — a grand welcome → 3 short steps → a celebration on finish;
+ *   • first run  — a grand welcome → 5 short steps → a celebration on finish;
  *   • "Review setup" (returning) — straight into the steps, pre-filled, copy
  *     reworded for review, and no welcome/celebration.
  * Keeps its own working state (never mutates `settings`) so nothing autosaves
@@ -12,7 +13,7 @@ import TagInput from './TagInput.vue';
  */
 export default {
   name: 'OnboardingWizard',
-  components: { TagInput },
+  components: { TagInput, SelectMenu },
   props: {
     open: { type: Boolean, default: false },
     settings: { type: Object, default: () => ({}) },
@@ -116,6 +117,18 @@ export default {
       if (this.proofState === 'pick') return "Now let's prove it";
       if (this.proofState === 'timeout') return 'Nothing arrived yet';
       return '';
+    },
+    /**
+     * ⚠️ The wizard offers TWO of the four types the settings screen does, with
+     * its own plain-English labels — the choice here is "who is this", not a
+     * schema.org picker. Values stay schema.org's, so what the wizard writes and
+     * what Settings reads are the same strings.
+     */
+    entityTypeOptions() {
+      return [
+        { value: 'Person', label: 'A person' },
+        { value: 'Organization', label: 'An organization' },
+      ];
     },
     isOrg() {
       return this.entityType !== 'Person';
@@ -406,7 +419,12 @@ export default {
         this.confetti = [];
         return;
       }
-      const colors = ['#146b64', '#2f7a4c', '#ad7b18', '#b93c2b', '#d98a2b'];
+      // ⚠️ THE FIRST ONE READS THE TOKEN, not a hex. It was '#146b64', a copy of
+      // the light accent — and on 2026-08-21 that accent moved to #4c7647,
+      // leaving this the one place in the app still painting the retired teal.
+      // A copy of a token is a copy that goes stale; the other four are the
+      // status colours, which have not moved and are left as they were.
+      const colors = ['var(--ar-accent)', '#2f7a4c', '#ad7b18', '#b93c2b', '#d98a2b'];
       const pieces = [];
       for (let i = 0; i < 22; i++) {
         pieces.push({
@@ -484,10 +502,10 @@ export default {
                 <ul class="ar-wiz__welcome-points">
                   <li><strong>A machine edition of your site</strong> — llms.txt and plain-text pages, live automatically</li>
                   <li><strong>A readiness score</strong> — what AI can see and what to fix, in plain words</li>
-                  <li><strong>A request log</strong> — every AI visit to your site, named</li>
+                  <li><strong>A request log</strong> — every request an AI makes to your site, named</li>
                   <li><strong>Your rules, enforced</strong> — who may read you, who may train on you</li>
                   <li v-if="askAi.public"><strong>Proof, not promise</strong> — watch a real assistant read your site at the end</li>
-                  <li v-else><strong>Assistants can work your site</strong> — with your permission, every action recorded</li>
+                  <li v-else><strong>Assistants can work your site</strong> — write, organise and tidy, with your permission, every action recorded</li>
                 </ul>
               </div>
 
@@ -499,11 +517,12 @@ export default {
                   <p class="ar-modal__lead">{{ introLead }}</p>
 
                   <div class="ar-field">
-                    <label for="ar-wiz-type">This site represents</label>
-                    <select id="ar-wiz-type" v-model="entityType" class="ar-input">
-                      <option value="Person">A person</option>
-                      <option value="Organization">An organization</option>
-                    </select>
+                    <label id="ar-wiz-lbl-type">This site represents</label>
+                    <SelectMenu
+                      v-model="entityType"
+                      :options="entityTypeOptions"
+                      aria-label="This site represents"
+                    />
                   </div>
 
                   <div class="ar-field">
@@ -566,7 +585,7 @@ export default {
                   <div v-for="(svc, i) in services" :key="i" class="ar-wiz__svc">
                     <div class="ar-wiz__svc-head">
                       <span class="ar-wiz__subhead">Service {{ i + 1 }}</span>
-                      <button type="button" class="ar-linkbtn" @click="removeService(i)">Remove</button>
+                      <button type="button" class="ar-linkbtn ar-linkbtn--act" @click="removeService(i)">Remove</button>
                     </div>
                     <div class="ar-field">
                       <label :for="'ar-wiz-svc-name-' + i">Name</label>
@@ -670,7 +689,7 @@ export default {
                   </div>
                   <p class="ar-card__note">
                     Your choices are written into your site’s <code>robots.txt</code> — the file crawlers
-                    check for the rules — as a Content-Signal: a polite request well-behaved crawlers honour.
+                    check for the rules — as a polite request that well-behaved crawlers honour.
                   </p>
                 </div>
 
@@ -765,6 +784,17 @@ export default {
                   <li><span>Your AI rules are stated everywhere crawlers look</span></li>
                   <li v-if="appliedPublicFix"><span>Search engine visibility is on — AI and search engines welcome</span></li>
                 </ul>
+                <!-- The offer to connect an assistant (step F, his call 11-25). Optional:
+                     the dashboard is useful with no assistant connected. -->
+                <p class="ar-wiz__connect">
+                  <template v-if="settings.enable_mcp_server">Want an assistant working on your site too?</template>
+                  <template v-else>Want an assistant working on your site too? First choose what agents may do.</template>
+                  <button
+                    type="button"
+                    class="ar-linkbtn ar-linkbtn--act"
+                    @click="$emit('navigate', { tab: 'settings', anchor: 'ar-sec-mcp', open: settings.enable_mcp_server ? 'connectAssistant' : '' })"
+                  >{{ settings.enable_mcp_server ? 'Connect an assistant now' : 'Open agent settings' }}</button>
+                </p>
               </div>
 
               <!-- PROOF: ask a real assistant, then watch the site's own request
@@ -835,14 +865,15 @@ export default {
                     <span class="ar-logline__time">{{ proofAgoLabel }}</span>
                   </div>
                   <p class="ar-card__note ar-wiz__centernote">
-                    From now on, every AI visit lands in this log — that's the Request Log tab.
+                    From now on, every request an AI makes lands in this log — that's the Request Log tab.
                   </p>
                   <div class="ar-connect">
                     <div class="ar-connect__body">
                       <span class="ar-connect__title">Want ChatGPT to do more than read?</span>
                       <span class="ar-connect__sub">
-                        Connect it to your site — one click, no keys. It can then check pages and
-                        draft content, with your permission, and every action shows in Agent Access.
+                        Connect it to your site — one click, no keys. It can then check pages, draft
+                        content and organise your tags and media, with your permission, and every
+                        action shows in Agent Access.
                       </span>
                     </div>
                     <button type="button" class="ar-btn ar-btn--ghost" @click="$emit('navigate', { tab: 'settings', anchor: 'ar-sec-mcp' })">Connect ChatGPT</button>
@@ -883,18 +914,18 @@ export default {
 
           <div class="ar-modal__actions ar-wiz__actions">
             <template v-if="view === 'welcome'">
-              <button type="button" class="ar-linkbtn ar-wiz__skip" @click="$emit('skip')">Skip for now</button>
+              <button type="button" class="ar-linkbtn ar-linkbtn--act ar-wiz__skip" @click="$emit('skip')">Skip for now</button>
               <button type="button" class="ar-btn" @click="getStarted">Get started</button>
             </template>
             <template v-else-if="view === 'form'">
-              <button type="button" class="ar-linkbtn ar-wiz__skip" :disabled="saving" @click="$emit('skip')">Skip for now</button>
+              <button type="button" class="ar-linkbtn ar-linkbtn--act ar-wiz__skip" :disabled="saving" @click="$emit('skip')">Skip for now</button>
               <button v-if="step > 1" type="button" class="ar-btn ar-btn--ghost" :disabled="saving" @click="back">Back</button>
               <button v-if="step < totalSteps" type="button" class="ar-btn" @click="next">Continue</button>
               <button v-else type="button" class="ar-btn" :disabled="saving" @click="finish">{{ finishLabel }}</button>
             </template>
             <template v-else-if="view === 'done'">
               <template v-if="canProve">
-                <button type="button" class="ar-linkbtn ar-wiz__skip" @click="$emit('done')">Go to dashboard</button>
+                <button type="button" class="ar-linkbtn ar-linkbtn--act ar-wiz__skip" @click="$emit('done')">Go to dashboard</button>
                 <button type="button" class="ar-btn ar-btn--ghost" @click="$emit('revisit')">Back</button>
                 <button type="button" class="ar-btn" @click="startProof">Now let's prove it</button>
               </template>
@@ -912,15 +943,15 @@ export default {
                 <button type="button" class="ar-btn ar-wiz__done-btn" @click="finishProof">Go to dashboard</button>
               </template>
               <template v-else-if="proofState === 'timeout'">
-                <button type="button" class="ar-linkbtn ar-wiz__skip" @click="finishProof">Skip this — go to dashboard</button>
+                <button type="button" class="ar-linkbtn ar-linkbtn--act ar-wiz__skip" @click="finishProof">Skip this — go to dashboard</button>
                 <button type="button" class="ar-btn ar-btn--ghost" @click="tryAnotherAssistant">Try another assistant</button>
               </template>
               <template v-else-if="proofState === 'watching'">
-                <button type="button" class="ar-linkbtn ar-wiz__skip" @click="finishProof">Skip this — go to dashboard</button>
+                <button type="button" class="ar-linkbtn ar-linkbtn--act ar-wiz__skip" @click="finishProof">Skip this — go to dashboard</button>
                 <button type="button" class="ar-btn ar-btn--ghost" @click="tryAnotherAssistant">Back</button>
               </template>
               <template v-else>
-                <button type="button" class="ar-linkbtn ar-wiz__skip" @click="finishProof">Skip this — go to dashboard</button>
+                <button type="button" class="ar-linkbtn ar-linkbtn--act ar-wiz__skip" @click="finishProof">Skip this — go to dashboard</button>
                 <button type="button" class="ar-btn ar-btn--ghost" @click="backToDone">Back</button>
               </template>
             </template>

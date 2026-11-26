@@ -82,6 +82,35 @@ final class Rest {
 			)
 		);
 
+		// The Report screen: what AI did here between two dates. One read for a
+		// whole window — the screens each own their own numbers, and this asks
+		// the same producers for the same window so the page, the dashboard's
+		// Today line and the weekly email can never disagree.
+		register_rest_route(
+			self::NAMESPACE,
+			'/report',
+			array(
+				'methods'             => \WP_REST_Server::READABLE,
+				'callback'            => array( $this, 'get_report' ),
+				'permission_callback' => array( $this, 'can_manage' ),
+				'args'                => array(
+					'from' => array(
+						'type'        => 'string',
+						'description' => 'First day of the window (YYYY-MM-DD). Defaults to today.',
+					),
+					'to'   => array(
+						'type'        => 'string',
+						'description' => 'Last day of the window, inclusive (YYYY-MM-DD). Defaults to today.',
+					),
+					'live' => array(
+						'type'        => 'boolean',
+						'default'     => false,
+						'description' => 'Return only the blocks that can change minute to minute (reads, visits, impostors, assistant actions) — no score, search or citations. What the dashboard\'s Today line polls.',
+					),
+				),
+			)
+		);
+
 		register_rest_route(
 			self::NAMESPACE,
 			'/settings/reset',
@@ -223,6 +252,22 @@ final class Rest {
 					// `filter` for not using an enum here: it would be checked
 					// before the permission callback.
 					'issue'  => array( 'type' => 'string', 'required' => false ),
+					// A traffic order (ai | bots | clicks); anything else is the ranked order.
+					'sort'   => array( 'type' => 'string', 'required' => false ),
+				),
+			)
+		);
+
+		// One post's traffic in full — the detail a Your Content row shows when opened.
+		register_rest_route(
+			self::NAMESPACE,
+			'/post-traffic',
+			array(
+				'methods'             => \WP_REST_Server::READABLE,
+				'callback'            => array( $this, 'get_post_traffic' ),
+				'permission_callback' => array( $this, 'can_manage' ),
+				'args'                => array(
+					'post' => array( 'type' => 'integer', 'required' => true ),
 				),
 			)
 		);
@@ -271,24 +316,6 @@ final class Rest {
 				'methods'             => \WP_REST_Server::CREATABLE,
 				'callback'            => array( $this, 'worklist_changed' ),
 				'permission_callback' => array( $this, 'can_manage' ),
-			)
-		);
-
-		// Put a suggestion away, or bring it back. ⛔ Only LATER-tier findings can
-		// be hidden — the filter that enforces it lives in Findings::all(), so a
-		// crafted request naming an urgent id stores a dismissal that never hides
-		// anything rather than burying a live problem.
-		register_rest_route(
-			self::NAMESPACE,
-			'/findings/dismiss',
-			array(
-				'methods'             => \WP_REST_Server::CREATABLE,
-				'callback'            => array( $this, 'dismiss_finding' ),
-				'permission_callback' => array( $this, 'can_manage' ),
-				'args'                => array(
-					'id'     => array( 'type' => 'string', 'required' => true ),
-					'hidden' => array( 'type' => 'boolean', 'default' => true ),
-				),
 			)
 		);
 
@@ -453,6 +480,36 @@ final class Rest {
 	 *
 	 * @return \WP_REST_Response
 	 */
+	/**
+	 * GET /report — one window's worth of what AI did here.
+	 *
+	 * @param \WP_REST_Request $request Request.
+	 * @return \WP_REST_Response
+	 */
+	public function get_report( \WP_REST_Request $request ) {
+		// ⛔ The GMT day, the one this data is stamped and counted in — see
+		// Report\Data::today_gmt(). The screen asks with no dates for "today"
+		// and takes the answer's own range back, so the browser's clock never
+		// gets a vote either.
+		$today = gmdate( 'Y-m-d' );
+		$from  = (string) $request->get_param( 'from' );
+		$to    = (string) $request->get_param( 'to' );
+		$from  = '' === $from ? $today : $from;
+		$to    = '' === $to ? $today : $to;
+
+		// ⭐ The live slice, for the dashboard's Today line on its 15-second
+		// clock: the same collector and the same window, minus the score,
+		// search and citation work — none of which can move between two ticks,
+		// and all of which cost real queries. {@see Report\Data::live()}.
+		if ( $request->get_param( 'live' ) ) {
+			return rest_ensure_response( \Agentimus\Report\Data::live( $from, $to ) );
+		}
+
+		return rest_ensure_response(
+			\Agentimus\Report\Data::collect( $this->settings, $from, $to )
+		);
+	}
+
 	public function get_settings() {
 		return rest_ensure_response(
 			array(
@@ -539,7 +596,7 @@ final class Rest {
 		}
 		$ignore = (bool) $request->get_param( 'ignored' );
 
-		$all  = $this->settings->all();
+		$all  = $this->settings->stored();
 		$list = ( isset( $all['optimize_ignored'] ) && is_array( $all['optimize_ignored'] ) ) ? array_map( 'intval', $all['optimize_ignored'] ) : array();
 		$list = array_values( array_diff( $list, array( $id ) ) );
 		if ( $ignore ) {
@@ -563,7 +620,7 @@ final class Rest {
 	 * @return \WP_REST_Response
 	 */
 	public function optimize_restore_all() {
-		$all = $this->settings->all();
+		$all = $this->settings->stored();
 		$all['optimize_ignored'] = array();
 		$this->settings->update( $all ); // Sanitises + busts the OPTIMIZE cache.
 
@@ -592,7 +649,7 @@ final class Rest {
 			return new \WP_Error( 'agentimus_no_pages', __( 'Nothing to set aside for that check.', 'agentimus' ), array( 'status' => 400 ) );
 		}
 
-		$all  = $this->settings->all();
+		$all  = $this->settings->stored();
 		$list = ( isset( $all['optimize_ignored'] ) && is_array( $all['optimize_ignored'] ) ) ? array_map( 'intval', $all['optimize_ignored'] ) : array();
 		$list = array_values( array_unique( array_merge( $list, $ids ) ) );
 
@@ -650,7 +707,7 @@ final class Rest {
 		if ( 'write' === $scope && ! $this->settings->enabled( 'enable_agent_writes' ) ) {
 			return new \WP_Error(
 				'agentimus_writes_off',
-				__( 'Turn on “Let connected agents write” first — a write token can’t do anything while writing is off.', 'agentimus' ),
+				__( 'Choose Write under “What can agents do on this site?” first. A write token can’t do anything while writing is off.', 'agentimus' ),
 				array( 'status' => 409 )
 			);
 		}
@@ -689,7 +746,7 @@ final class Rest {
 			$tagline = Plugin::real_tagline();
 			if ( '' !== $tagline && '' === trim( (string) $this->settings->identity( 'about', '' ) ) ) {
 				// Full-shape update: a partial array would reset every unset toggle.
-				$all                      = $this->settings->all();
+				$all                      = $this->settings->stored();
 				$all['identity']['about'] = $tagline;
 				$this->settings->update( $all );
 			}
@@ -879,44 +936,6 @@ final class Rest {
 	 * @param \WP_REST_Request $request The request.
 	 * @return \WP_REST_Response
 	 */
-	/**
-	 * Hide a suggestion, or bring it back.
-	 *
-	 * Returns the rebuilt findings payload rather than an acknowledgement: the
-	 * screen has to show the ledger count change in the same beat as the row
-	 * leaving, and a client that had to re-fetch could show one without the other.
-	 *
-	 * @param \WP_REST_Request $request The request.
-	 * @return \WP_REST_Response
-	 */
-	public function dismiss_finding( \WP_REST_Request $request ) {
-		$id     = sanitize_key( (string) $request->get_param( 'id' ) );
-		$hidden = (bool) $request->get_param( 'hidden' );
-		if ( '' === $id ) {
-			return new \WP_REST_Response( array( 'message' => __( 'No finding was named.', 'agentimus' ) ), 400 );
-		}
-
-		// ⚠️ Merged into the FULL settings array: update() sanitises what it is
-		// given and writes the result whole, so a partial body would reset every
-		// unset boolean on the site.
-		$all  = $this->settings->all();
-		$list = isset( $all['findings_dismissed'] ) && is_array( $all['findings_dismissed'] )
-			? array_map( 'sanitize_key', array_map( 'strval', $all['findings_dismissed'] ) )
-			: array();
-
-		$list = $hidden
-			? array_values( array_unique( array_merge( $list, array( $id ) ) ) )
-			: array_values( array_diff( $list, array( $id ) ) );
-
-		$all['findings_dismissed'] = $list;
-		$this->settings->update( $all );
-
-		return new \WP_REST_Response(
-			array( 'findings' => ( new Findings( $this->settings ) )->all() ),
-			200
-		);
-	}
-
 	public function worklist_changed( \WP_REST_Request $request ) {
 		$seen = (array) $request->get_param( 'seen' );
 		if ( ! $seen ) {
@@ -1008,7 +1027,8 @@ final class Rest {
 			(string) $request->get_param( 'filter' ),
 			(int) $request->get_param( 'page' ),
 			(int) $request->get_param( 'per' ),
-			(string) $request->get_param( 'issue' )
+			(string) $request->get_param( 'issue' ),
+			(string) $request->get_param( 'sort' )
 		);
 
 		// ⚠️⚠️ HOW MANY PAGES THIS VERY REQUEST RE-READ — and it is not a
@@ -1021,6 +1041,21 @@ final class Rest {
 		$out['swept'] = $swept;
 
 		return rest_ensure_response( $out );
+	}
+
+	/**
+	 * GET /post-traffic — {@see PostTraffic::for_post()}, the same payload the
+	 * read-post-traffic tool returns.
+	 *
+	 * @param \WP_REST_Request $request The request.
+	 * @return \WP_REST_Response|\WP_Error
+	 */
+	public function get_post_traffic( \WP_REST_Request $request ) {
+		$post = get_post( absint( $request->get_param( 'post' ) ) );
+		if ( ! $post instanceof \WP_Post ) {
+			return new \WP_Error( 'agentimus_not_found', __( 'Post not found.', 'agentimus' ), array( 'status' => 404 ) );
+		}
+		return rest_ensure_response( PostTraffic::for_post( (int) $post->ID ) );
 	}
 
 	/**
@@ -1231,7 +1266,7 @@ final class Rest {
 			$markdown  = Markdown::post( $post->ID );
 			$permalink = (string) get_permalink( $post );
 			// Mirrors Endpoints::markdown_alternate_url(): the permalink with `.md`.
-			$md_url = '' !== $permalink ? untrailingslashit( $permalink ) . '.md' : '';
+			$md_url = Endpoints::markdown_url( $permalink );
 		}
 
 		return rest_ensure_response(
@@ -1354,7 +1389,7 @@ final class Rest {
 	private function preview_label( $post ) {
 		// Decode entities (get_the_title() returns e.g. &#8220;…&#8221;) so the label
 		// reads as clean text, not raw HTML entities.
-		$title = trim( html_entity_decode( wp_strip_all_tags( get_the_title( $post ) ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
+		$title = trim( Worklist::decode_title( get_the_title( $post ) ) );
 		if ( '' === $title ) {
 			/* translators: %d: post ID. */
 			$title = sprintf( __( '(untitled #%d)', 'agentimus' ), (int) $post->ID );

@@ -235,6 +235,77 @@ final class Worklist {
 	}
 
 	/**
+	 * One page's title, as every surface of this list says it.
+	 *
+	 * ⛔ THE ONE OWNER, for the same reason {@see counts()} is. Titles arrive from
+	 * the database entity-encoded — `Php Dynamic Getter &#038; Setter` — and a
+	 * caller that skips this says a different name for the same page than the row
+	 * it was handed. Caught live on heera.it 2026-08-22: the set-aside tool
+	 * answered with the raw title while `read-content-issues` answered decoded,
+	 * so an agent reading a row and then acting on it got two names for post 1024.
+	 * ⚠️ An agent does not render HTML — it repeats what it is given, into prose
+	 * and sometimes back into a write.
+	 *
+	 * @param \WP_Post|int $post Post or ID.
+	 * @return string Decoded, tag-free, never empty.
+	 */
+	public static function title_of( $post ) {
+		$title = self::decode_title( get_the_title( $post ) );
+		return '' !== trim( $title ) ? $title : __( '(untitled)', 'agentimus' );
+	}
+
+	/**
+	 * The decode itself, without the (untitled) fallback.
+	 *
+	 * ⛔ SPLIT OUT BECAUSE THE FALLBACK IS NOT ALWAYS THE RIGHT ANSWER. Several
+	 * callers already have a BETTER one than "(untitled)": Findings falls back to
+	 * the page's URL path, and Rest to a translated "Post %d". Pointing those at
+	 * title_of() would have silently killed that code — "(untitled)" is never
+	 * empty, so their own `'' === $title` branch could never run again. They take
+	 * this method; everything with no fallback of its own takes title_of().
+	 *
+	 * ⭐ ENT_HTML5 ALONGSIDE ENT_QUOTES, which is a real fix and not tidying:
+	 * `&apos;` is an HTML5-only named entity, so under ENT_QUOTES alone
+	 * `Tom&apos;s guide` decodes to the literal string `Tom&apos;s guide`.
+	 * Verified: every other case in this codebase's titles decodes identically
+	 * under both, and only `&apos;` differs. inc/Rest.php already used these
+	 * flags — it was the most correct copy of the seven, and this adopts it
+	 * rather than levelling everyone down to the owner's older pair.
+	 * ⚠️ THIS IS THE SAME BUG CLASS AS 2026-08-22's: an agent does not render
+	 * HTML, it repeats what it is handed — a leaked `&apos;` reaches prose and
+	 * sometimes a write.
+	 *
+	 * ⛔ 'UTF-8' IS STATED, NEVER LEFT TO THE INI. Without it html_entity_decode()
+	 * follows `default_charset`, which the host owns — and inc/Changes.php was
+	 * doing exactly that, so the public change feed's titles depended on a php.ini
+	 * this plugin does not control. PHP made UTF-8 the default only in 8.1 and the
+	 * floor here is 7.4.
+	 *
+	 * @param mixed $raw A raw title, as the database hands it over.
+	 * @return string Decoded and tag-free. May be empty — that is the caller's to answer.
+	 */
+	public static function decode_title( $raw ) {
+		return html_entity_decode( wp_strip_all_tags( (string) $raw ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+	}
+
+	/**
+	 * The three exclusive bucket counts — fixable, clear, setAside — over the
+	 * whole site.
+	 *
+	 * ⛔ THE ONE OWNER of this trio. Everything that quotes them comes here: the
+	 * chips, `read-content-issues`, `tally()` below, and the set-aside ability's
+	 * answer after a write. His law — two surfaces counting the same thing must
+	 * read ONE count — and the way it gets broken is never a wrong sum, it is a
+	 * second caller assembling the same numbers from its own idea of which post
+	 * types and which parked ids are in scope. There is one idea of that, here.
+	 *
+	 * @return array{fixable:int,clear:int,setAside:int}
+	 */
+	public function counts() {
+		return Grades::counts( $this->post_types(), $this->set_aside_ids() );
+	}
+
+	/**
 	 * The three bucket counts, what the fixable bucket is asking for, and how
 	 * much of the site has not been read yet. No page is parsed — these are the
 	 * grade store's own numbers, the same ones the chips carry.
@@ -252,7 +323,7 @@ final class Worklist {
 		$aside = $this->set_aside_ids();
 
 		return array_merge(
-			Grades::counts( $types, $aside ),
+			$this->counts(),
 			Grades::fixable_split( $types, $aside ),
 			// ⚠️ The tally's honesty about itself, BOTH HALVES. `grading` is
 			// content nobody has read; `rechecking` is content read under an
@@ -261,8 +332,15 @@ final class Worklist {
 			// number without them is making the finished claim. ⛔ Both exclude
 			// the set-aside, like every count they stand beside.
 			array(
+				// ⛔ `grading` stays over EVERYTHING, and honestly so: a page
+				// nobody has read has no gradeable value to filter on, and the
+				// line that prints it already says the number may move.
 				'grading'    => Grades::remaining( $types ),
-				'rechecking' => Grades::rechecking( $types, false, $aside ),
+				// ⚠️ GRADEABLE ONLY — the same population `fixable` counts, on
+				// the same law the score card already learned: "75 graded · 88
+				// being read again" is two true numbers and an impossible pair.
+				// {@see Grades::COVERED_SQL}
+				'rechecking' => Grades::rechecking( $types, true, $aside ),
 			)
 		);
 	}
@@ -271,15 +349,26 @@ final class Worklist {
 	 * Whether a row is asking for something. A page answering its search with no
 	 * content flags is finished, and saying so is how the list stays short.
 	 *
-	 * @param array $item One row.
+	 * ⭐ PUBLIC because it is the whole definition of "is this page done?", and a
+	 * second surface answering that question with its own `if` is how two screens
+	 * begin to disagree. {@see \Agentimus\Abilities\Registrar}'s check-page asks
+	 * it with a one-page item so an agent's answer and the owner's list are the
+	 * same sentence, computed once, here.
+	 *
+	 * @param array $item One row: `flags` and `coverage.state`.
 	 * @return bool
 	 */
-	private function needs_work( array $item ) {
+	public function needs_work( array $item ) {
 		if ( $item['flags'] ) {
 			return true;
 		}
 		$state = isset( $item['coverage']['state'] ) ? $item['coverage']['state'] : '';
-		return '' !== $state && Coverage::ANSWERED !== $state;
+		// ⛔ Through Coverage::is_measured(), never a bare `!== ANSWERED`. That
+		// test counts "no verdict yet" and "we could not read this search" as
+		// work — and the second one put every page of every non-Latin-script
+		// site on this list permanently, with nothing anyone could write to
+		// clear it {@see Coverage::UNREADABLE}.
+		return Coverage::is_measured( $state ) && Coverage::ANSWERED !== $state;
 	}
 
 	/**
@@ -307,7 +396,7 @@ final class Worklist {
 			}
 			// A machine probe is not a search anyone typed, and no edit to a page
 			// makes one click. Excluded here exactly as the worklists exclude it.
-			if ( Search\Opportunities::is_operator_query( (string) $row['query'] ) ) {
+			if ( Search\Noise::is_noise( (string) $row['query'] ) ) {
 				continue;
 			}
 			$out[ $id ][] = $row;
@@ -317,7 +406,22 @@ final class Worklist {
 			usort(
 				$rows,
 				static function ( $a, $b ) {
-					return (int) $b['impressions'] <=> (int) $a['impressions'];
+					$by_demand = (int) $b['impressions'] <=> (int) $a['impressions'];
+					if ( 0 !== $by_demand ) {
+						return $by_demand;
+					}
+					// ⚠️ A TIE MUST BREAK THE SAME WAY EVERY TIME. `usort` is not
+					// stable before PHP 8.0 — the floor this plugin supports — so
+					// two searches on equal impressions could come back in either
+					// order, and "the search this page is found for" would differ
+					// between one read and the next. Small sites live on ties: a
+					// page with two searches at 3 impressions each is ordinary.
+					// (Ordered by the search itself, so the choice is reproducible
+					// on any host and in any PHP version.)
+					// The verdict is stored against whichever search won, so an
+					// unstable winner means a stored answer to a question that
+					// changes by itself.
+					return strcmp( (string) $a['query'], (string) $b['query'] );
 				}
 			);
 		}
@@ -388,9 +492,11 @@ final class Worklist {
 	 * @param string $filter 'fixable' | 'clear' | 'setAside'.
 	 * @param int    $page   1-based page number.
 	 * @param int    $per    Rows per page.
+	 * @param string $issue  Only rows flagging this check id.
+	 * @param string $sort   '' for the ranked order, or a traffic order {@see PostTraffic::SORTS}.
 	 * @return array
 	 */
-	public function page( $filter, $page = 1, $per = self::PER_PAGE, $issue = '' ) {
+	public function page( $filter, $page = 1, $per = self::PER_PAGE, $issue = '', $sort = '' ) {
 		$filter = in_array( $filter, array( 'fixable', 'clear', 'setAside' ), true ) ? $filter : 'fixable';
 		// ⚠️ A missing or zero size means "use the normal page size", NOT "one
 		// row". Clamping with max(1, …) turned an absent parameter into a
@@ -410,13 +516,27 @@ final class Worklist {
 		// screen still said "sixty pages flagged X", which is the failure that
 		// looks like success. The doors that take it from outside answer 400
 		// for an id no check owns.
-		$slice = Grades::page( $filter, $types, $aside, $page, $per, (string) $issue );
+		$sort  = in_array( (string) $sort, PostTraffic::SORTS, true ) ? (string) $sort : '';
+		$slice = Grades::page( $filter, $types, $aside, $page, $per, (string) $issue, $sort );
 
 		$search = $this->search_by_post();
 		// Both engines, read once for the whole page rather than once per row.
 		$maps   = $this->engine_maps();
+		// ⭐ Only to notice a verdict measured against another search
+		// {@see age_if_question_moved()} — every ROW below is re-read live, so
+		// this screen never SHOWS a stored verdict. What it does share with the
+		// agent's list is the RANK and the tab counts, and those come from the
+		// store: leaving the drift unnoticed here would rank the owner's list by
+		// answers to questions the engines have since moved on from. One indexed
+		// read for the whole page.
+		$stored = Grades::stored( $slice['ids'] );
 		$items  = array();
 		foreach ( $slice['ids'] as $id ) {
+			$post = get_post( $id );
+			if ( $post ) {
+				list( , $best ) = $this->focus_choice( $post, isset( $search[ $id ] ) ? $search[ $id ] : array() );
+				$this->age_if_question_moved( $post, $best, isset( $stored[ $id ]['hash'] ) ? $stored[ $id ]['hash'] : '' );
+			}
 			$item = $this->item( (int) $id, isset( $search[ $id ] ) ? $search[ $id ] : array(), in_array( (int) $id, $aside, true ) );
 			if ( $item ) {
 				$item['engines'] = $this->engine_blocks( (int) $id, (string) $item['url'], $maps );
@@ -425,9 +545,16 @@ final class Worklist {
 		}
 
 		$payload = array(
-			'items'        => $items,
-			'counts'       => Grades::counts( $types, $aside ),
+			'items'        => self::with_traffic( $items ),
+			'counts'       => $this->counts(),
 			'filter'       => $filter,
+			'sort'         => $sort,
+			// The span the AI-visit and bot-read numbers on each row cover. Search
+			// carries the engine's own range on the row, because it is not this one.
+			'trafficDays'  => PostTraffic::window(),
+			// When bot reads can be placed on a page only from a later day than the
+			// window starts — the rows' tooltip says so rather than overstate the span.
+			'trafficKnownSince' => PostTraffic::known_since( gmdate( 'Y-m-d', time() - ( PostTraffic::window() - 1 ) * DAY_IN_SECONDS ) ),
 			// ⚠️ WHAT THIS LIST IS, when it is not all of it. `counts` describes
 			// the whole bucket and `total` describes these rows — while an issue
 			// filter is on the two disagree ON PURPOSE, and this is the only
@@ -528,12 +655,19 @@ final class Worklist {
 			$g = isset( $stored[ $id ] ) ? $stored[ $id ] : array( 'stale' => true );
 			list( $chosen, $best ) = $this->focus_choice( $post, isset( $search[ $id ] ) ? $search[ $id ] : array() );
 
+			// ⛔⛔ THIS ROW MUST NOT CARRY TWO CLOCKS — the verdict is the sweep's,
+			// the search beside it is the engines' as of a moment ago
+			// {@see age_if_question_moved()}.
+			if ( $this->age_if_question_moved( $post, $best, isset( $g['hash'] ) ? $g['hash'] : '' ) ) {
+				$g['stale'] = true;
+			}
+
 			$type  = get_post_type_object( $post->post_type );
-			$title = html_entity_decode( wp_strip_all_tags( get_the_title( $post ) ), ENT_QUOTES, 'UTF-8' );
+			$title = self::title_of( $post );
 
 			$items[] = array(
 				'id'        => (int) $post->ID,
-				'title'     => '' !== trim( $title ) ? $title : __( '(untitled)', 'agentimus' ),
+				'title'     => $title,
 				'postType'  => (string) $post->post_type,
 				'typeLabel' => $type ? (string) $type->labels->singular_name : (string) $post->post_type,
 				'url'       => (string) get_permalink( $post ),
@@ -568,7 +702,7 @@ final class Worklist {
 			'page'         => $page,
 			'per'          => $per,
 			'total'        => (int) $slice['total'],
-			'counts'       => Grades::counts( $types, $aside ),
+			'counts'       => $this->counts(),
 			// ⚠️ WHAT THIS LIST IS, when it is not all of it. `counts` describes
 			// the whole bucket and `total` describes the rows — the two disagree
 			// on purpose while an issue filter is on, and this is the only thing
@@ -959,7 +1093,25 @@ final class Worklist {
 				$out[] = $item;
 			}
 		}
-		return $out;
+		return self::with_traffic( $out );
+	}
+
+	/**
+	 * Each row's three traffic numbers, read for the whole page at once
+	 * {@see PostTraffic::totals_for()} — the same reader the editor and the posts
+	 * list use, so a post shows one number everywhere.
+	 *
+	 * @param array<int,array> $items Rows, each with an `id`.
+	 * @return array<int,array>
+	 */
+	private static function with_traffic( array $items ) {
+		$totals = PostTraffic::totals_for( wp_list_pluck( $items, 'id' ) );
+		foreach ( $items as &$item ) {
+			$id              = (int) $item['id'];
+			$item['traffic'] = isset( $totals[ $id ] ) ? $totals[ $id ] : array( 'ai' => 0, 'bots' => 0, 'clicks' => null );
+		}
+		unset( $item );
+		return $items;
 	}
 
 	/**
@@ -1112,13 +1264,194 @@ final class Worklist {
 		return array( $chosen, $best );
 	}
 
+
+	/**
+	 * The coverage verdict for ONE page, measured now — does this page's words
+	 * answer the search it is found for?
+	 *
+	 * ⛔⛔ THE GAP THIS CLOSES. Coverage is half of what makes a page need work
+	 * {@see needs_work()}, and until this existed only the whole-site worklist
+	 * could answer it. The per-page tool an agent naturally reaches for —
+	 * check-page — graded the eight content checks and nothing else, so a page
+	 * flagged ONLY on coverage came back a clean fourteen-of-fourteen. An agent
+	 * told "fix this page" read that as "nothing to fix" and reported success on
+	 * work it had not done. Measured on a real site: 28 of 28 rows on the
+	 * worklist were coverage-only, so the per-page reading was wrong every
+	 * single time it was asked.
+	 *
+	 * ⭐ The owner was never blind to this — the editor's Search & AI panel has
+	 * always shown the verdict and its reason. The blindness was the agent's
+	 * alone, which is the shape of fault worth naming: a surface the owner has
+	 * and an agent does not.
+	 *
+	 * ⭐ THROUGH {@see focus_choice()}, deliberately. Which search a page is
+	 * judged on is a decision — the author's chosen focus first, the engine's
+	 * best-reported search otherwise — and a tool that re-derived it would
+	 * eventually name a different search than the owner's list does for the same
+	 * page. One chooser, both surfaces.
+	 *
+	 * ⭐ MEASURED, NOT READ BACK. The stored verdict has an age and can outlive
+	 * the question it answered {@see age_if_question_moved()}; this renders the
+	 * post and measures against the search reported right now, so it has no
+	 * staleness to declare. That is exactly the reading read-content-issues
+	 * sends a caller here for when a row comes back `stale`.
+	 *
+	 * ⛔ AN UNMEASURED PAGE MUST NOT LOOK LIKE A MEASURED ONE. `measured` is
+	 * false and `state` is empty when there is no search to judge against —
+	 * never "missing", which is a reading of the page. `reason` says which
+	 * silence it is, and `detail` says it in words the caller can repeat.
+	 *
+	 * @param \WP_Post $post The page to measure.
+	 * @return array The verdict block, always complete, never null.
+	 */
+	public function coverage_for( \WP_Post $post ) {
+		$out = array(
+			'measured'  => false,
+			'state'     => '',
+			'label'     => '',
+			'detail'    => '',
+			'query'     => '',
+			'chosen'    => false,
+			'engine'    => '',
+			'words'     => 0,
+			'onPage'    => 0,
+			'inPassage' => 0,
+			'inTitle'   => 0,
+			'terms'     => array(),
+			'heading'   => '',
+			'quote'     => '',
+			'reason'    => '',
+			'setAside'  => in_array( (int) $post->ID, $this->set_aside_ids(), true ),
+		);
+
+		$by_post = $this->search_by_post();
+		$rows    = isset( $by_post[ (int) $post->ID ] ) ? $by_post[ (int) $post->ID ] : array();
+
+		list( $chosen, $best ) = $this->focus_choice( $post, $rows );
+
+		if ( ! $best ) {
+			$state = $this->search_state();
+			if ( 'not_connected' === $state ) {
+				$out['reason'] = 'not_connected';
+				$out['detail'] = __( 'No search source is connected and nobody has chosen what this page is for, so there is no search to measure it against. This is not a reading of the page.', 'agentimus' );
+			} elseif ( 'collecting' === $state ) {
+				$out['reason'] = 'collecting';
+				$out['detail'] = __( 'A search source is connected but has not reported yet, so there is no search to measure this page against. This is not a reading of the page.', 'agentimus' );
+			} else {
+				$out['reason'] = 'no_search';
+				$out['detail'] = __( 'No search has been reported for this page and nobody has chosen what it is for, so there is nothing to measure it against. Normal for a recent post. This is not a reading of the page.', 'agentimus' );
+			}
+			return $out;
+		}
+
+		$out['query']  = (string) $best['query'];
+		$out['chosen'] = (bool) $chosen['chosen'];
+		// Named exactly as the worklist row names it: empty when the owner chose
+		// the words themselves, because then no engine is the one claiming this.
+		$out['engine'] = (bool) $chosen['chosen'] ? '' : $this->engine_label();
+
+		$cov = Focus::coverage( $post, $out['query'] );
+		if ( ! $cov || ! Coverage::is_measured( isset( $cov['state'] ) ? $cov['state'] : '' ) ) {
+			// There IS a search; it just holds no word this check can look for —
+			// only common or two-letter words, or a script it cannot read at all
+			// {@see Coverage::UNREADABLE}. Reported as the absence it is.
+			$state         = is_array( $cov ) && isset( $cov['state'] ) ? (string) $cov['state'] : Coverage::UNREADABLE;
+			$said          = Coverage::explain( array( 'state' => $state ) );
+			// ⛔ The STATE is carried through, not blanked. The worklist row for
+			// this same page stores "unreadable", and a per-page tool answering ''
+			// where the list says "unreadable" is two surfaces disagreeing about
+			// one page. `measured` stays false — that is the field that decides
+			// whether any of this may be read as a verdict.
+			$out['state']  = $state;
+			$out['label']  = $said['label'];
+			$out['reason'] = 'unreadable';
+			$out['detail'] = $said['why'];
+			return $out;
+		}
+
+		$said = Coverage::explain( $cov );
+
+		$out['measured']  = true;
+		$out['state']     = (string) $cov['state'];
+		$out['label']     = $said['label'];
+		$out['detail']    = $said['why'];
+		$out['words']     = (int) $cov['words'];
+		$out['onPage']    = (int) $cov['on_page'];
+		$out['inPassage'] = (int) $cov['in_passage'];
+		$out['inTitle']   = (int) $cov['in_title'];
+		$out['heading']   = (string) $cov['heading'];
+		$out['quote']     = (string) $cov['quote'];
+		// WHICH words, not how many. A count says "3 of 5"; this says which two
+		// to go and write about, in the searcher's own spelling — the same list
+		// the editor panel draws as badges.
+		foreach ( (array) ( isset( $cov['terms'] ) ? $cov['terms'] : array() ) as $term ) {
+			$out['terms'][] = array(
+				'word'      => (string) $term['word'],
+				'onPage'    => (bool) $term['on_page'],
+				'inPassage' => (bool) $term['in_passage'],
+			);
+		}
+
+		return $out;
+	}
+
+	/**
+	 * Notice that a stored verdict answered a DIFFERENT question, and age it.
+	 *
+	 * ⭐⭐ A coverage verdict answers exactly one thing — does a passage of this
+	 * page answer THIS search — and the engines move which search a page is
+	 * found for without anybody touching the page. A list built from the store
+	 * therefore printed the search the engines report NOW beside the answer to
+	 * the one they reported at sweep time, and called it that search's verdict.
+	 *
+	 * Measured on a live site before this existed: of 32 rows whose search the
+	 * engines choose, 8 disagreed with a fresh reading — against 0 of 14 whose
+	 * focus the owner had chosen by hand. A query the owner picks cannot drift,
+	 * and that asymmetry is the fault's own signature.
+	 *
+	 * ⭐ The question was already being recorded — {@see Grades::hash()} folds
+	 * the focus in beside the title and the content — and nothing ever compared
+	 * it back. It cannot be a test in Grades: SQL can compare a ruleset or spot
+	 * an emptied fingerprint, but it cannot know which search a page is found
+	 * for today. So the comparison lives here, where the stored answer and the
+	 * live question are both in hand, and its result is written back the
+	 * ordinary way so the queues can see it too.
+	 *
+	 * ⛔ AGED, NEVER DELETED. The last reading is still the last reading; only
+	 * the fingerprint is cleared {@see Grades::mark_stale()}. Emptying the
+	 * verdict would empty the owner's list for a reason that has nothing to do
+	 * with their site.
+	 *
+	 * ⚠️ An UNKNOWN question is not a changed one. A row written before the
+	 * store recorded one carries '' here, and reading that as "different" would
+	 * mark every page on the site stale the moment somebody upgraded.
+	 *
+	 * The write is self-limiting: once the fingerprint is cleared, the next pass
+	 * reads '' and does nothing until a real reading has replaced it.
+	 *
+	 * @param \WP_Post   $post  The post the verdict describes.
+	 * @param array|null $best  The search it is found for now, or null for none.
+	 * @param string     $known The fingerprint recorded with the stored verdict.
+	 * @return bool True when the verdict was measured against another search.
+	 */
+	private function age_if_question_moved( $post, $best, $known ) {
+		$known = (string) $known;
+		if ( '' === $known ) {
+			return false;
+		}
+		if ( Grades::hash( $post, $best ? (string) $best['query'] : '' ) === $known ) {
+			return false;
+		}
+		Grades::mark_stale( (int) $post->ID );
+		return true;
+	}
+
 	private function item( $id, array $rows, $aside, $grade = false ) {
 		$post = get_post( $id );
 		if ( ! $post || 'publish' !== $post->post_status ) {
 			return null;
 		}
 
-		$html  = $this->rendered( $post );
 		$focus = null;
 		$cov   = null;
 
@@ -1130,7 +1463,7 @@ final class Worklist {
 		$others = array();
 		if ( $chosen['chosen'] ) {
 			foreach ( Focus::phrases( $chosen['all'] ) as $phrase ) {
-				$c = Focus::coverage( $post, $phrase, $html );
+				$c = Focus::coverage( $post, $phrase );
 				$others[] = array(
 					'query' => $phrase,
 					'state' => $c ? (string) $c['state'] : '',
@@ -1166,7 +1499,7 @@ final class Worklist {
 			// Through Focus::coverage — the SEO-title-aware measurement the editor
 			// and the 'others' loop above already use — so this row can never
 			// contradict the editor's in_title verdict when an SEO title stands.
-			$cov = Focus::coverage( $post, $focus['query'], $html );
+			$cov = Focus::coverage( $post, $focus['query'] );
 		}
 
 		// ⚠️ ONE analyze() for the whole row. It renders the page, and three
@@ -1178,7 +1511,7 @@ final class Worklist {
 		$flags   = $summary['flags'];
 
 		$type  = get_post_type_object( $post->post_type );
-		$title = html_entity_decode( wp_strip_all_tags( get_the_title( $post ) ), ENT_QUOTES, 'UTF-8' );
+		$title = self::title_of( $post );
 
 		$out = array(
 			'id'       => (int) $post->ID,
@@ -1186,7 +1519,7 @@ final class Worklist {
 			// posts have been edited since — one indexed query — instead of
 			// re-reading thirty pages to discover that one changed.
 			'modified' => (string) $post->post_modified_gmt,
-			'title'    => '' !== trim( $title ) ? $title : __( '(untitled)', 'agentimus' ),
+			'title'    => $title,
 			// Named, because "Pages" would be a lie on a site whose content is
 			// Products, Docs or Recipes — and the owner needs to know which of
 			// their things this row is.
@@ -1260,18 +1593,6 @@ final class Worklist {
 		);
 		$weight = isset( $gap[ $cov['state'] ] ) ? $gap[ $cov['state'] ] : 0.0;
 		return (int) round( $focus['impressions'] * $weight );
-	}
-
-	/**
-	 * A post's own rendered content — the form the checks and the machine
-	 * surfaces read, without third-party `the_content` filters joining in.
-	 *
-	 * @param \WP_Post $post The post.
-	 * @return string
-	 */
-	private function rendered( $post ) {
-		$content = (string) $post->post_content;
-		return function_exists( 'do_blocks' ) ? do_blocks( $content ) : $content;
 	}
 
 	/**

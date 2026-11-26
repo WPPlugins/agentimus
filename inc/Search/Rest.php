@@ -68,6 +68,16 @@ final class Rest {
 			),
 		) );
 
+		register_rest_route( self::NS, '/search/dismiss', array(
+			'methods'             => \WP_REST_Server::CREATABLE,
+			'callback'            => array( $this, 'dismiss' ),
+			'permission_callback' => array( $this, 'can_manage' ),
+			'args'                => array(
+				'query'     => array( 'type' => 'string', 'required' => true ),
+				'dismissed' => array( 'type' => 'boolean', 'required' => true ),
+			),
+		) );
+
 		register_rest_route( self::NS, '/search/performance', array(
 			'methods'             => \WP_REST_Server::READABLE,
 			'callback'            => array( $this, 'performance' ),
@@ -88,37 +98,64 @@ final class Rest {
 	 * @return \WP_REST_Response|\WP_Error
 	 */
 	public function ignore( \WP_REST_Request $request ) {
-		$id     = absint( $request->get_param( 'post' ) );
-		$url    = trim( (string) $request->get_param( 'url' ) );
-		$ignore = (bool) $request->get_param( 'ignored' );
-
-		$all = $this->core->all();
-		if ( $id > 0 ) {
-			$list = ( isset( $all['search_ignored'] ) && is_array( $all['search_ignored'] ) ) ? array_map( 'intval', $all['search_ignored'] ) : array();
-			$list = array_values( array_diff( $list, array( $id ) ) );
-			if ( $ignore ) {
-				$list[] = $id;
-			}
-			$all['search_ignored'] = $list;
-		} elseif ( '' !== $url ) {
-			// URL-keyed: the only identity an unmapped page (the homepage on some
-			// sites, an archive, a gone permalink) has. Same host only — this
-			// ledger names OUR pages, and must not become a store of arbitrary
-			// strings.
-			$key  = Pages::key( esc_url_raw( $url ) );
-			$host = strtolower( (string) wp_parse_url( home_url( '/' ), PHP_URL_HOST ) );
-			if ( '' === $key || strtolower( (string) wp_parse_url( $key, PHP_URL_HOST ) ) !== $host ) {
-				return new \WP_Error( 'agentimus_bad_url', __( 'Invalid page address.', 'agentimus' ), array( 'status' => 400 ) );
-			}
-			$list = ( isset( $all['search_ignored_urls'] ) && is_array( $all['search_ignored_urls'] ) ) ? array_map( 'strval', $all['search_ignored_urls'] ) : array();
-			$list = array_values( array_diff( $list, array( $key ) ) );
-			if ( $ignore ) {
-				$list[] = $key;
-			}
-			$all['search_ignored_urls'] = $list;
-		} else {
-			return new \WP_Error( 'agentimus_bad_post', __( 'Invalid post.', 'agentimus' ), array( 'status' => 400 ) );
+		$done = ( new \Agentimus\Abilities\Triage( $this->core ) )->set_search_page_aside(
+			absint( $request->get_param( 'post' ) ),
+			trim( (string) $request->get_param( 'url' ) ),
+			(bool) $request->get_param( 'ignored' )
+		);
+		if ( is_wp_error( $done ) ) {
+			return $done;
 		}
+
+		return $this->report( $request ); // The worklist the caller is looking at, already refreshed.
+	}
+
+	/**
+	 * POST /search/dismiss — set aside (or restore) a SEARCH.
+	 *
+	 * ⭐ THE THIRD LEDGER, and the only one that is not about a page. The other
+	 * two excuse a page from a kind of work; this excuses a QUESTION from being
+	 * asked of any page. It exists because the alternative was worse: when the
+	 * reported search is the problem — a URL somebody pasted, a phrase this site
+	 * can never answer — the only lever available was setting aside the PAGE it
+	 * landed on, which removes good writing from the worklist to silence a bad
+	 * query. That price had already been paid once on a real site.
+	 *
+	 * ⛔ DISMISSING REQUIRES THE SEARCH TO BE ONE THIS SITE WAS ACTUALLY SHOWN
+	 * FOR {@see Table::has_query()}. Otherwise this stops being a ledger of
+	 * decisions and becomes a store of arbitrary strings — the same reason the
+	 * URL-keyed list refuses an address on another host.
+	 *
+	 * ⭐ RESTORING IS ALWAYS ALLOWED, deliberately: an engine that stops
+	 * reporting a search must never be able to strand it in the ledger with no
+	 * way back. A decision has to be reversible on worse evidence than it was
+	 * made on.
+	 *
+	 * @param \WP_REST_Request $request The request.
+	 * @return \WP_REST_Response|\WP_Error
+	 */
+	public function dismiss( \WP_REST_Request $request ) {
+		$query   = Noise::normal( (string) $request->get_param( 'query' ) );
+		$dismiss = (bool) $request->get_param( 'dismissed' );
+
+		if ( '' === $query ) {
+			return new \WP_Error( 'agentimus_bad_query', __( 'No search given.', 'agentimus' ), array( 'status' => 400 ) );
+		}
+		if ( $dismiss && ! Table::has_query( $query ) ) {
+			return new \WP_Error(
+				'agentimus_unknown_query',
+				__( 'No search engine has reported that search for this site, so there is nothing to set aside.', 'agentimus' ),
+				array( 'status' => 400 )
+			);
+		}
+
+		$all  = $this->core->all();
+		$list = ( isset( $all['search_dismissed'] ) && is_array( $all['search_dismissed'] ) ) ? array_map( 'strval', $all['search_dismissed'] ) : array();
+		$list = array_values( array_diff( $list, array( $query ) ) );
+		if ( $dismiss ) {
+			$list[] = $query;
+		}
+		$all['search_dismissed'] = $list;
 		$this->core->update( $all );
 
 		return $this->report( $request ); // The worklist the caller is looking at, already refreshed.
@@ -173,7 +210,7 @@ final class Rest {
 	private function name_page( array $row ) {
 		$id = (int) $row['page_id'];
 		// Decoded, not escaped — the admin app escapes text itself.
-		$row['title']    = $id > 0 ? html_entity_decode( (string) get_the_title( $id ), ENT_QUOTES, 'UTF-8' ) : '';
+		$row['title']    = Pages::title( $id, (string) $row['page_url'] );
 		$row['edit_url'] = $id > 0 ? (string) get_edit_post_link( $id, 'raw' ) : '';
 		$path            = (string) wp_parse_url( (string) $row['page_url'], PHP_URL_PATH );
 		$row['path']     = '' !== $path ? $path : '/';
@@ -313,32 +350,17 @@ final class Rest {
 				'edit_url' => (string) get_edit_post_link( $id, 'raw' ),
 			);
 		}
-		// URL-keyed entries wear their card's name — "Homepage" for the one
-		// unmapped page we can name, the path for the rest — and offer no
-		// editor door, exactly like the card didn't.
+		// URL-keyed entries wear their card's name ({@see Pages::title()}) and
+		// offer no editor door, exactly like the card didn't.
 		foreach ( $this->set_aside_urls() as $url ) {
-			$path   = (string) wp_parse_url( $url, PHP_URL_PATH );
-			$path   = '' !== $path ? $path : '/';
 			$rows[] = array(
 				'id'       => 0,
-				'title'    => self::is_home_path( $path ) ? __( 'Homepage', 'agentimus' ) : $path,
+				'title'    => Pages::title( 0, $url ),
 				'url'      => $url,
 				'edit_url' => '',
 			);
 		}
 		return $rows;
-	}
-
-	/**
-	 * Whether a path is the site root — subdirectory installs compare against
-	 * their real home path, not "/".
-	 *
-	 * @param string $path URL path ('/' when bare).
-	 * @return bool
-	 */
-	private static function is_home_path( $path ) {
-		$home = untrailingslashit( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ) );
-		return untrailingslashit( (string) $path ) === $home;
 	}
 
 	/**
@@ -364,6 +386,7 @@ final class Rest {
 	 */
 	private function enrich_group( array $cards, $kind, $source ) {
 		$done = Standing::map( Standing::card_ids( $cards ), $kind );
+		$gaps = Opportunities::KIND_NEAR === $kind ? Standing::near_gaps_map( Standing::card_ids( $cards ) ) : array();
 
 		$out = array();
 		foreach ( $cards as $card ) {
@@ -376,6 +399,9 @@ final class Rest {
 			$card['since']   = $card['waiting']
 				? Progress::since( $source, $kind, $page_id, (string) $card['page_url'] )
 				: 0;
+			if ( Opportunities::KIND_NEAR === $kind ) {
+				$card['missing'] = isset( $gaps[ $page_id ] ) ? $gaps[ $page_id ] : null;
+			}
 			$out[] = $card;
 		}
 		return $out;
@@ -405,7 +431,7 @@ final class Rest {
 			// page happening to sit in the recency sample ({@see Score::page_flags}).
 			$card['optimize_flags'] = $this->score()->page_flags( $id );
 		} else {
-			$card['title']    = (string) wp_parse_url( (string) $card['page_url'], PHP_URL_PATH );
+			$card['title']    = Pages::title( 0, (string) $card['page_url'] );
 			$card['edit_url'] = '';
 		}
 		$path         = (string) wp_parse_url( (string) $card['page_url'], PHP_URL_PATH );
@@ -414,15 +440,22 @@ final class Rest {
 			// WHICH doorless case this is, so the card can instruct instead of
 			// shrug — and only where the instruction is true. The homepage's
 			// title really is the site title + tagline (that is what core
-			// prints for the front page); an archive or a gone permalink has
-			// no such single lever, and naming one would be a lie.
-			$is_home          = self::is_home_path( $card['path'] );
-			$card['doorless'] = $is_home ? 'home' : 'generic';
-			if ( $is_home ) {
-				// A name, not a bare "/": this is the one unmapped page whose
-				// identity the plugin actually knows.
-				$card['title']       = __( 'Homepage', 'agentimus' );
+			// prints for the front page). A term archive is built from the
+			// posts that carry the term, and its title from the term's name —
+			// so its door is the term's edit screen. A gone permalink or a
+			// date archive has no such lever, and naming one would be a lie.
+			$term = Pages::term( (string) $card['page_url'] );
+			if ( Pages::is_home_path( $card['path'] ) ) {
+				$card['doorless']    = 'home';
 				$card['general_url'] = admin_url( 'options-general.php' );
+			} elseif ( $term ) {
+				$tax                = get_taxonomy( $term->taxonomy );
+				$card['doorless']   = 'term';
+				$card['term_label'] = $tax && ! empty( $tax->labels->singular_name ) ? (string) $tax->labels->singular_name : (string) $term->taxonomy;
+				$card['term_name']  = html_entity_decode( (string) $term->name, ENT_QUOTES, 'UTF-8' );
+				$card['term_url']   = Pages::term_edit_url( (string) $card['page_url'] );
+			} else {
+				$card['doorless'] = 'generic';
 			}
 		}
 		unset( $card['all_queries'] ); // Counted in `counts`; the wire carries only what renders.

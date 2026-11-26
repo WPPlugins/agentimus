@@ -45,9 +45,6 @@ final class Findings {
 	/** Evidence chips shown per finding before the rest are counted. */
 	const MAX_EVIDENCE = 4;
 
-	/** @var array<int,string>|null Memoized dismissed ids. */
-	private $dismissed = null;
-
 	/** A decision only the owner can make, or a live trust problem. */
 	const URGENT = 'urgent';
 
@@ -82,11 +79,22 @@ final class Findings {
 	 * lost. Change these numbers to change the front door's opinion.
 	 */
 	const WEIGHTS = array(
+		// ⭐ ABOVE config_gap. A setup gap is something the owner can fix here in
+		// a minute; the edge turning an assistant away is a live trust problem
+		// they can only fix in somebody else's dashboard, and until they do, none
+		// of the work below it reaches the assistant it was written for.
+		'edge_conflict'  => 95,
 		'config_gap'     => 90,
 		'near_page_one'  => 70,
 		'content_issues' => 60,
 		'seen_not_chosen' => 50,
 		'never_measured' => 20,
+		'edge_unenforced' => 18,
+		// A demoted blocking warn: the edge is stopping an impersonation
+		// campaign, not the operator ({@see Cloudflare\SpoofCheck}). Below the
+		// training notice — that one at least has a lever to pull; this one
+		// asks nothing of the owner at all.
+		'edge_impostors'  => 16,
 		// The waiting pair sort last among themselves; the tier, not the weight,
 		// is what puts them in their own band at the foot of the screen.
 		'near_page_one_waiting'   => 15,
@@ -134,6 +142,7 @@ final class Findings {
 			'content_issues'  => 'content_issues',
 			'config_gap'      => 'config_gaps',
 			'never_measured'  => 'never_measured',
+			'edge_conflicts'  => 'edge_conflicts',
 		);
 
 		foreach ( $sources as $id => $method ) {
@@ -174,20 +183,6 @@ final class Findings {
 		usort( $open, $by_weight );
 		usort( $waiting, $by_weight );
 
-		// ⛔ HIDDEN ONES COME OUT FIRST, and only the tier that may be hidden.
-		// A dismissible urgent finding is a way to bury a live trust problem, so
-		// LATER — "worth knowing, costs nothing today" — is the only tier this
-		// applies to. That is not a convention, it is the definition of the tier.
-		$hidden = array();
-		$keep   = array();
-		foreach ( $open as $row ) {
-			if ( self::LATER === $row['tier'] && in_array( (string) $row['id'], $this->dismissed_ids(), true ) ) {
-				$hidden[] = $row;
-				continue;
-			}
-			$keep[] = $row;
-		}
-		$open  = $keep;
 		$found = array_merge( array_slice( $open, 0, self::MAX ), $waiting );
 
 		$counts = array( self::URGENT => 0, self::WORTH => 0, self::LATER => 0, self::WAITING => 0 );
@@ -214,13 +209,6 @@ final class Findings {
 			'clear'    => $this->clear_lines(),
 			'failed'   => $failed,
 			'counts'   => $counts,
-			// ⭐ NEVER A HIDDEN LEDGER. The rows the owner put away travel WITH
-			// the ones they kept, so the screen can carry a visible count and
-			// hand any of them back. The same rule the set-aside list already
-			// follows: a plugin that quietly stops mentioning something has
-			// stopped being trustworthy about everything else it does not
-			// mention either.
-			'hidden'   => array_values( $hidden ),
 		);
 
 		/**
@@ -286,19 +274,6 @@ final class Findings {
 			implode( ', ', $names ),
 			$last
 		);
-	}
-
-	/**
-	 * Findings the owner has put away.
-	 *
-	 * @return array<int,string>
-	 */
-	private function dismissed_ids() {
-		if ( null === $this->dismissed ) {
-			$raw             = (array) $this->settings->get( 'findings_dismissed', array() );
-			$this->dismissed = array_values( array_filter( array_map( 'sanitize_key', array_map( 'strval', $raw ) ) ) );
-		}
-		return $this->dismissed;
 	}
 
 	/**
@@ -415,22 +390,24 @@ final class Findings {
 			return array();
 		}
 
-		$split = $this->partition( $pages );
-		$capped = $this->cap_note( isset( $group['counts']['almost'] ) ? $group['counts']['almost'] : 0, count( $pages ) );
-		$out    = array();
+		$split   = $this->partition( $pages );
+		$todo    = $split['todo'];
+		$waiting = $split['waiting'];
+		$capped  = $this->cap_note( isset( $group['counts']['almost'] ) ? $group['counts']['almost'] : 0, count( $pages ) );
+		$out     = array();
 
-		if ( $split['todo'] ) {
-			$todo    = $split['todo'];
+		if ( $todo ) {
 			$n       = count( $todo );
 			$queries = 0;
 			$shown   = 0;
 			$clicks  = 0;
+			// The PAGE totals, not a sum over `queries`: a card lists only its top
+			// three searches, so summing those read "6 searches · 228 shown" over
+			// two heera.it pages with 34 searches and 576 impressions.
 			foreach ( $todo as $page ) {
-				foreach ( (array) ( isset( $page['queries'] ) ? $page['queries'] : array() ) as $q ) {
-					++$queries;
-					$shown  += (int) ( isset( $q['impressions'] ) ? $q['impressions'] : 0 );
-					$clicks += (int) ( isset( $q['clicks'] ) ? $q['clicks'] : 0 );
-				}
+				$queries += (int) ( isset( $page['searches'] ) ? $page['searches'] : 0 );
+				$shown   += (int) ( isset( $page['impressions'] ) ? $page['impressions'] : 0 );
+				$clicks  += (int) ( isset( $page['clicks'] ) ? $page['clicks'] : 0 );
 			}
 
 			$out[] = $this->row(
@@ -463,31 +440,25 @@ final class Findings {
 					'performance',
 					'ar-group-search'
 				),
-				array_merge(
-					array(
-						__( 'Use the words people typed in the title they see.', 'agentimus' ),
-						__( 'Answer the question directly in one paragraph.', 'agentimus' ),
-					),
-					$capped
-				)
+				array_merge( $this->near_points( $todo ), $capped )
 			);
 		}
 
-		if ( $split['waiting'] ) {
+		if ( $waiting ) {
 			$out[] = $this->waiting_row(
 				'near_page_one_waiting',
 				Search\Opportunities::KIND_NEAR,
 				(string) ( isset( $group['source'] ) ? $group['source'] : '' ),
-				$split['waiting'],
+				$waiting,
 				sprintf(
 					/* translators: %d: how many pages are finished and awaiting a report. */
 					_n(
 						'%d page is waiting on Google',
 						'%d pages are waiting on Google',
-						count( $split['waiting'] ),
+						count( $waiting ),
 						'agentimus'
 					),
-					count( $split['waiting'] )
+					count( $waiting )
 				),
 				__( 'Answered, titled and linked — there is no edit left to make.', 'agentimus' ),
 				array_merge(
@@ -506,8 +477,15 @@ final class Findings {
 	/**
 	 * Searches that several pages are splitting. The engine sends one search
 	 * to one page at a time, so competing pages take turns — and every turn a
-	 * weaker page takes is a click the strong one loses. One row per split,
-	 * heaviest first, capped so the list names the worst rather than all.
+	 * weaker page takes is a click the strong one loses. One row per SET OF
+	 * PAGES, heaviest first, capped so the list names the worst rather than all.
+	 *
+	 * ⭐ Grouped by the pages, not the search. On heera.it (2026-11-26) the same
+	 * two pages split "winter perfume" and "winter perfumes", and the front door
+	 * showed two identical rows with one fix. The detector still never merges
+	 * word forms ({@see Search\Collisions::build()}): each search listed here
+	 * was reported by the engine on its own, and the row only says the same
+	 * pages are behind them.
 	 *
 	 * @return array<int,array>
 	 */
@@ -519,36 +497,56 @@ final class Findings {
 		}
 
 		$out = array();
-		foreach ( array_slice( $collisions, 0, 3 ) as $i => $collision ) {
-			$n     = count( (array) $collision['pages'] );
+		foreach ( array_slice( self::group_splits( $collisions ), 0, 3 ) as $i => $split ) {
+			$n        = $split['pages'];
+			$searches = $split['searches'];
+			$evidence = array();
+			foreach ( $searches as $collision ) {
+				$evidence[] = sprintf(
+					/* translators: 1: the search query, 2: formatted impression count, 3: formatted click count. */
+					__( '"%1$s" · %2$s shown · %3$s clicks', 'agentimus' ),
+					(string) $collision['query'],
+					number_format_i18n( (int) $collision['shown'] ),
+					number_format_i18n( (int) $collision['clicks'] )
+				);
+			}
+			// The position chip always shows, so the searches get what is left
+			// of the cap — and "+N more" takes a slot of its own when needed.
+			if ( count( $evidence ) > self::MAX_EVIDENCE - 1 ) {
+				$evidence = array_slice( $evidence, 0, self::MAX_EVIDENCE - 2 );
+			}
+			if ( count( $searches ) > count( $evidence ) ) {
+				/* translators: %d: how many further searches the same pages split. */
+				$evidence[] = sprintf( __( '+%d more', 'agentimus' ), count( $searches ) - count( $evidence ) );
+			}
+			$evidence[] = sprintf(
+				/* translators: 1: best average position, 2: worst average position. */
+				__( 'best position #%1$s · worst #%2$s', 'agentimus' ),
+				number_format_i18n( $split['best'], 1 ),
+				number_format_i18n( $split['worst'], 1 )
+			);
+
 			$out[] = $this->row(
 				'split_search_' . $i,
 				self::WORTH,
-				sprintf(
-					/* translators: %d: how many pages appear for the same search. */
-					__( '%d pages are splitting one search', 'agentimus' ),
-					$n
-				),
+				1 === count( $searches )
+					? sprintf(
+						/* translators: %d: how many pages appear for the same search. */
+						__( '%d pages are splitting one search', 'agentimus' ),
+						$n
+					)
+					: sprintf(
+						/* translators: 1: how many pages, 2: how many searches they split. */
+						__( '%1$d pages are splitting %2$d searches', 'agentimus' ),
+						$n,
+						count( $searches )
+					),
 				// ⛔ NOT "none of them wins the click" — the card this row opens
 				// crowns a winner, by clicks then position, and states the rule.
 				// A front door contradicting the screen behind it teaches an
 				// owner to trust neither.
 				__( 'The engine shows one of them at a time, so they take turns — and the weaker turns cost clicks.', 'agentimus' ),
-				array(
-					sprintf(
-						/* translators: 1: the search query, 2: formatted impression count, 3: formatted click count. */
-						__( '"%1$s" · %2$s shown · %3$s clicks', 'agentimus' ),
-						(string) $collision['query'],
-						number_format_i18n( (int) $collision['shown'] ),
-						number_format_i18n( (int) $collision['clicks'] )
-					),
-					sprintf(
-						/* translators: 1: best average position, 2: worst average position. */
-						__( 'best position #%1$s · worst #%2$s', 'agentimus' ),
-						number_format_i18n( $collision['best'], 1 ),
-						number_format_i18n( $collision['worst'], 1 )
-					),
-				),
+				$evidence,
 				$this->go(
 					sprintf(
 						/* translators: %d: how many pages compete for the search. */
@@ -569,6 +567,39 @@ final class Findings {
 	}
 
 	/**
+	 * Collisions grouped by the exact set of competing pages, in the order the
+	 * heaviest search of each set first appears (the detector ranks heaviest
+	 * first, so the ranking survives). A set is keyed by page URL; two sets that
+	 * share only some pages stay apart, because their fix is not the same.
+	 *
+	 * @param array $collisions {@see Search\Collisions::build()} rows.
+	 * @return array<int,array{pages:int,best:float,worst:float,searches:array}>
+	 */
+	private static function group_splits( array $collisions ) {
+		$sets = array();
+		foreach ( $collisions as $collision ) {
+			$urls = array();
+			foreach ( (array) $collision['pages'] as $page ) {
+				$urls[] = isset( $page['url'] ) ? (string) $page['url'] : '';
+			}
+			sort( $urls );
+			$key = implode( "\n", $urls );
+			if ( ! isset( $sets[ $key ] ) ) {
+				$sets[ $key ] = array(
+					'pages'    => count( $urls ),
+					'best'     => (float) $collision['best'],
+					'worst'    => (float) $collision['worst'],
+					'searches' => array(),
+				);
+			}
+			$sets[ $key ]['best']       = min( $sets[ $key ]['best'], (float) $collision['best'] );
+			$sets[ $key ]['worst']      = max( $sets[ $key ]['worst'], (float) $collision['worst'] );
+			$sets[ $key ]['searches'][] = $collision;
+		}
+		return array_values( $sets );
+	}
+
+	/**
 	 * Pages already on page one that people scroll past — judged against this
 	 * site's own median click rate, never an industry benchmark.
 	 *
@@ -583,7 +614,7 @@ final class Findings {
 
 		$split = $this->partition( $pages );
 		$capped = $this->cap_note( isset( $group['counts']['seen'] ) ? $group['counts']['seen'] : 0, count( $pages ) );
-		$out    = array();
+		$out     = array();
 
 		if ( $split['todo'] ) {
 			$n        = count( $split['todo'] );
@@ -656,6 +687,72 @@ final class Findings {
 		}
 
 		return $out;
+	}
+
+	/**
+	 * What the near-page-one pages still owe, by name and count.
+	 *
+	 * ⛔ The fixed pair this replaced — "use the words in the title, answer in
+	 * one paragraph" — was read on heera.it over two pages that had done both
+	 * and lacked only a link from another post: advice for finished work, and
+	 * the one edit left never named. Each card now says what is missing
+	 * ({@see Search\Standing::near_gaps()}); this counts it.
+	 *
+	 * A card the check could not read (`missing` null) keeps the general advice,
+	 * since nothing is known about which part it lacks.
+	 *
+	 * @param array $todo The cards still asking for work.
+	 * @return string[]
+	 */
+	private function near_points( array $todo ) {
+		$count   = array(
+			Search\Standing::GAP_ANSWER => 0,
+			Search\Standing::GAP_TITLE  => 0,
+			Search\Standing::GAP_LINK   => 0,
+		);
+		$unknown = false;
+		foreach ( $todo as $page ) {
+			if ( ! isset( $page['missing'] ) || ! is_array( $page['missing'] ) ) {
+				$unknown = true;
+				continue;
+			}
+			foreach ( $page['missing'] as $gap ) {
+				if ( isset( $count[ $gap ] ) ) {
+					++$count[ $gap ];
+				}
+			}
+		}
+
+		$points = array();
+		if ( $count[ Search\Standing::GAP_TITLE ] ) {
+			$n        = $count[ Search\Standing::GAP_TITLE ];
+			$points[] = sprintf(
+				/* translators: %d: how many pages lack searched words in their title. */
+				_n( '%d is missing searched words from the title people see.', '%d are missing searched words from the title people see.', $n, 'agentimus' ),
+				$n
+			);
+		}
+		if ( $count[ Search\Standing::GAP_ANSWER ] ) {
+			$n        = $count[ Search\Standing::GAP_ANSWER ];
+			$points[] = sprintf(
+				/* translators: %d: how many pages do not answer their search in one paragraph. */
+				_n( '%d does not answer its search in one paragraph yet.', '%d do not answer their search in one paragraph yet.', $n, 'agentimus' ),
+				$n
+			);
+		}
+		if ( $count[ Search\Standing::GAP_LINK ] ) {
+			$n        = $count[ Search\Standing::GAP_LINK ];
+			$points[] = sprintf(
+				/* translators: %d: how many pages no other post links to. */
+				_n( '%d has no link from your other posts — link to it from a related one.', '%d have no link from your other posts — link to each from a related one.', $n, 'agentimus' ),
+				$n
+			);
+		}
+		if ( $unknown || ! $points ) {
+			$points[] = __( 'Use the words people typed in the title they see.', 'agentimus' );
+			$points[] = __( 'Answer the question directly in one paragraph.', 'agentimus' );
+		}
+		return $points;
 	}
 
 	/**
@@ -755,8 +852,11 @@ final class Findings {
 			// that has been running for weeks.
 			$evidence[] = $since > 0
 				? sprintf(
+					// ⛔ Says what it dates. A bare "· since" under "waiting on
+					// Google" read as waiting since then, for pages whose last edit
+					// went in that same day (heera.it, 1.53.2).
 					/* translators: 1: page title, 2: the date it joined the worklist. */
-					__( '%1$s · since %2$s', 'agentimus' ),
+					__( '%1$s · on the list since %2$s', 'agentimus' ),
 					$name,
 					date_i18n( (string) get_option( 'date_format' ), $since )
 				)
@@ -818,8 +918,8 @@ final class Findings {
 				}
 			}
 			$title = $id > 0
-				? html_entity_decode( wp_strip_all_tags( (string) get_the_title( $id ) ), ENT_QUOTES, 'UTF-8' )
-				: (string) wp_parse_url( (string) $win['page_url'], PHP_URL_PATH );
+				? Worklist::decode_title( get_the_title( $id ) )
+				: Search\Pages::title( 0, (string) $win['page_url'] );
 			if ( '' === trim( $title ) ) {
 				continue; // A win we cannot name is not a win anyone can read.
 			}
@@ -1222,7 +1322,7 @@ final class Findings {
 				self::LATER,
 				__( 'You have never measured whether AI assistants cite you', 'agentimus' ),
 				__( 'The one reading that says whether any of this worked.', 'agentimus' ),
-				array( __( 'Cited · no reading yet', 'agentimus' ) ),
+				array( __( 'Mentioned · no reading yet', 'agentimus' ) ),
 				$this->go( __( 'Set up citation checks', 'agentimus' ), 'visibility', 'settings' ),
 				array(
 					__( 'Everything else here is about being READY to be cited.', 'agentimus' ),
@@ -1238,6 +1338,143 @@ final class Findings {
 	 *
 	 * @return array<int,string>
 	 */
+	/**
+	 * What the EDGE is doing to AI crawlers, when that contradicts what the owner
+	 * declared — the conflicts the "At Cloudflare" panel already detects.
+	 *
+	 * ⛔⛔ WHY THIS IS A FINDING AT ALL. These lived only on the Request Log, so
+	 * an owner learned about them by walking onto that screen — his catch,
+	 * 2026-08-28, after Cloudflare had been turning away 95% of OpenAI's crawler
+	 * for two days and letting training crawlers through for weeks, while the
+	 * front door said nothing needed attention. Findings exists precisely because
+	 * "each is correct and each lives on its own screen"; this was the sixth
+	 * orphan.
+	 *
+	 * ⚠️ The review queue is deliberately NOT a source here — his call — because
+	 * the nav bell already carries its count, and a row on the front door was the
+	 * same information twice. That reasoning is exactly why these belong: they
+	 * have no counter anywhere.
+	 *
+	 * ⭐ COLLAPSED CARDS STILL COUNT — his reversal, 2026-08-29, superseding the
+	 * first cut's "visible conflicts only". A pin on the Request Log can no
+	 * longer be hidden at all, only FOLDED to a slim one-line row (the stored
+	 * "dismissed" ids now mean collapsed): folding tidies that screen, it does
+	 * not end the conflict, and a finding that vanished with the card let one
+	 * screen's tidiness silently clear the front door's most urgent row. Only
+	 * the edge changing (or the site's own policy changing) ends these — the
+	 * same rule the Integrations warnings ledger has always stated for itself.
+	 * Collapsed or open, this row's "See what the edge did" lands on the card.
+	 *
+	 * Safe on an admin page load, which is this class's rule: Summary reads the
+	 * stored hourly rows and stored settings, Conflicts::detect() is pure, and
+	 * the only write is a first-seen stamp that fires when the set of live
+	 * conflicts changes.
+	 *
+	 * @return array<int,array>
+	 */
+	private function edge_conflicts() {
+		if ( ! class_exists( '\\Agentimus\\Cloudflare\\Settings' ) ) {
+			return array();
+		}
+		$store = new Cloudflare\Settings();
+		if ( ! $store->connected() ) {
+			return array(); // No zone connected: the edge is not ours to report on.
+		}
+
+		$summary = Cloudflare\Summary::build( $store, $this->settings, 7 );
+		$rows    = array();
+		// Open pins first, then the collapsed ones — one list, because a fold
+		// changes how the log DRAWS a conflict, never whether it is happening.
+		$active  = array_merge(
+			(array) ( isset( $summary['conflicts'] ) ? $summary['conflicts'] : array() ),
+			(array) ( isset( $summary['hiddenConflicts'] ) ? $summary['hiddenConflicts'] : array() )
+		);
+		foreach ( $active as $c ) {
+			if ( ! is_array( $c ) || empty( $c['title'] ) ) {
+				continue;
+			}
+			$warn   = 'warn' === (string) ( isset( $c['level'] ) ? $c['level'] : '' );
+			$counts = (array) ( isset( $c['counts'] ) ? $c['counts'] : array() );
+			// ⛔ AN INFO CONFLICT IS NOT ALWAYS THE TRAINING NOTICE. This branch
+			// was written when it was, and the day the spoof check first demoted a
+			// blocking warn ({@see Cloudflare\SpoofCheck}), the impostor row came
+			// out wearing "you asked AI companies not to train" — the training
+			// notice's copy under an impersonation title, on his live site. The
+			// kind is in the id, not the level.
+			$impostor = ! $warn && 0 === strpos( (string) ( isset( $c['id'] ) ? $c['id'] : '' ), 'edge-blocks-' );
+
+			// ⭐ The evidence chip carries the two things the card's prose spends a
+			// paragraph on: how much, and since when.
+			$evidence = array();
+			if ( $warn && isset( $counts['blocked'], $counts['requests'] ) ) {
+				$evidence[] = sprintf(
+					/* translators: 1: requests turned away, 2: requests attempted. */
+					__( '%1$s of %2$s turned away', 'agentimus' ),
+					number_format_i18n( (int) $counts['blocked'] ),
+					number_format_i18n( (int) $counts['requests'] )
+				);
+			} elseif ( $impostor && ! empty( $c['checked']['spoofed'] ) ) {
+				// ⛔ REQUESTS, NOT IMPOSTORS. `spoofed` counts blocked requests
+				// proven to come from outside the operator's addresses — a handful
+				// of machines can send hundreds. On heera.it (2026-09-23) the old
+				// chip called one request "1 … impostors": wrong in number and noun.
+				$evidence[] = sprintf(
+					/* translators: %s: how many blocked requests were proven to come from someone else. */
+					_n( '%s request proven fake', '%s requests proven fake', (int) $c['checked']['spoofed'], 'agentimus' ),
+					number_format_i18n( (int) $c['checked']['spoofed'] )
+				);
+			} elseif ( ! $impostor && ! empty( $counts['passed'] ) ) {
+				$evidence[] = sprintf(
+					/* translators: %s: requests let through. */
+					__( '%s let through', 'agentimus' ),
+					number_format_i18n( (int) $counts['passed'] )
+				);
+			}
+			// ⛔ Built ONCE, by Summary — the date AND the word in front of it.
+			// Two renderings of one timestamp is how the card and this row ended up
+			// naming different days; two wordings would be how they end up making
+			// different claims about the same fact.
+			$since_text = (string) ( isset( $c['sinceText'] ) ? $c['sinceText'] : '' );
+			if ( '' !== $since_text ) {
+				$evidence[] = $since_text;
+			}
+
+			$action = $this->go( __( 'See what the edge did', 'agentimus' ), 'log', '', 'ar-edge-pins' );
+			if ( $warn ) {
+				$id     = 'edge_conflict';
+				$why    = __( 'Your site welcomes AI reading, but your CDN is turning it away before the request reaches you.', 'agentimus' );
+				$points = array(
+					__( 'Only you can settle this, and only at Cloudflare.', 'agentimus' ),
+					__( 'Allowing it there, or accepting that they cannot read the site, both end it.', 'agentimus' ),
+				);
+			} elseif ( $impostor ) {
+				$id     = 'edge_impostors';
+				$why    = __( 'What the edge is blocking only wears that company’s name — none of the checked traffic came from the company’s own addresses.', 'agentimus' );
+				$points = array(
+					__( 'Nothing needs allowing — the real crawler is not being kept out.', 'agentimus' ),
+					__( 'If verified traffic starts being refused, this becomes a warning again by itself.', 'agentimus' ),
+				);
+			} else {
+				$id     = 'edge_unenforced';
+				$why    = __( 'You asked AI companies not to train on your content. Your CDN is the only thing that can enforce it, and it is not.', 'agentimus' );
+				$points = array(
+					__( 'Nothing is broken — a wish you expressed is simply not being enforced.', 'agentimus' ),
+					__( 'Polite crawlers obey the request; the rest ignore it.', 'agentimus' ),
+				);
+			}
+			$rows[] = $this->row(
+				$id,
+				$warn ? self::URGENT : self::LATER,
+				(string) $c['title'],
+				$why,
+				$evidence,
+				$action,
+				$points
+			);
+		}
+		return $rows;
+	}
+
 	private function clear_lines() {
 		$lines = array();
 		try {
@@ -1259,9 +1496,21 @@ final class Findings {
 				}
 			}
 			if ( $total > 0 && $pass === $total ) {
+				// ⛔⛔ IT CLAIMS ONLY WHAT IT MEASURED. This used to read "Nothing is
+				// blocking AI assistants — all N setup checks pass", and on his site
+				// on 2026-08-28 that sentence sat on the front door while Cloudflare
+				// turned away 3,289 of 3,466 requests from OpenAI's crawler. Every
+				// setup check really did pass: the configuration was perfect and the
+				// assistant still got an error, because what blocks an assistant is
+				// not only what this plugin configures. A clear line that a card two
+				// screens away can contradict is worth less than one that never
+				// overstates — and a false all-clear is worse than no line at all,
+				// because it stops the owner looking. The edge conflict now arrives
+				// as an urgent finding directly above this ({@see edge_conflicts}),
+				// so the bad news has a place to be said properly.
 				$lines[] = sprintf(
 					/* translators: %s: number of configuration checks, all passing. */
-					__( 'Nothing is blocking AI assistants — all %s setup checks pass.', 'agentimus' ),
+					__( 'All %s setup checks pass.', 'agentimus' ),
 					number_format_i18n( $total )
 				);
 			}

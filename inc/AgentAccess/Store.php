@@ -100,12 +100,17 @@ final class Store {
 	 * @param string|null $kind   Optional kind filter.
 	 * @param string|int  $before Cursor: a "last_at~id" pair; return rows ordered strictly BELOW it
 	 *                            ('' or 0 = first page).
+	 * @param int         $offset Numbered-pager jump: rows to skip from the top. An explicit
+	 *                            offset wins over the cursor — "page 7" is an address no cursor
+	 *                            can express — and page drift under live inserts is the accepted
+	 *                            price, exactly as on every numbered admin list.
 	 * @return array{events:array[],hasMore:bool,cursor:string|null}
 	 */
-	public static function page( $limit = self::DEFAULT_LIMIT, $kind = null, $before = 0 ) {
+	public static function page( $limit = self::DEFAULT_LIMIT, $kind = null, $before = 0, $offset = 0 ) {
 		global $wpdb;
 		$table  = self::name();
 		$limit  = max( 1, min( 500, (int) $limit ) );
+		$offset = max( 0, (int) $offset );
 
 		$where  = array();
 		$params = array();
@@ -113,7 +118,7 @@ final class Store {
 			$where[]  = 'kind = %s';
 			$params[] = (string) $kind;
 		}
-		$cursor = self::parse_cursor( $before );
+		$cursor = ( 0 === $offset ) ? self::parse_cursor( $before ) : null;
 		if ( null !== $cursor ) {
 			$where[]  = '(last_at < %s OR (last_at = %s AND id < %d))';
 			$params[] = $cursor['at'];
@@ -128,6 +133,10 @@ final class Store {
 		// second COUNT query.
 		$sql     .= ' ORDER BY last_at DESC, id DESC LIMIT %d';
 		$params[] = $limit + 1;
+		if ( $offset > 0 ) {
+			$sql     .= ' OFFSET %d';
+			$params[] = $offset;
+		}
 
 		// phpcs:disable WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is our own prefix-derived name; every value is bound via prepare().
 		$rows = $wpdb->get_results( $wpdb->prepare( $sql, $params ), ARRAY_A );
@@ -276,6 +285,24 @@ final class Store {
 		global $wpdb;
 		$table = self::name();
 		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM $table WHERE last_at >= %s AND last_at < %s", $from, $to ) ); // phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is our own prefix-derived table name; every value is bound via prepare().
+	}
+
+	/**
+	 * The events last-active in a half-open GMT window [$from, $to), newest
+	 * first — the same rows {@see count_active_between()} counts, so a report
+	 * that names a few of them can never name one its count left out.
+	 *
+	 * @param string $from  GMT datetime, inclusive.
+	 * @param string $to    GMT datetime, exclusive.
+	 * @param int    $limit Rows to return.
+	 * @return array[] Shaped rows (see Events::shape).
+	 */
+	public static function latest_active_between( $from, $to, $limit = 3 ) {
+		global $wpdb;
+		$table = self::name();
+		$limit = max( 1, min( 50, (int) $limit ) );
+		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM $table WHERE last_at >= %s AND last_at < %s ORDER BY last_at DESC, id DESC LIMIT %d", $from, $to, $limit ), ARRAY_A ); // phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is our own prefix-derived table name; every value is bound via prepare().
+		return array_map( array( Events::class, 'shape' ), (array) $rows );
 	}
 
 	/**

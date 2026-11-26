@@ -6,7 +6,10 @@
  * needs no vendor SDK and stays as light as the free core.
  *
  * A query() returns a normalized array:
- *   [ 'text' => string, 'citations' => string[], 'error' => string ]
+ *   [ 'text' => string, 'citations' => array[], 'error' => string ]
+ * where each citation is a { url, label } record — see {@see \Agentimus\Visibility\Sources}
+ * for why a bare URL is not enough (Gemini's URL is Google's redirector, and the
+ * site that was actually read is only ever named in the label).
  * On success `error` is '' and `text` holds the model's answer; on failure `text`
  * is '' and `error` explains why.
  *
@@ -26,6 +29,8 @@
  */
 
 namespace Agentimus\Visibility\Providers;
+
+use Agentimus\Visibility\Sources;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -93,7 +98,8 @@ abstract class Provider {
 	 * @param array  $body    Body to JSON-encode.
 	 * @param int    $timeout Per-request timeout (seconds). Defaults to the plain
 	 *                        TIMEOUT; pass WEB_TIMEOUT for a live web-search call.
-	 * @return array { json?: array, error?: string }
+	 * @return array { json?: array, error?: string, status?: int } — `status` is the
+	 *               HTTP code of a refused call (absent when the call never got one).
 	 */
 	protected function post_json( $url, array $headers, array $body, $timeout = self::TIMEOUT ) {
 		$args = array(
@@ -127,13 +133,13 @@ abstract class Provider {
 			$json = json_decode( $raw, true );
 
 			if ( $code < 200 || $code >= 300 ) {
-				return array( 'error' => $this->error_from( $json, $code ) );
+				return array( 'error' => $this->error_from( $json, $code ), 'status' => $code );
 			}
 			return array( 'json' => is_array( $json ) ? $json : array() );
 		}
 
 		// Unreachable in normal flow (the retry path returns above); a safety net.
-		return array( 'error' => __( 'Rate limited by the provider. Please try again shortly.', 'agentimus' ) );
+		return array( 'error' => __( 'Rate limited by the provider. Please try again shortly.', 'agentimus' ), 'status' => 429 );
 	}
 
 	/**
@@ -184,16 +190,18 @@ abstract class Provider {
 	}
 
 	/**
-	 * A normalized success result.
+	 * A normalized success result. Citations arrive either way — a bare URL from
+	 * an engine that hands back real addresses, a { url, label } record from one
+	 * that wraps them — and leave in the single shape everything downstream reads.
 	 *
-	 * @param string   $text      Answer text.
-	 * @param string[] $citations Cited URLs.
+	 * @param string $text      Answer text.
+	 * @param array  $citations Cited sources: URL strings and/or { url, label } records.
 	 * @return array
 	 */
 	protected function ok( $text, array $citations = array() ) {
 		return array(
 			'text'      => (string) $text,
-			'citations' => array_values( array_filter( array_map( 'strval', $citations ) ) ),
+			'citations' => Sources::normalize( $citations ),
 			'error'     => '',
 		);
 	}
@@ -208,9 +216,9 @@ abstract class Provider {
 	 * An empty answer WITH the right shape (e.g. a safety refusal) is a legitimate
 	 * "not mentioned" and passes through untouched.
 	 *
-	 * @param string   $text      Extracted answer text.
-	 * @param string[] $citations Extracted cited URLs.
-	 * @param bool     $shaped    Whether the expected answer container was present.
+	 * @param string $text      Extracted answer text.
+	 * @param array  $citations Extracted cited sources.
+	 * @param bool   $shaped    Whether the expected answer container was present.
 	 * @return array { text, citations, error }
 	 */
 	protected function answer( $text, array $citations, $shaped ) {
@@ -224,13 +232,27 @@ abstract class Provider {
 	 * A normalized error result.
 	 *
 	 * @param string $message Error message.
+	 * @param int    $status  HTTP status of the refusal, 0 when there was none.
 	 * @return array
 	 */
-	protected function fail( $message ) {
+	protected function fail( $message, $status = 0 ) {
 		return array(
 			'text'      => '',
 			'citations' => array(),
 			'error'     => (string) $message,
+			'status'    => (int) $status,
 		);
+	}
+
+	/**
+	 * Whether a failed result is the engine refusing this key for now — a wrong
+	 * or revoked key (401/403) or a spent quota (429, after the one Retry-After
+	 * wait). Every later question in the run would get the same answer.
+	 *
+	 * @param array $result A query() result.
+	 * @return bool
+	 */
+	public static function refused( array $result ) {
+		return in_array( (int) ( $result['status'] ?? 0 ), array( 401, 403, 429 ), true );
 	}
 }

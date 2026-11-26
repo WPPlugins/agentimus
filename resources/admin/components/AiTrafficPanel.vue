@@ -56,8 +56,11 @@ export default {
       fetchError: '',
       // What the user is editing. Applied to the server only on Filter / Enter / Clear —
       // typing a path prefix should not fire a query per keystroke.
-      filters: { from: '', to: '', source: '', path: '' },
-      applied: { from: '', to: '', source: '', path: '' },
+      // ⭐ `source` is a LIST, matching the request log's filters — same
+      // component, same meaning of "several" (Repository::as_list on the server).
+      // `path` stays single: it is a prefix match, not a set.
+      filters: { from: '', to: '', source: [], path: '' },
+      applied: { from: '', to: '', source: [], path: '' },
       // The open day in the By-Day strip, as an index into strip; -1 = closed.
       // The same modal contract every chart in the app keeps (Bing's bars).
       selectedDay: -1,
@@ -188,6 +191,27 @@ export default {
       if (!this.gaOn) return 0;
       return Math.max(0, this.ga.users - this.ga.newUsers);
     },
+    // "1.3" — why visits outnumber people, as a number beside the visits.
+    // One decimal, and a whole number shown bare ("1", never "1.0").
+    visitsPerPerson() {
+      const ga = this.ga || {};
+      if (!ga.users || !ga.sessions) return '';
+      return String(Math.round((ga.sessions / ga.users) * 10) / 10);
+    },
+    // The analytics cards' tag. "Last 30 days" is only true of a fresh
+    // snapshot: an old one names the days it actually covers, or wpftest's
+    // July test numbers read as this month's under a "Last 30 days" tag.
+    gaTag() {
+      const ga = this.ga || {};
+      if (ga.stale && ga.start && ga.end) {
+        return `${this.dateLabel(ga.start)} – ${this.dateLabel(ga.end)}`;
+      }
+      return `Last ${this.audience.window} days`;
+    },
+    gaFetched() {
+      const at = (this.ga && this.ga.fetched) || 0;
+      return at ? formatDate(new Date(at * 1000)) : '';
+    },
     range() {
       return (this.report && this.report.range) || { from: '', to: '', floor: '' };
     },
@@ -283,7 +307,7 @@ export default {
     // Filter press. `isDefault` is the server's own answer to "is this still the default
     // window?" — without it we'd offer to Clear a filter nobody set.
     hasFilters() {
-      return !!this.applied.source || !!this.applied.path || (!!this.report && !this.range.isDefault);
+      return this.applied.source.length > 0 || !!this.applied.path || (!!this.report && !this.range.isDefault);
     },
     // Says what the cards actually cover, since the range is no longer always "last 30 days".
     rangeLabel() {
@@ -295,7 +319,11 @@ export default {
     // What narrows the report right now, in the words the user chose.
     filterSummary() {
       const bits = [];
-      if (this.applied.source) bits.push(this.applied.source);
+      // Names them while the list is short enough to read, then counts. Same
+      // judgement the picker's own trigger makes.
+      if (this.applied.source.length) {
+        bits.push(this.applied.source.length > 2 ? `${this.applied.source.length} assistants` : this.applied.source.join(' + '));
+      }
       if (this.applied.path) bits.push(`pages under ${this.applied.path}`);
       return bits.join(' · ');
     },
@@ -332,7 +360,12 @@ export default {
     preset(p) {
       if (!p) return;
       const { seq, ...keys } = p;
-      this.filters = { from: '', to: '', source: '', path: '', ...keys };
+      // Normalised like the request log's: a linking screen writes `source: 'ChatGPT'`
+      // and the picker expects a list.
+      if (undefined !== keys.source && !Array.isArray(keys.source)) {
+        keys.source = keys.source ? [keys.source] : [];
+      }
+      this.filters = { from: '', to: '', source: [], path: '', ...keys };
       this.apply();
     },
     logUnknown() {
@@ -362,7 +395,7 @@ export default {
       this.dayCache = {};
       try {
         const params = {};
-        Object.entries(this.applied).forEach(([k, v]) => { if (v) params[k] = v; });
+        Object.entries(this.applied).forEach(([k, v]) => { if (Array.isArray(v) ? v.length : v) params[k] = v; });
         const [report, facets] = await Promise.all([
           this.api.getAiTraffic(params),
           this.sources.length ? Promise.resolve({ sources: this.sources }) : this.api.getAiTrafficFacets(),
@@ -385,8 +418,8 @@ export default {
       this.load();
     },
     reset() {
-      this.filters = { from: '', to: '', source: '', path: '' };
-      this.applied = { from: '', to: '', source: '', path: '' };
+      this.filters = { from: '', to: '', source: [], path: '' };
+      this.applied = { from: '', to: '', source: [], path: '' };
       this.load();
     },
 
@@ -425,7 +458,7 @@ export default {
       this.dayCache = { ...this.dayCache, [date]: { ...this.day(date), loading: true, error: '' } };
       try {
         const params = {};
-        if (this.applied.source) params.source = this.applied.source;
+        if (this.applied.source.length) params.source = this.applied.source;
         if (this.applied.path) params.path = this.applied.path;
         if (full) params.full = '1';
         const res = await this.api.getAiTrafficDay(date, params);
@@ -519,33 +552,35 @@ export default {
     <section v-if="gaOn" class="ar-card ar-rd ar-rd--all">
       <h2 class="ar-card__title">
         Everyone Who Visited
-        <span class="ar-card__tag">Last {{ audience.window }} days</span>
+        <span class="ar-card__tag">{{ gaTag }}</span>
       </h2>
       <p class="ar-card__lead">
-        Every visitor, however they found you. A visit is one person’s trip to your
-        site; they can come back and visit again.
+        Everyone who came to your site, however they found you, as Google Analytics
+        counts them. <strong>People</strong> is who came; <strong>visits</strong> is how
+        many times they came, so one person can make several visits. Google counts each
+        browser as a person: someone on a phone and a laptop counts twice.
       </p>
 
       <div class="ar-rd__grid">
         <div class="ar-rd__cell">
           <p class="ar-rd__cn">{{ n(ga.users) }}</p>
           <p class="ar-rd__cl">people</p>
-          <p class="ar-rd__cs">{{ n(ga.newUsers) }} first-timers · {{ n(returning) }} came back</p>
+          <p class="ar-rd__cs">{{ n(ga.newUsers) }} new · {{ n(returning) }} had visited before</p>
         </div>
         <div class="ar-rd__cell">
           <p class="ar-rd__cn">{{ n(ga.sessions) }}</p>
           <p class="ar-rd__cl">visits</p>
-          <p class="ar-rd__cs">{{ ga.perVisit }} pages per visit</p>
+          <p v-if="visitsPerPerson" class="ar-rd__cs">{{ visitsPerPerson }} per person, on average</p>
         </div>
         <div class="ar-rd__cell">
           <p class="ar-rd__cn">{{ n(ga.views) }}</p>
           <p class="ar-rd__cl">pages opened</p>
-          <p class="ar-rd__cs">across the whole site</p>
+          <p class="ar-rd__cs">{{ ga.perVisit }} per visit</p>
         </div>
         <div class="ar-rd__cell">
           <p class="ar-rd__cn">{{ avgTime }}</p>
           <p class="ar-rd__cl">average visit</p>
-          <p class="ar-rd__cs">{{ ga.engagedPct }}% stayed to read</p>
+          <p class="ar-rd__cs">{{ ga.engagedPct }}% stayed 10+ seconds or opened another page</p>
         </div>
       </div>
 
@@ -553,16 +588,27 @@ export default {
            only, so Bing's people are counted by the same instrument as
            Google's. The Search Performance card counts what the ENGINES
            report; the sentence says so before anyone compares the two. -->
-      <p v-if="engineTotal" class="ar-rd__note"><span>
+      <!-- Side by side, half each, one box apiece (his layout, 1.53.3); a lone
+           note takes the whole row, and narrow cards stack them. -->
+      <div v-if="engineTotal || ga.stale" class="ar-rd__notes">
+      <p v-if="engineTotal" class="ar-rd__box">
         Search engines sent <strong>{{ n(engineTotal) }}</strong> of these visits —
         {{ engineLine }}. That’s Google Analytics’ own attribution; the Search
         Performance card counts what the engines themselves report, so the two
         won’t match exactly.
-      </span></p>
+      </p>
 
-      <p v-if="ga.stale" class="ar-rd__note"><span>
-        These haven’t refreshed in over two days — they’re the last good numbers, not today’s.
-      </span></p>
+      <p v-if="ga.stale" class="ar-rd__box">
+        <template v-if="ga.start && ga.end">
+          These numbers cover {{ dateLabel(ga.start) }} to {{ dateLabel(ga.end) }} and were
+          last updated {{ gaFetched }} — not the last {{ audience.window }} days.
+        </template>
+        <template v-else>
+          These numbers were last updated {{ gaFetched }}, so they are not today’s.
+        </template>
+        If they stay this way, check the Google Analytics connection under Settings → Data Sources.
+      </p>
+      </div>
     </section>
 
     <!-- Content analytics, not audience overview — so it stands on its own
@@ -570,7 +616,7 @@ export default {
     <section v-if="gaOn && allPages.length" class="ar-card ar-rd">
       <h2 class="ar-card__title">
         Busiest Pages
-        <span class="ar-card__tag">Last {{ audience.window }} days</span>
+        <span class="ar-card__tag">{{ gaTag }}</span>
       </h2>
       <p class="ar-card__lead">Your whole site, busiest first — everyone, not only AI.</p>
       <ul class="ar-rd__list ar-rd__list--wide">
@@ -689,7 +735,7 @@ export default {
                the person, and the relationship is what the label has to say. -->
           <div class="ar-log__field">
             <span class="ar-log__label">Sent by</span>
-            <SelectMenu v-model="filters.source" :options="sourceOptions" aria-label="Filter by the assistant that sent them" />
+            <SelectMenu v-model="filters.source" :options="sourceOptions" multiple aria-label="Filter by the assistants that sent them" />
           </div>
           <div class="ar-log__field ar-log__field--ua">
             <span class="ar-log__label">Landing page starts with</span>
@@ -733,7 +779,7 @@ export default {
          Top-clients pair: where the visits came from, and where they landed.
          Honors the same filters and range as the overview above. -->
     <section v-if="!error && report && total" class="ar-card ar-ai">
-      <h2 class="ar-card__title">Top Sources &amp; Landing Pages <span v-if="rangeLabel" class="ar-card__tag">{{ rangeLabel }}</span></h2>
+      <h2 id="ar-ai-sources" class="ar-card__title">Top Sources &amp; Landing Pages <span v-if="rangeLabel" class="ar-card__tag">{{ rangeLabel }}</span></h2>
       <!-- Says PEOPLE, in its own lead. The page subtitle says it once at the
            top, which is off-screen by the time anyone reaches this card — and a
            list reading "ChatGPT 7" beside a column of page paths is the exact
@@ -860,7 +906,7 @@ export default {
                 <li v-if="day(selected.date).loading" class="ar-aivis ar-aivis--muted">Loading…</li>
                 <li v-else-if="day(selected.date).error" class="ar-aivis ar-aivis--muted">
                   {{ day(selected.date).error }}
-                  <button type="button" class="ar-linkbtn" @click="loadDay(selected.date)">Retry</button>
+                  <button type="button" class="ar-linkbtn ar-linkbtn--act" @click="loadDay(selected.date)">Retry</button>
                 </li>
                 <template v-else>
                   <li v-for="(r, i) in day(selected.date).rows" :key="i" class="ar-aivis">
@@ -881,7 +927,7 @@ export default {
                     <template v-if="day(selected.date).capped">
                       Showing the {{ day(selected.date).rows.length }} busiest of {{ day(selected.date).rowCount }} — narrow the filters to see the rest.
                     </template>
-                    <button v-else type="button" class="ar-linkbtn" @click="loadDay(selected.date, true)">
+                    <button v-else type="button" class="ar-linkbtn ar-linkbtn--act" @click="loadDay(selected.date, true)">
                       Show all {{ day(selected.date).rowCount }}
                     </button>
                   </li>
@@ -905,7 +951,7 @@ export default {
       <p class="ar-card__lead">
         People who arrived from somewhere we couldn’t match to an AI assistant. Most are
         ordinary sites, search engines and social apps.
-        <button type="button" class="ar-linkbtn" @click="unknownWhy = !unknownWhy">
+        <button type="button" class="ar-linkbtn ar-linkbtn--act" @click="unknownWhy = !unknownWhy">
           {{ unknownWhy ? 'Hide details' : 'Learn more' }}
         </button>
       </p>
@@ -934,7 +980,7 @@ export default {
               …and {{ unknownHostsRest.count }} more {{ unknownHostsRest.count === 1 ? 'host' : 'hosts' }},
               {{ unknownHostsRest.hits }} {{ unknownHostsRest.hits === 1 ? 'visit' : 'visits' }} between them.
             </template>
-            <button type="button" class="ar-linkbtn" @click="unknownAllHosts = !unknownAllHosts">
+            <button type="button" class="ar-linkbtn ar-linkbtn--act" @click="unknownAllHosts = !unknownAllHosts">
               {{ unknownAllHosts ? 'Show the top 8' : `Show all ${unknownHosts.length}` }}
             </button>
           </p>
@@ -956,7 +1002,7 @@ export default {
               …and {{ unknownUtmRest.count }} more {{ unknownUtmRest.count === 1 ? 'tag' : 'tags' }},
               {{ unknownUtmRest.hits }} {{ unknownUtmRest.hits === 1 ? 'visit' : 'visits' }} between them.
             </template>
-            <button type="button" class="ar-linkbtn" @click="unknownAllUtm = !unknownAllUtm">
+            <button type="button" class="ar-linkbtn ar-linkbtn--act" @click="unknownAllUtm = !unknownAllUtm">
               {{ unknownAllUtm ? 'Show the top 8' : `Show all ${unknownUtm.length}` }}
             </button>
           </p>

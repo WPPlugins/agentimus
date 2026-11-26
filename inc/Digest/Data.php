@@ -22,7 +22,6 @@ namespace Agentimus\Digest;
 
 use Agentimus\Activity\Referrals;
 use Agentimus\Activity\Repository;
-use Agentimus\Activity\Table;
 use Agentimus\AgentAccess\Store;
 use Agentimus\Readiness;
 use Agentimus\Score;
@@ -42,6 +41,54 @@ final class Data {
 	 * @param array|null $snapshot The previous digest's snapshot ({score, sent_at}), or null on the first run.
 	 * @return array
 	 */
+	/**
+	 * Live edge-vs-policy conflicts, as { level, title, since } — or an empty
+	 * list when no Cloudflare zone is connected, which is most sites.
+	 *
+	 * Wrapped: the digest is sent on a schedule with nobody watching, so a
+	 * subsystem that throws must cost its own section and never the email.
+	 *
+	 * @param Settings $settings Core settings — the declared policy conflicts compare against.
+	 * @return array<int,array{level:string,title:string,since:int}>
+	 */
+	private static function edge_conflicts( Settings $settings ) {
+		try {
+			if ( ! class_exists( '\\Agentimus\\Cloudflare\\Settings' ) ) {
+				return array();
+			}
+			$store = new \Agentimus\Cloudflare\Settings();
+			if ( ! $store->connected() ) {
+				return array();
+			}
+			$summary = \Agentimus\Cloudflare\Summary::build( $store, $settings, 7 );
+			$out     = array();
+			// Folded pins included — his call, 2026-08-29, same day the findings
+			// were decoupled: a fold on the Request Log shrinks a card, it does
+			// not settle the conflict, and the week's email claiming a clear edge
+			// while the front door counts an active conflict would be two
+			// surfaces telling one owner two stories. A conflict leaves this
+			// list only when its situation really ends.
+			$active = array_merge(
+				(array) ( $summary['conflicts'] ?? array() ),
+				(array) ( $summary['hiddenConflicts'] ?? array() )
+			);
+			foreach ( $active as $c ) {
+				if ( is_array( $c ) && ! empty( $c['title'] ) ) {
+					$out[] = array(
+						'level' => (string) ( $c['level'] ?? 'info' ),
+						'title' => (string) $c['title'],
+						'since' => (int) ( $c['since'] ?? 0 ),
+						// The phrase Summary already built — date and claim together.
+						'sinceText' => (string) ( $c['sinceText'] ?? '' ),
+					);
+				}
+			}
+			return $out;
+		} catch ( \Throwable $e ) {
+			return array();
+		}
+	}
+
 	public static function collect( Settings $settings, $snapshot ) {
 		$retention = Repository::retention_days();
 		$days      = min( 7, max( 1, $retention ) );
@@ -75,6 +122,12 @@ final class Data {
 			),
 			'impostors' => array( 'total' => self::count_between( $from, $to, 2 ) ),
 			'robots'    => array( 'change' => \Agentimus\RobotsWatch::change() ),
+			// ⭐ THE ONE CHANNEL THAT REACHES AN OWNER WHO IS NOT IN WP-ADMIN. An
+			// edge-vs-policy conflict lived only on the Request Log, so it was
+			// found by walking onto that screen — and one of his went unseen for
+			// weeks. It is a finding now too, but the digest is what arrives
+			// whether or not anybody opens the plugin.
+			'edge'      => array( 'conflicts' => self::edge_conflicts( $settings ) ),
 			'access'    => array( 'events' => self::access_events( $from, $to ) ),
 			'score'     => array(
 				'now'  => null !== $report && isset( $report['score'] ) ? (int) $report['score'] : null,
@@ -118,23 +171,15 @@ final class Data {
 		return Repository::count_between( $from, $to, $verdict );
 	}
 
-	/** Top clients by request count in [$from, $to). */
+	/**
+	 * Top clients by request count in [$from, $to).
+	 *
+	 * ⛔ NOT ITS OWN QUERY ANY MORE — his rule, 2026-08-21. This file used to
+	 * hand-write the same GROUP BY the dashboard's breakdown runs; they agreed
+	 * only by coincidence of both being written correctly on the same day.
+	 */
 	private static function by_client( $from, $to, $limit ) {
-		global $wpdb;
-		$table = Table::name();
-		$rows  = $wpdb->get_results( // phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is our own prefix-derived table name; every value is bound via prepare().
-			$wpdb->prepare( "SELECT agent AS label, COUNT(*) AS hits FROM $table WHERE refused = 0 AND hit_at >= %s AND hit_at < %s GROUP BY agent ORDER BY hits DESC LIMIT %d", $from, $to, $limit ),
-			ARRAY_A
-		);
-		return array_map(
-			static function ( $r ) {
-				return array(
-					'label' => (string) $r['label'],
-					'hits'  => (int) $r['hits'],
-				);
-			},
-			(array) $rows
-		);
+		return Repository::counts_by( 'agent', $from, $limit, $to );
 	}
 
 	/** Referral totals for an inclusive Y-m-d day range, via the public report API. */

@@ -56,9 +56,17 @@ final class Runner {
 	 *     @type string $reason Why it didn't run (when $ran is false).
 	 *     @type int    $runId  The run identifier (unix time of the run).
 	 *     @type int    $checks Number of (prompt × provider) checks stored.
+	 *     @type string $trigger What started it: 'scheduled' or 'manual'.
 	 * }
+	 *
+	 * @param string $trigger What started this run — 'scheduled' (the cron
+	 *                        cadence) or 'manual' (the owner pressed Run check
+	 *                        now). It travels in the result and the completion
+	 *                        hook because the two are not the same event to
+	 *                        anyone listening: nobody is watching a scheduled
+	 *                        run, and somebody is always watching a manual one.
 	 */
-	public function run() {
+	public function run( $trigger = 'scheduled' ) {
 		$reason = $this->blocking_reason();
 		if ( '' !== $reason ) {
 			return array( 'ran' => false, 'reason' => $reason );
@@ -75,7 +83,7 @@ final class Runner {
 			return array( 'ran' => false, 'reason' => 'already_running' );
 		}
 		try {
-			return $this->do_run();
+			return $this->do_run( $trigger );
 		} finally {
 			self::release_run_lock();
 		}
@@ -86,9 +94,10 @@ final class Runner {
 	 * product × prompt × provider, stores each result, and stops early if the per-run
 	 * check ceiling is reached.
 	 *
+	 * @param string $trigger 'scheduled' or 'manual' — see run().
 	 * @return array
 	 */
-	private function do_run() {
+	private function do_run( $trigger ) {
 		$targets   = array_values( (array) $this->settings->get( 'targets', array() ) );
 		$providers = $this->settings->active_providers();
 
@@ -99,6 +108,7 @@ final class Runner {
 		}
 
 		$run_id     = time();
+		$refused    = array(); // Engines that refused the key this run: provider id => true.
 		$checks     = 0;
 		$capped     = false;
 		$max_checks = $this->max_checks_per_run();
@@ -117,7 +127,7 @@ final class Runner {
 			foreach ( $prompts as $prompt ) {
 				foreach ( $providers as $pid => $cfg ) {
 					$provider = Provider::make( $pid );
-					if ( ! $provider ) {
+					if ( ! $provider || isset( $refused[ $pid ] ) ) {
 						continue;
 					}
 
@@ -148,6 +158,12 @@ final class Runner {
 					);
 					$checks++;
 
+					// A refused key or a spent quota answers for the rest of the run:
+					// the recorded error says why, and the other engines keep going.
+					if ( Provider::refused( $result ) ) {
+						$refused[ $pid ] = true;
+					}
+
 					// Keep our own lock fresh so a long run isn't judged stale (LOCK_TTL)
 					// and stolen by a scheduled tick mid-flight — which would start a
 					// second, money-spending run. We hold the lock; this only re-stamps it.
@@ -169,17 +185,24 @@ final class Runner {
 		update_option( self::LAST_RUN_OPTION, $run_id, false );
 
 		$result = array(
-			'ran'    => true,
-			'runId'  => $run_id,
-			'checks' => $checks,
-			'capped' => $capped,
+			'ran'     => true,
+			'runId'   => $run_id,
+			'checks'  => $checks,
+			'capped'  => $capped,
+			'trigger' => 'manual' === $trigger ? 'manual' : 'scheduled',
 		);
 
 		/**
 		 * Fires when a citation monitoring run completed and its results are
 		 * stored. Integrations relay the summary counts from here.
 		 *
-		 * @param array $result { ran, runId, checks, capped }.
+		 * ⭐ `trigger` says whether anybody was watching. The built-in
+		 * integrations announce the scheduled runs only — see
+		 * {@see \Agentimus\Integrations\Events::on_citation_run_finished()} —
+		 * but the hook reports every run, so a listener that wants them all
+		 * still gets them.
+		 *
+		 * @param array $result { ran, runId, checks, capped, trigger }.
 		 */
 		do_action( 'agentimus_citation_run_finished', $result );
 

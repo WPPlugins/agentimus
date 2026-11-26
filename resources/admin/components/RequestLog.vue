@@ -6,9 +6,15 @@
  * actually fetch", by letting the two breakdowns intersect: filter by agent AND endpoint
  * and you get the cross-tab the summary cards structurally cannot show.
  *
- * Paging is a cursor walk, not page numbers. The server hands back a `cursor` (the id of
- * the last row on this page); we push it on a stack so "Newer" can walk back. Page numbers
- * would be a lie here — a crawler inserting rows mid-walk shifts every offset.
+ * Paging is numbered (PagerBar): the server counts the whole filtered set, so the strip
+ * can say "page 3 of 41" and jump anywhere. Numbered pages drift when a crawler inserts
+ * rows mid-walk — the accepted price of every numbered admin list, and the owner's call
+ * (2026-08-31) over the cursor walk this screen started with.
+ *
+ * Visits view groups each visitor's requests while no more than two minutes pass
+ * between them: a burst of pages in seconds is an assistant answering a question,
+ * a trickle is a crawl. It pages with the same numbered strip as the rows: the
+ * server counts every visit, and never splits one across two pages.
  *
  * The footer always states what the view CANNOT show: nothing older than the retention
  * window exists, and a busy site's row cap may have discarded rows inside it. A log that
@@ -16,12 +22,41 @@
  */
 import SelectMenu from './SelectMenu.vue';
 import CardSkeleton from './CardSkeleton.vue';
+import PagerBar from './PagerBar.vue';
 import { uaTip } from '../js/uaTip.js';
-import { formatStamp, relTimeShort } from '../js/wpDate.js';
+import { surfaceName, isRenamed } from '../js/surfaceNames.js';
+import { formatDate, formatStamp, relTimeShort } from '../js/wpDate.js';
+
+// ⛔ ONE DEFINITION OF "NO FILTERS", because three copies of this literal used to
+// drift: a filter added to the initial state but missed in Clear all is one the
+// owner can set and cannot unset. A fresh object every call — the lists are
+// mutable and must never be shared between the state and a reset.
+// `post` has no control of its own: it arrives from Your Content's "See every
+// read" and shows as a removable chip naming the page.
+const noFilters = () => ({
+  from: '', to: '', agent: [], endpoint: [], network: [], ua: '', verdict: [], signer: [], post: '',
+});
+// The filters whose control is multi-select, so a single value arriving from a
+// dashboard drill-down gets wrapped into the list shape the picker expects.
+const LIST_FILTERS = ['agent', 'endpoint', 'network', 'verdict', 'signer'];
+// Remembers Rows or Visits per browser. A convenience only: storage can be
+// blocked, so every read and write is guarded and Rows is the fallback.
+const VIEW_KEY = 'agentimus.requestLog.view';
+// How many things a visit names in its Read cell; the rest are "+N more", and
+// the hover lists every one.
+const VISIT_TARGETS = 4;
+const savedView = () => {
+  try {
+    const v = window.localStorage.getItem(VIEW_KEY);
+    return 'visits' === v || 'pages' === v ? v : 'rows';
+  } catch (e) {
+    return 'rows';
+  }
+};
 
 export default {
   name: 'RequestLog',
-  components: { SelectMenu, CardSkeleton },
+  components: { SelectMenu, CardSkeleton, PagerBar },
   mixins: [uaTip],
   props: {
     api: { type: Object, default: null },
@@ -34,24 +69,53 @@ export default {
   emits: ['flash'],
   data() {
     return {
-      filters: { from: '', to: '', agent: '', endpoint: '', network: '', ua: '', verdict: '' },
+      VISIT_TARGETS,
+      // ⭐ The five value filters are LISTS — his call, 2026-08-21. `from`/`to`/`ua`
+      // stay single: a date range already IS a range, and `ua` is a prefix match.
+      filters: noFilters(),
+      // The title of the page `filters.post` narrows to, for its chip.
+      postTitle: '',
       // Distinct values seen in the retained window; fetched once, alongside the first page.
-      facets: { agents: [], endpoints: [], networks: [] },
+      facets: { agents: [], endpoints: [], networks: [], signers: [] },
       rows: [],
       total: 0,
-      hasMore: false,
-      cursor: null,
       retentionDays: 30,
       verifyOn: false,
       identifyOn: false,
+      // Whether the page-view stream is on — the footer says which site it is
+      // describing, so an empty log is never read as "nothing came".
+      pageViewsOn: false,
       autoPrune: true,
       maxRows: 50000,
       // 25, not 50: the edge cards live below this log now, and a 50-row page
       // pushed them a full screen further away than they need to be.
       perPage: 25,
-      // Cursor of the page we're on, plus the trail behind it, so "Newer" can reverse.
-      before: 0,
-      trail: [],
+      // The 1-based page the strip is on. The server takes it as an offset;
+      // total ÷ perPage tells the pager how many there are.
+      page: 1,
+      // ⛔ Every load takes a ticket; only the newest one may write. Two loads
+      // can be in flight at once — a drill-down starts a filtered read while the
+      // reveal's unfiltered one is still out — and without this the SLOWER
+      // response wins whichever it is, which is how a filtered screen ends up
+      // showing an unfiltered count.
+      reqSeq: 0,
+      sort: { by: 'at', dir: 'desc' },
+      // 'rows' or 'visits'. Both page by number; `visitTotal` counts visits the
+      // way `total` counts requests.
+      view: savedView(),
+      visits: [],
+      visitTotal: 0,
+      // The Pages view: one line per post or page, the same reads Your Content counts.
+      pageLines: [],
+      pageTotal: 0,
+      unattributed: 0,
+      noAddress: 0,
+      pagesKnownSince: '',
+      pagesMatching: false,
+      pagesRange: { from: '', to: '' },
+      gapSeconds: 120,
+      // Which visits show their requests, by the visit's id.
+      expanded: {},
       loading: false,
       loaded: false,
       error: '',
@@ -59,7 +123,8 @@ export default {
   },
   computed: {
     hasFilters() {
-      return Object.values(this.filters).some((v) => v !== '');
+      // An empty LIST is no filter, exactly as an empty string is.
+      return Object.values(this.filters).some((v) => (Array.isArray(v) ? v.length > 0 : v !== ''));
     },
     // Only meaningful once "identify every bot" has attributed something. Read from the
     // facets, not the current page — a filtered page can be all-blank while the site does
@@ -73,8 +138,18 @@ export default {
     agentOptions() {
       return [{ value: '', label: 'Any' }, ...this.facets.agents];
     },
+    // ⛔ THE PICKER SAYS WHAT THE TABLE SAYS. The facets arrive as raw keys, and
+    // spreading them straight in put `markdown` and `rest:discovery` in the
+    // dropdown while the column beside it read "Page markdown (.md)" and
+    // "Discovery (REST API)" — two vocabularies for one thing, on one screen.
+    // Adding `page` made it plainly wrong rather than merely untidy: "page" reads
+    // like a file. The VALUE stays the raw key, because that is what the server
+    // matches on; only the label is translated.
     endpointOptions() {
-      return [{ value: '', label: 'Any' }, ...this.facets.endpoints];
+      return [
+        { value: '', label: 'Any' },
+        ...this.facets.endpoints.map((v) => ({ value: v, label: surfaceName(v) })),
+      ];
     },
     networkOptions() {
       return [{ value: '', label: 'Any' }, ...this.facets.networks];
@@ -86,6 +161,18 @@ export default {
         { value: '2', label: 'Spoofed' },
         { value: '0', label: 'Unchecked' },
         { value: 'refused', label: 'Refused (not served)' },
+      ];
+    },
+    // ⭐ "Signed by anyone" leads the list and is not a facet. Almost nothing signs
+    // its requests yet, so the signer facet is usually empty — and an owner whose
+    // question is "has ANY assistant signed to me?" cannot ask it by picking a name
+    // they have never seen. `*` asks it. An empty result is then a real answer, and
+    // the control stays on screen to give it.
+    signerOptions() {
+      return [
+        { value: '', label: 'Any' },
+        { value: '*', label: 'Signed by anyone' },
+        ...this.facets.signers,
       ];
     },
     // Why a row shows a dash. Two honest reasons, and the wording must not imply
@@ -102,20 +189,59 @@ export default {
         ? 'No network — the lookup couldn’t attribute this visitor to an organisation. Common for home broadband, small hosts and anything behind a privacy proxy.'
         : 'No network — “Identify every bot” is off, so visitors aren’t looked up. Turn it on in Settings → AI Access to see which organisation each one belongs to.';
     },
+    // What the empty state and the footer test: the list on screen, either kind.
+    viewHint() {
+      return {
+        rows: 'Every request: each request a crawler or AI assistant made, newest first.',
+        visits: 'By visitor: each visitor’s requests grouped together. Several pages read within seconds usually means someone asked an AI a question; one page at a time is a crawl.',
+        pages: 'By page: your posts and pages, the most read first — how often bots read each one, and how many readers AI assistants sent you.',
+      }[this.view] || '';
+    },
+    shown() {
+      if ('pages' === this.view) return this.pageLines;
+      return 'visits' === this.view ? this.visits : this.rows;
+    },
+    gapMinutes() {
+      return Math.round(this.gapSeconds / 60);
+    },
+    pageStart() {
+      return (this.page - 1) * this.perPage;
+    },
+    pages() {
+      const count = { visits: this.visitTotal, pages: this.pageTotal }[this.view] ?? this.total;
+      return Math.max(1, Math.ceil(count / this.perPage));
+    },
     pageFrom() {
-      return this.rows.length ? this.trail.length * this.perPage + 1 : 0;
+      return this.shown.length ? this.pageStart + 1 : 0;
     },
     pageTo() {
-      return this.trail.length * this.perPage + this.rows.length;
+      return this.pageStart + this.shown.length;
+    },
+    // The columns, in the order they are drawn. `key` is what the server sorts by.
+    columns() {
+      // ⭐ `w` is the DECLARED width, and it is why the header stops moving.
+      // With table-layout:fixed these are the whole story — the browser never
+      // measures the cells — so a sort that brings longer values onto the page
+      // cannot re-proportion the table under the pointer. ⛔ User-Agent has no
+      // width on purpose: it takes whatever is left, which is the one column
+      // that should absorb the slack rather than fight for it.
+      return [
+        { key: 'client', label: 'Client', w: '18%' },
+        { key: 'status', label: 'Status', cls: 'ar-log__statuscol', w: '96px' },
+        { key: 'endpoint', label: 'Address', w: '20%' },
+        ...(this.hasNetwork ? [{ key: 'network', label: 'Network', w: '14%' }] : []),
+        { key: 'ua', label: 'User-Agent' },
+        { key: 'at', label: 'Requested at', w: '17%' },
+      ];
     },
   },
   watch: {
     // The freshness contract: every reveal re-reads the CURRENT page — same
-    // filters, same cursor, exactly what the refresh button beside the title
+    // filters, same page, exactly what the refresh button beside the title
     // does — so a return between polls never shows a log frozen at the last
     // visit. Deferred a tick so a dashboard drill-down's preset fetch (its
     // watcher fires first and starts a page-one load) is never raced by a
-    // stale-cursor read: if a load is already in flight, this one stands down.
+    // stale read: if a load is already in flight, this one stands down.
     active(on) {
       if (!on) return;
       if (!this.loaded) {
@@ -123,23 +249,56 @@ export default {
         return;
       }
       this.$nextTick(() => {
-        if (!this.loading) this.load(this.before);
+        if (!this.loading) this.load(this.page);
       });
     },
     // A dashboard row's drill-down: start from clean filters, apply the preset
     // keys, and refetch if the log has already loaded once (first reveal picks
     // the filters up by itself).
+    // ⛔ ALWAYS re-reads, never "only if we have loaded once". The active
+    // watcher above is declared first and therefore fires first, so on a FIRST
+    // visit it had already started an UNFILTERED load by the time these filters
+    // arrived — and the old `if (this.loaded)` guard then declined to correct
+    // it. His catch, 2026-08-21: "4 caught faking an identity" landed on all 165
+    // rows. The ticket in load() makes the superseded read harmless.
     preset(p) {
       if (!p) return;
-      const { seq, ...keys } = p;
-      this.filters = { from: '', to: '', agent: '', endpoint: '', network: '', ua: '', verdict: '', ...keys };
-      if (this.loaded) this.apply();
+      const { seq, postTitle, ...keys } = p;
+      this.postTitle = postTitle || '';
+      // ⚠️ A preset is written by whoever links here (a dashboard row sends
+      // `{ verdict: '2' }`), so it arrives in the SINGLE shape. Normalise it —
+      // otherwise the picker gets a string where it expects a list and shows
+      // nothing as ticked while the query is filtered.
+      const listed = {};
+      Object.keys(keys).forEach((k) => {
+        listed[k] = LIST_FILTERS.includes(k) && !Array.isArray(keys[k])
+          ? (keys[k] === '' || keys[k] === null || keys[k] === undefined ? [] : [keys[k]])
+          : keys[k];
+      });
+      this.filters = { ...noFilters(), ...listed };
+      this.apply();
     },
   },
   mounted() {
     if (this.active) this.load();
   },
   methods: {
+    surfaceName,
+    isRenamed,
+    // A long title cut by HAND, not by CSS: an ellipsis can only cut between
+    // whole glyphs, so the leftover width (a space, half a "W") opened a gap
+    // between "…" and the ↗. The full title rides in the hover bubble.
+    shortTitle(t) {
+      return t.length > 24 ? `${t.slice(0, 23).trimEnd()}…` : t;
+    },
+    // A stored path is percent-encoded ("/%e0%a6%95/"); show what the owner typed.
+    readablePath(path) {
+      try {
+        return decodeURIComponent(path);
+      } catch (e) {
+        return path;
+      }
+    },
     async loadFacets() {
       if (!this.api) return;
       try {
@@ -148,68 +307,237 @@ export default {
           agents: f.agents || [],
           endpoints: f.endpoints || [],
           networks: f.networks || [],
+          signers: f.signers || [],
         };
       } catch (e) {
         // Non-fatal: the log still lists and pages. The dropdowns just have nothing to
         // offer, so don't surface an error over a working table.
-        this.facets = { agents: [], endpoints: [], networks: [] };
+        this.facets = { agents: [], endpoints: [], networks: [], signers: [] };
       }
     },
-    async load(before = 0) {
+    setView(view) {
+      if (view === this.view) return;
+      this.view = view;
+      try {
+        window.localStorage.setItem(VIEW_KEY, view);
+      } catch (e) {
+        // Not remembered; the switch still works for this visit.
+      }
+      this.load(1);
+    },
+    // Every reader of the log comes through here, so a filter, a pivot or a
+    // refresh lands on whichever view is showing.
+    load(page = 1) {
+      if ('pages' === this.view) return this.loadPages(page);
+      return 'visits' === this.view ? this.loadVisits(page) : this.loadRows(page);
+    },
+    // ⭐ Only the dates reach the Pages view — a client or status filter would
+    // make a page's line disagree with its Your Content row, so the screen
+    // hides those controls here rather than ignore them silently.
+    async loadPages(page = 1) {
       if (!this.api) return;
       if (!this.loaded) this.loadFacets();
       this.loading = true;
       this.error = '';
+      const seq = ++this.reqSeq;
+      try {
+        const res = await this.api.getActivityLog({
+          from: this.filters.from,
+          to: this.filters.to,
+          group: 'pages',
+          offset: (page - 1) * this.perPage,
+          per_page: this.perPage,
+        });
+        if (seq !== this.reqSeq) return;
+        this.pageLines = res.pages || [];
+        this.pageTotal = res.pageTotal || 0;
+        this.unattributed = res.unattributed || 0;
+        this.noAddress = res.noAddress || 0;
+        this.pagesKnownSince = res.knownSince || '';
+        this.pagesMatching = !!res.matching;
+        this.pagesRange = { from: res.from || '', to: res.to || '' };
+        this.page = page;
+        this.loaded = true;
+      } catch (e) {
+        if (seq !== this.reqSeq) return;
+        this.error = (e && e.message) || 'Unable to load the request log.';
+        this.pageLines = [];
+        this.pageTotal = 0;
+      } finally {
+        if (seq === this.reqSeq) this.loading = false;
+      }
+    },
+    // A page's line opens its reads: the Rows view, narrowed to that page and to
+    // the same dates, so every row behind the number is one scroll away.
+    openPage(p) {
+      this.filters = { ...noFilters(), from: this.filters.from, to: this.filters.to, post: p.postId };
+      this.postTitle = p.title;
+      this.view = 'rows';
+      try {
+        window.localStorage.setItem(VIEW_KEY, 'rows');
+      } catch (e) {
+        // Not remembered; the switch still works for this visit.
+      }
+      this.load(1);
+    },
+    readByLine(p) {
+      const names = (p.readBy || []).map((b) => `${b.label} ${b.hits}`);
+      const more = (p.botKinds || 0) - names.length;
+      return names.join(', ') + (more > 0 ? `, +${more} more` : '');
+    },
+    dayText(day) {
+      return day ? formatDate(new Date(`${day}T00:00:00Z`), true) : '';
+    },
+    rangeLabel() {
+      const at = (d) => (d ? formatDate(new Date(`${d}T00:00:00Z`), true) : '');
+      return this.pagesRange.from ? `${at(this.pagesRange.from)} – ${at(this.pagesRange.to)}` : '';
+    },
+    async loadVisits(page = 1) {
+      if (!this.api) return;
+      if (!this.loaded) this.loadFacets();
+      this.loading = true;
+      this.error = '';
+      const seq = ++this.reqSeq;
       try {
         const res = await this.api.getActivityLog({
           ...this.filters,
-          before: before || '',
+          group: 'visits',
+          offset: (page - 1) * this.perPage,
           per_page: this.perPage,
         });
-        this.rows = res.rows || [];
+        if (seq !== this.reqSeq) return;
+        this.visits = res.visits || [];
+        this.visitTotal = res.visitTotal || 0;
+        this.expanded = {};
         this.total = res.total || 0;
-        this.hasMore = !!res.hasMore;
-        this.cursor = res.cursor || null;
+        this.gapSeconds = res.gapSeconds || 120;
         this.retentionDays = res.retentionDays || 30;
         this.verifyOn = !!res.verifyOn;
         this.identifyOn = !!res.identifyOn;
+        this.pageViewsOn = !!res.pageViewsOn;
         this.autoPrune = res.autoPrune !== false;
         this.maxRows = res.maxRows || 50000;
-        this.before = before;
+        this.page = page;
         this.loaded = true;
       } catch (e) {
+        if (seq !== this.reqSeq) return;
+        this.error = (e && e.message) || 'Unable to load the request log.';
+        this.visits = [];
+        this.visitTotal = 0;
+        this.total = 0;
+      } finally {
+        if (seq === this.reqSeq) this.loading = false;
+      }
+    },
+    // "5 requests in 40 s" — the shape that tells a question from a crawl.
+    visitSize(v) {
+      if (v.count === 1) return '1';
+      if (v.seconds < 60) return `${v.count} in ${Math.max(1, v.seconds)} s`;
+      return `${v.count} in ${Math.round(v.seconds / 60)} min`;
+    },
+    // What a visit read: the first `limit` names as one line, and how many more
+    // there are. `limit` 0 names them all (the hover).
+    visitRead(v, limit) {
+      const names = this.visitTargets(v).map((r) => (r.path ? r.title || this.readablePath(r.path) : surfaceName(r.endpoint)));
+      const shown = limit ? names.slice(0, limit) : names;
+      return { names: shown.join(', '), more: names.length - shown.length };
+    },
+    // A request's time of day; the visit's own line already carries the date.
+    clock(iso) {
+      const d = new Date(iso);
+      return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+    },
+    // The distinct things a visit read, in the order it read them (oldest first).
+    visitTargets(v) {
+      const seen = new Set();
+      const out = [];
+      [...v.rows].reverse().forEach((r) => {
+        const key = r.path || r.endpoint;
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push(r);
+      });
+      return out;
+    },
+    toggleVisit(id) {
+      this.expanded = { ...this.expanded, [id]: !this.expanded[id] };
+    },
+    async loadRows(page = 1) {
+      if (!this.api) return;
+      if (!this.loaded) this.loadFacets();
+      this.loading = true;
+      this.error = '';
+      const seq = ++this.reqSeq;
+      try {
+        const res = await this.api.getActivityLog({
+          ...this.filters,
+          offset: (page - 1) * this.perPage,
+          per_page: this.perPage,
+          orderby: this.sort.by,
+          order: this.sort.dir,
+        });
+        // A superseded read must not repaint the screen it lost.
+        if (seq !== this.reqSeq) return;
+        this.rows = res.rows || [];
+        this.total = res.total || 0;
+        this.retentionDays = res.retentionDays || 30;
+        this.verifyOn = !!res.verifyOn;
+        this.identifyOn = !!res.identifyOn;
+        this.pageViewsOn = !!res.pageViewsOn;
+        this.autoPrune = res.autoPrune !== false;
+        this.maxRows = res.maxRows || 50000;
+        this.page = page;
+        this.loaded = true;
+      } catch (e) {
+        if (seq !== this.reqSeq) return;
         // A 400 from a malformed date arrives here with the server's own message; show it
         // rather than a generic failure, because it tells the owner exactly what to fix.
         this.error = (e && e.message) || 'Unable to load the request log.';
         this.rows = [];
         this.total = 0;
-        this.hasMore = false;
       } finally {
-        this.loading = false;
+        if (seq === this.reqSeq) this.loading = false;
       }
     },
     apply() {
-      this.trail = [];
-      this.load(0);
+      this.load(1);
+    },
+    // ⭐ Clicking a header sorts the WHOLE filtered set, not the page on screen —
+    // sorting 50 visible rows while calling it "sorted" is the lie this avoids.
+    // Same column toggles direction; a new one starts at its natural end: newest
+    // first for a time, A→Z for a name.
+    sortBy(key) {
+      if (!key) return;
+      this.sort = this.sort.by === key
+        ? { by: key, dir: 'asc' === this.sort.dir ? 'desc' : 'asc' }
+        : { by: key, dir: 'at' === key ? 'desc' : 'asc' };
+      this.load(1);
+    },
+    sortState(key) {
+      if (!key || this.sort.by !== key) return 'none';
+      return 'asc' === this.sort.dir ? 'ascending' : 'descending';
     },
     reset() {
-      this.filters = { from: '', to: '', agent: '', endpoint: '', network: '', ua: '', verdict: '' };
+      this.filters = noFilters();
+      this.postTitle = '';
       this.apply();
     },
-    older() {
-      if (!this.cursor) return;
-      this.trail.push(this.before);
-      this.load(this.cursor);
+    clearPost() {
+      this.filters.post = '';
+      this.postTitle = '';
+      this.apply();
     },
-    newer() {
-      if (!this.trail.length) return;
-      this.load(this.trail.pop());
+    goPage(n) {
+      this.load(n);
     },
     // Click a cell to pivot the whole log onto that value — the fastest path from
     // "this row looks odd" to "show me everything this client did".
     pivot(key, value) {
       if (!value) return;
-      this.filters[key] = value;
+      // Clicking a cell REPLACES that control's selection rather than adding to
+      // it: "show me everything this client did" is a fresh question, not a
+      // widening of the one already on screen.
+      this.filters[key] = Array.isArray(this.filters[key]) ? [value] : value;
       this.apply();
     },
     verdictLabel(v) {
@@ -251,6 +579,17 @@ export default {
             : 'Verified — the address really belongs to this operator.',
         };
       }
+      // A signature that verified, from an operator this site has no opinion
+      // about. The maths is as sound as any row above; what's missing is anyone
+      // to vouch for the name behind it — so it says so, and does NOT borrow the
+      // verified mark. Calling this "unchecked" would be false: it was checked.
+      if (r.signer) {
+        return {
+          text: 'signed',
+          cls: 'is-none is-signed',
+          tip: `Signed by ${r.signer}, and the signature checks out — but that's an operator this site doesn't recognise, so it earns no extra trust. Identity, not reputation.`,
+        };
+      }
       // No verdict is still an ANSWER, so it gets a word like every other row —
       // a dash makes the reader guess, and most rows land here.
       return { text: 'unchecked', cls: 'is-none', tip: this.nomarkTip };
@@ -275,8 +614,10 @@ export default {
     <div class="ar-card__head ar-card__head--inline">
       <div class="ar-card__titlewrap">
         <h2 class="ar-card__title">Requests</h2>
-        <!-- Refreshes THIS page of results, keeping the filters and the cursor — the same
-             "update this card" affordance the readiness report uses beside its own title. -->
+        <!-- Refreshes THIS page of results, keeping the filters and the page — the same
+             "update this card" affordance the readiness report uses beside its own title.
+             (The cursor era passed `before` here, a name this template never had, so
+             refresh silently reset to the newest page; `page` is real and stays put.) -->
         <button
           type="button"
           class="ar-log__refresh"
@@ -285,35 +626,53 @@ export default {
           :aria-label="loading ? 'Reloading the requests…' : 'Reload these requests'"
           @mouseenter="showUaTip($event, loading ? 'Reloading…' : 'Reload these requests', '')"
           @mouseleave="hideUaTip"
-          @click="load(before)"
+          @click="load(page)"
         >
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10" /><polyline points="1 20 1 14 7 14" /><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" /></svg>
         </button>
       </div>
+      <div class="ar-rev-tabs ar-log__view" role="tablist" aria-label="Show the log as">
+        <button type="button" class="ar-rev-tab" :class="{ 'is-active': view === 'rows' }" role="tab" :aria-selected="view === 'rows'" @click="setView('rows')">Every request</button>
+        <button type="button" class="ar-rev-tab" :class="{ 'is-active': view === 'visits' }" role="tab" :aria-selected="view === 'visits'" @click="setView('visits')">By visitor</button>
+        <button type="button" class="ar-rev-tab" :class="{ 'is-active': view === 'pages' }" role="tab" :aria-selected="view === 'pages'" @click="setView('pages')">By page</button>
+      </div>
     </div>
+    <!-- ⭐ Each view named as the question it answers, his call 2026-10-19: the tab
+         names alone ("Visits", "Pages") meant nothing to someone who is not technical,
+         and "visit" also meant HUMANS on the next screen over. -->
+    <p class="ar-log__viewhint">{{ viewHint }}</p>
 
     <!-- Client, endpoint and network are closed sets drawn from the log itself, so they're
          dropdowns: nobody should have to type "Bytespider (ByteDance)" exactly. Only the
          User-Agent is free text, because it's an unbounded string and the match is a prefix. -->
-    <div class="ar-log__filters">
+    <!-- By page keeps only the dates, so the box shrinks to one line — From, To,
+         Filter — instead of a tall panel with two small fields in it (his catch). -->
+    <div class="ar-log__filters" :class="{ 'is-dates-only': view === 'pages' }">
       <div class="ar-log__row">
-        <div class="ar-log__field">
+        <div v-if="view !== 'pages'" class="ar-log__field">
           <span class="ar-log__label">Client</span>
-          <SelectMenu v-model="filters.agent" :options="agentOptions" aria-label="Filter by client" />
+          <SelectMenu v-model="filters.agent" :options="agentOptions" multiple aria-label="Filter by client" />
         </div>
-        <div class="ar-log__field">
-          <span class="ar-log__label">Endpoint</span>
-          <SelectMenu v-model="filters.endpoint" :options="endpointOptions" mono aria-label="Filter by endpoint" />
+        <div v-if="view !== 'pages'" class="ar-log__field">
+          <span class="ar-log__label">Address</span>
+          <SelectMenu v-model="filters.endpoint" :options="endpointOptions" multiple mono aria-label="Filter by endpoint" />
         </div>
-        <div v-if="hasNetwork" class="ar-log__field">
+        <div v-if="hasNetwork && view !== 'pages'" class="ar-log__field">
           <span class="ar-log__label">Network</span>
-          <SelectMenu v-model="filters.network" :options="networkOptions" mono aria-label="Filter by network" />
+          <SelectMenu v-model="filters.network" :options="networkOptions" multiple mono aria-label="Filter by network" />
         </div>
-        <div class="ar-log__field">
+        <div v-if="view !== 'pages'" class="ar-log__field">
           <span class="ar-log__label">Verification</span>
-          <SelectMenu v-model="filters.verdict" :options="verdictOptions" aria-label="Filter by verification" />
+          <SelectMenu v-model="filters.verdict" :options="verdictOptions" multiple aria-label="Filter by verification" />
         </div>
-        <div class="ar-log__field ar-log__field--ua">
+        <!-- Unlike Network, this one shows even with an empty facet list: "has anything
+             signed to me yet?" is a question the owner is entitled to ask and get no
+             for, and a hidden control cannot answer it. -->
+        <div v-if="view !== 'pages'" class="ar-log__field">
+          <span class="ar-log__label">Signature</span>
+          <SelectMenu v-model="filters.signer" :options="signerOptions" multiple aria-label="Filter by signature" />
+        </div>
+        <div v-if="view !== 'pages'" class="ar-log__field ar-log__field--ua">
           <span class="ar-log__label">User-Agent starts with</span>
           <input v-model.trim="filters.ua" class="ar-input" type="text" placeholder="Mozilla/5.0" @keyup.enter="apply" />
         </div>
@@ -326,6 +685,16 @@ export default {
           <input v-model="filters.to" class="ar-input" type="date" aria-label="To date" />
         </div>
       </div>
+
+      <!-- ⭐ A filter with no control must still be visible and removable, or the
+           log reads as "this is everything" while it is one page's reads. -->
+      <p v-if="filters.post && view !== 'pages'" class="ar-log__pagechip ar-narrowed">
+        <span class="ar-narrowed__text">
+          Showing only requests for <b>{{ postTitle || `post #${filters.post}` }}</b>. This includes proven fakes,
+          refused requests, scripts and WordPress sites, which the page's traffic count leaves out.
+        </span>
+        <button type="button" class="ar-linkbtn ar-linkbtn--act" :disabled="loading" @click="clearPost">Show every page</button>
+      </p>
 
       <div class="ar-log__actions">
         <button
@@ -343,28 +712,194 @@ export default {
 
     <!-- First load in flight: the shared skeleton, not a bare "Loading…" — same
          treatment as Endpoint Activity and Agent Access. -->
-    <CardSkeleton v-else-if="loading && !rows.length" lead="Loading the request log…" />
+    <CardSkeleton v-else-if="loading && !shown.length" lead="Loading the request log…" />
 
-    <div v-else-if="!rows.length" class="ar-log__empty">
-      <template v-if="hasFilters">Nothing matched those filters.</template>
+    <div v-else-if="!shown.length" class="ar-log__empty">
+      <template v-if="view === 'pages'">No post or page was read by a bot or visited from an AI answer in these days.</template>
+      <template v-else-if="hasFilters">Nothing matched those filters.</template>
       <template v-else>No requests recorded yet — the first time a crawler or an AI assistant fetches one of your AI files, its visit appears here.</template>
+    </div>
+
+    <!-- Pages: one line per post or page, busiest first — the same counts its Your
+         Content row shows. A line opens its rows. -->
+    <div v-else-if="view === 'pages'" class="ar-act-feedwrap">
+      <div class="ar-act-reqs">
+        <table class="ar-act-table ar-act-table--cards ar-log__table ar-logpages">
+          <colgroup>
+            <col />
+            <col style="width: 11%" />
+            <col style="width: 16%" />
+            <col style="width: 26%" />
+            <col style="width: 15%" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th scope="col">Page</th>
+              <th scope="col">Bot reads</th>
+              <th scope="col">Readers from AI</th>
+              <th scope="col">Read by</th>
+              <th scope="col">Last bot read</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="p in pageLines" :key="p.postId">
+              <td data-label="Page">
+                <!-- The name is in-app (it opens this page's rows); the arrow beside it
+                     leaves for the page itself — two handlers, two marks. -->
+                <button
+                  type="button"
+                  class="ar-log__pivot ar-logpages__name"
+                  @mouseenter="showUaTip($event, p.title || `#${p.postId}`, 'Click to see each read of this page')"
+                  @mouseleave="hideUaTip"
+                  @click="openPage(p)"
+                >{{ shortTitle(p.title || `#${p.postId}`) }}</button>
+                <a v-if="p.url" class="ar-linkbtn ar-logpages__open" :href="p.url" target="_blank" rel="noopener" :aria-label="`Open ${p.title} in a new tab`"></a>
+              </td>
+              <td data-label="Bot reads" class="ar-logpages__n">{{ p.bots.toLocaleString() }}</td>
+              <td data-label="Readers from AI" class="ar-logpages__n">{{ p.ai.toLocaleString() }}</td>
+              <td data-label="Read by" class="ar-logpages__by">{{ readByLine(p) || '—' }}</td>
+              <td
+                class="ar-log__seen"
+                data-label="Last bot read"
+                @mouseenter="p.last && showUaTip($event, ago(p.last), '')"
+                @mouseleave="hideUaTip"
+              >{{ p.last ? stamp(p.last) : '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Visits as a table, in the Rows view's own columns and type: one line per
+         visit, what it read as plain text, its requests one click away. -->
+    <div v-else-if="view === 'visits'" class="ar-act-feedwrap">
+      <div class="ar-act-reqs">
+        <table class="ar-act-table ar-act-table--cards ar-log__table ar-visits">
+          <colgroup>
+            <col style="width: 18%" />
+            <col style="width: 13%" />
+            <col />
+            <col v-if="hasNetwork" style="width: 14%" />
+            <col style="width: 17%" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th scope="col">Client</th>
+              <th scope="col">Requests</th>
+              <th scope="col">Read</th>
+              <th v-if="hasNetwork" scope="col">Network</th>
+              <th scope="col">Last request</th>
+            </tr>
+          </thead>
+          <tbody>
+            <template v-for="v in visits" :key="v.id">
+              <tr :class="{ 'is-open': expanded[v.id] }">
+                <td class="ar-act-table__agent" data-label="Client">
+                  <button
+                    type="button"
+                    class="ar-log__pivot"
+                    :aria-label="`Show only ${v.agent}`"
+                    @mouseenter="showUaTip($event, v.ua || 'Show only this client', v.ua ? 'Click to show only this client' : '')"
+                    @mouseleave="hideUaTip"
+                    @click="pivot('agent', v.agent)"
+                  >{{ v.agent }}</button>
+                </td>
+                <td data-label="Requests">
+                  <button
+                    v-if="v.count > 1"
+                    type="button"
+                    class="ar-visit__toggle"
+                    :aria-expanded="!!expanded[v.id]"
+                    :aria-label="expanded[v.id] ? 'Hide the requests' : 'Show the requests'"
+                    @click="toggleVisit(v.id)"
+                  ><svg class="ar-visit__caret" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>{{ visitSize(v) }}<template v-if="v.partial">+</template></button>
+                  <span v-else>{{ visitSize(v) }}</span>
+                </td>
+                <td
+                  class="ar-visit__read"
+                  data-label="Read"
+                  @mouseenter="showUaTip($event, visitRead(v, 0).names, '')"
+                  @mouseleave="hideUaTip"
+                ><div class="ar-visit__readline"><span class="ar-visit__names">{{ visitRead(v, VISIT_TARGETS).names }}</span><span v-if="visitRead(v, VISIT_TARGETS).more" class="ar-visit__more">+{{ visitRead(v, VISIT_TARGETS).more }} more</span></div></td>
+                <td v-if="hasNetwork" data-label="Network">
+                  <span v-if="v.network" class="ar-act-feed__net">{{ v.network }}</span>
+                  <span v-else class="ar-log__mark is-none">unknown</span>
+                </td>
+                <td
+                  class="ar-log__seen"
+                  data-label="Last request"
+                  @mouseenter="showUaTip($event, ago(v.last), '')"
+                  @mouseleave="hideUaTip"
+                >{{ stamp(v.last) }}</td>
+              </tr>
+              <tr v-if="expanded[v.id]" class="ar-visit__detail">
+                <td :colspan="hasNetwork ? 5 : 4">
+                  <ol class="ar-visit__rows">
+                    <li v-for="(r, i) in v.rows" :key="i">
+                      <span class="ar-visit__rowat">{{ clock(r.at) }}</span>
+                      <span
+                        class="ar-log__mark"
+                        :class="statusMark(r).cls"
+                        @mouseenter="showUaTip($event, statusMark(r).tip, '')"
+                        @mouseleave="hideUaTip"
+                      >{{ statusMark(r).text }}</span>
+                      <a
+                        v-if="r.path"
+                        class="ar-linkbtn ar-log__page"
+                        :href="r.path"
+                        target="_blank"
+                        rel="noopener"
+                      ><span class="ar-log__pagename">{{ r.title || readablePath(r.path) }}</span></a>
+                      <code v-else class="ar-act-feed__ep">{{ surfaceName(r.endpoint) }}</code>
+                    </li>
+                    <li v-if="v.count > v.rows.length" class="ar-visit__more">…and {{ v.count - v.rows.length }} more</li>
+                  </ol>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
     </div>
 
     <div v-else class="ar-act-feedwrap">
       <div class="ar-act-reqs">
-        <table class="ar-act-table ar-act-table--cards">
+        <table class="ar-act-table ar-act-table--cards ar-log__table">
+          <!-- One declaration of the geometry, shared by every row and every
+               sort. Without it each page re-measured its own content and the
+               header shifted every time the order changed. -->
+          <colgroup>
+            <col v-for="c in columns" :key="'col-' + c.label" :style="c.w ? { width: c.w } : null" />
+          </colgroup>
           <thead>
             <tr>
-              <th scope="col">Client</th>
-              <!-- Identity/outcome marks get their OWN column so they line up down
-                   the table instead of drifting with each client name's length. -->
-              <th scope="col" class="ar-log__statuscol">Status</th>
-              <th scope="col">Endpoint</th>
-              <th v-if="hasNetwork" scope="col">Network</th>
-              <th scope="col">User-Agent</th>
-              <!-- "Requested at", not "Seen": a refused row was requested but never
-                   served, and the column must be true for both kinds of row. -->
-              <th scope="col">Requested at</th>
+              <!-- ⭐ Every column sorts, so every header is a button — except
+                   Network, which is only present on some sites and carries no
+                   server-side order of its own. aria-sort tells a screen reader
+                   which one is active and which way. -->
+              <th
+                v-for="c in columns"
+                :key="c.label"
+                scope="col"
+                :class="[c.cls, { 'is-sortable': c.key, 'is-sorted': c.key && sort.by === c.key }]"
+                :aria-sort="sortState(c.key)"
+              >
+                <button v-if="c.key" type="button" class="ar-log__sort" @click="sortBy(c.key)">
+                  {{ c.label }}
+                  <!-- ⭐ BOTH ARROWS, ALWAYS — his reference, 2026-08-21. A mark
+                       that appears only on the sorted column tells you where you
+                       ARE but never that the others can be sorted at all; a
+                       stacked pair says "this is a control" at rest, and lights
+                       the half that is active. -->
+                  <span class="ar-log__sortmark" aria-hidden="true">
+                    <svg width="9" height="12" viewBox="0 0 8 12">
+                      <path d="M4 0.6l3.2 4h-6.4z" :class="{ 'is-on': sort.by === c.key && 'asc' === sort.dir }" />
+                      <path d="M4 11.4l-3.2-4h6.4z" :class="{ 'is-on': sort.by === c.key && 'desc' === sort.dir }" />
+                    </svg>
+                  </span>
+                </button>
+                <template v-else>{{ c.label }}</template>
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -388,16 +923,29 @@ export default {
                   @mouseleave="hideUaTip"
                 >{{ statusMark(r).text }}</span>
               </td>
-              <td data-label="Endpoint">
+              <td data-label="Address">
                 <svg class="ar-cardico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="1.5" /><rect x="3" y="13" width="18" height="7" rx="1.5" /><line x1="7" y1="7.5" x2="7" y2="7.5" /><line x1="7" y1="16.5" x2="7" y2="16.5" /></svg>
+                <!-- A row that names its page shows the page alone: "Page (HTML)" above
+                     it said nothing the link does not. A row WITHOUT a name (recorded
+                     before 1.51.7) keeps the chip — the only thing that row can say. -->
                 <button
+                  v-if="!r.path"
                   type="button"
                   class="ar-log__pivot"
-                  :aria-label="`Show only ${r.endpoint}`"
-                  @mouseenter="showUaTip($event, 'Show only this endpoint', '')"
+                  :aria-label="`Show only ${surfaceName(r.endpoint)}`"
+                  @mouseenter="showUaTip($event, 'Show only this address', '')"
                   @mouseleave="hideUaTip"
                   @click="pivot('endpoint', r.endpoint)"
-                ><code class="ar-act-feed__ep">{{ r.endpoint }}</code></button>
+                ><code class="ar-act-feed__ep" :title="isRenamed(r.endpoint) ? r.endpoint : null">{{ surfaceName(r.endpoint) }}</code></button>
+                <a
+                  v-else
+                  class="ar-linkbtn ar-log__page"
+                  :href="r.path"
+                  target="_blank"
+                  rel="noopener"
+                  @mouseenter="showUaTip($event, r.title || readablePath(r.path), `${readablePath(r.path)} · opens in a new tab`)"
+                  @mouseleave="hideUaTip"
+                ><span class="ar-log__pagename">{{ shortTitle(r.title || readablePath(r.path)) }}</span></a>
               </td>
               <td v-if="hasNetwork" data-label="Network">
                 <svg class="ar-cardico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17" /><path d="M12 3.5c2.6 2.5 2.6 14.5 0 17-2.6-2.5-2.6-14.5 0-17z" /></svg>
@@ -438,23 +986,35 @@ export default {
       </div>
     </div>
 
-    <div v-if="rows.length" class="ar-log__foot">
+    <div v-if="shown.length" class="ar-log__foot">
       <p class="ar-log__count">
-        Showing <strong>{{ pageFrom }}–{{ pageTo }}</strong> of {{ total }}
+        Showing <strong>{{ pageFrom }}–{{ pageTo }}</strong> of
+        <template v-if="view === 'pages'">{{ pageTotal }} {{ pageTotal === 1 ? 'page' : 'pages' }}<template v-if="rangeLabel()"> · {{ rangeLabel() }}</template></template>
+        <template v-else-if="view === 'visits'">{{ visitTotal }} {{ visitTotal === 1 ? 'group' : 'groups' }} · {{ total }} requests</template>
+        <template v-else>{{ total }}</template>
       </p>
-      <div class="ar-log__pager">
-        <button type="button" class="ar-btn ar-btn--ghost" :disabled="!trail.length || loading" @click="newer">
-          ← Newer
-        </button>
-        <button type="button" class="ar-btn ar-btn--ghost" :disabled="!hasMore || loading" @click="older">
-          Older →
-        </button>
-      </div>
+      <PagerBar v-if="pages > 1" :page="page" :pages="pages" :busy="loading" label="Request log pages" @go="goPage" />
     </div>
 
-    <!-- The rule sits on the <p>, which spans the card; the prose inside is measured for
-         readability. Putting max-width on the <p> itself cropped the rule short of the card. -->
+    <!-- The rule sits on the <p>, which spans the card, and the prose now spans it too
+         (his call, 2026-10-19). ⛔ Never cap the <p> itself: that crops the rule short of the card. -->
     <p v-if="loaded" class="ar-log__note">
+      <!-- What a page's line counts, and what it cannot: reads of addresses that
+           are not one post have no line, so their number is said here. -->
+      <span v-if="view === 'pages'">
+        Each line counts the same reads as the page's row in Your Content: bot reads of the page or its
+        Markdown copy, leaving out refused requests, proven fakes, scripts and WordPress sites, and the
+        readers AI assistants sent you. Click a page to see each read with its time. Only the From and To
+        filters apply here; without them, it covers the days named under the list.
+        <template v-if="unattributed"> {{ unattributed.toLocaleString() }} bot {{ unattributed === 1 ? 'read was' : 'reads were' }} of addresses that are not one page (archives, tag pages, the blog index) and {{ unattributed === 1 ? 'is' : 'are' }} not listed.</template>
+        <template v-if="noAddress"> {{ noAddress.toLocaleString() }} more {{ noAddress === 1 ? 'was' : 'were' }} logged<template v-if="pagesKnownSince"> before {{ dayText(pagesKnownSince) }}</template> without the page they read, so they can't be placed on any line.</template>
+        <template v-if="pagesMatching"> Older traffic is still being matched to its pages, so these numbers may still rise.</template>
+      </span>
+      <!-- What a visit is, and the one thing it cannot tell apart. -->
+      <span v-if="view === 'visits'">
+        Each line is one visitor's requests with no more than {{ gapMinutes }} minutes between them. The log keeps no IP
+        addresses, so two people using the same assistant at the same moment from the same network show as one line.
+      </span>
       <!-- "older requests are deleted" is only true when auto-delete is on. With it off,
            nothing expires by age and the row cap is the only thing that removes anything. -->
       <span v-if="autoPrune">
@@ -466,6 +1026,20 @@ export default {
         Old requests are never deleted by age. The log keeps growing until it reaches
         {{ maxRows.toLocaleString() }} rows, after which the oldest are removed to make room — so read a
         full page as a floor, not a total.
+      </span>
+      <!-- ⭐ Each state names its own limit. "No crawler read this article" is a
+           conclusion, and it may be drawn from a question that was never asked
+           (the stream is off) or from one your cache answered before WordPress
+           heard it. Neither is the same as nobody coming. -->
+      <span v-if="pageViewsOn">
+        Visits to your pages are recorded too, but only the ones your server actually handles: if a
+        page is served from a cache — a CDN, or a caching plugin — WordPress never runs, so that visit
+        cannot be counted here.
+      </span>
+      <span v-else>
+        Visits to your pages are <strong>not</strong> being recorded — only the AI files above. Crawlers
+        may well be reading your articles; this log isn’t looking. Turn on “Record crawler visits to your
+        pages” in Settings → Visit Log.
       </span>
     </p>
 

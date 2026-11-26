@@ -43,6 +43,14 @@ final class Settings {
 			// not smear "poll failed" over perfectly good numbers, and vice versa.
 			'last_purge_at'    => 0,
 			'last_purge_error' => '',
+			// What the last purge was ASKED to clear and what it actually
+			// cleared. Two numbers because they can differ: the edge takes the
+			// list in batches, and a failure partway leaves the earlier batches
+			// cleared and the rest still stale. One number could only tell that
+			// story by lying about half of it. Both 0 for a purge-everything,
+			// which has no list.
+			'last_purge_urls'    => 0,
+			'last_purge_cleared' => 0,
 			// A 401/403 refusal stands the AUTOMATIC purge down (the token can't
 			// purge, and retrying on every save would be a nag plus a wasted
 			// request). Cleared by any clean purge — the manual button always
@@ -54,6 +62,31 @@ final class Settings {
 			// drops the record once the conflict stops firing, so a later
 			// recurrence shows again instead of staying silenced forever.
 			'dismissed'    => array(),
+			// The poll-time spoof check's verdicts: { operator => { at, sampled,
+			// verified, spoofed, unknown } } — whether the blocked traffic behind
+			// a warn conflict actually came from the operator's own published
+			// addresses ({@see SpoofCheck}). Replaced wholesale each successful
+			// run, so a verdict dies with its conflict; a failed run keeps the
+			// old map, which then ages out ({@see SpoofCheck::FRESH_SECONDS})
+			// rather than vanishing.
+			'spoof_checks' => array(),
+			// When each currently-firing conflict was FIRST seen: { id => unix }.
+			// ⭐⭐ WHY THIS EXISTS. The conflicts are recomputed from observed
+			// behaviour on every read and stored nowhere, so a card could say "in
+			// the last 7 days" and nothing could say WHEN IT STARTED — his words,
+			// 2026-08-28: "I don't know since when these are there." A warning
+			// with no age reads as either brand new or ancient, and the two call
+			// for different reactions.
+			// ⛔ Same lifecycle as `dismissed` above, deliberately: the record
+			// dies with the situation ({@see note_first_seen}), so a conflict that
+			// ends and returns is correctly dated from its RETURN, not from the
+			// first time it ever happened.
+			'first_seen'   => array(),
+			// The names in Agentimus's one Cloudflare rule: { name => form }. Holds
+			// what Cloudflare confirmed, so a removal that failed stays here and
+			// is tried again ({@see EdgeBlock::reconcile()}).
+			'edge_names'   => array(),
+			'edge_error'   => '',
 		);
 	}
 
@@ -91,6 +124,31 @@ final class Settings {
 	}
 
 	/**
+	 * The stored spoof-check verdicts, operator => tally ({@see SpoofCheck}).
+	 *
+	 * @return array<string,array>
+	 */
+	public function spoof_checks() {
+		return (array) $this->get( 'spoof_checks', array() );
+	}
+
+	/**
+	 * Store the spoof check's verdicts — the whole map at once, replacing the
+	 * previous run's, so operators no longer in conflict drop out with it.
+	 *
+	 * @param array<string,array> $map Operator => tally.
+	 * @return void
+	 */
+	public function note_spoof_checks( array $map ) {
+		$all = $this->all();
+		if ( (array) $all['spoof_checks'] === $map ) {
+			return; // The common hourly case: nothing changed, write nothing.
+		}
+		$all['spoof_checks'] = $map;
+		$this->persist( $all );
+	}
+
+	/**
 	 * The ids the owner has hidden.
 	 *
 	 * @return string[]
@@ -118,6 +176,63 @@ final class Settings {
 			$all['dismissed'] = $kept;
 			$this->persist( $all );
 		}
+	}
+
+	/**
+	 * Stamp the conflicts firing right now, and forget the ones that stopped.
+	 *
+	 * Returns the whole map so the caller can date each conflict without a second
+	 * read. Ids already known keep their original stamp — that is the entire
+	 * point — and ids no longer firing are dropped, so a situation that ends and
+	 * later returns is dated from the return.
+	 *
+	 * ⭐ WRITES ONLY WHEN THE SET CHANGES, exactly as {@see prune_dismissed()}
+	 * does. On a site whose conflicts are steady — which is every site, most days
+	 * — this costs one option read and no write at all, which is what makes it
+	 * safe on the read paths that call it (the screen, the MCP tool, and the
+	 * findings list, whose own rule is that it must not do real work on an admin
+	 * page load).
+	 *
+	 * @param string[] $active_ids The ids currently detected.
+	 * @return array<string,int> id => first-seen unix timestamp.
+	 */
+	public function note_first_seen( array $active_ids ) {
+		$all   = $this->all();
+		$known = (array) ( isset( $all['first_seen'] ) ? $all['first_seen'] : array() );
+		$now   = time();
+		$kept  = array();
+		foreach ( $active_ids as $id ) {
+			$id          = (string) $id;
+			$kept[ $id ] = isset( $known[ $id ] ) ? (int) $known[ $id ] : $now;
+		}
+		if ( $kept !== $known ) {
+			$all['first_seen'] = $kept;
+			$this->persist( $all );
+		}
+		return $kept;
+	}
+
+	/**
+	 * The names in Agentimus's Cloudflare rule.
+	 *
+	 * @return array<string,string> Name => form.
+	 */
+	public function edge_names() {
+		return (array) $this->get( 'edge_names', array() );
+	}
+
+	/**
+	 * Record what the rule now holds, and any failure to change it.
+	 *
+	 * @param array<string,string> $names Name => form.
+	 * @param string               $error What went wrong, or ''.
+	 * @return void
+	 */
+	public function note_edge( array $names, $error = '' ) {
+		$all               = $this->all();
+		$all['edge_names'] = $names;
+		$all['edge_error'] = sanitize_text_field( (string) $error );
+		$this->persist( $all );
 	}
 
 	/**
@@ -160,9 +275,11 @@ final class Settings {
 		$all['last_poll_at'] = 0;
 		$all['last_error']   = '';
 		// A new token is a new question — forget the old one's purge verdicts.
-		$all['last_purge_at']    = 0;
-		$all['last_purge_error'] = '';
-		$all['purge_denied']     = false;
+		$all['last_purge_at']      = 0;
+		$all['last_purge_error']   = '';
+		$all['last_purge_urls']    = 0;
+		$all['last_purge_cleared'] = 0;
+		$all['purge_denied']       = false;
 		$this->persist( $all );
 	}
 
@@ -181,16 +298,26 @@ final class Settings {
 	 * when one happened (a clean purge clears the previous error AND re-arms
 	 * the automatic path).
 	 *
-	 * @param string $error  Human-readable failure, or '' for a clean purge.
-	 * @param bool   $denied Whether the failure was a permission refusal
-	 *                       (401/403) — stands the automatic path down.
+	 * ⭐ And how much of it landed. A URL purge goes to the edge in batches, so
+	 * a failure partway is a PARTIAL outcome — some pages fresh, the rest still
+	 * serving yesterday — and recording only "it failed" leaves the owner no way
+	 * to know which. Both counts are 0 for a purge-everything: that call has no
+	 * list, and inventing one would be a number nobody measured.
+	 *
+	 * @param string $error     Human-readable failure, or '' for a clean purge.
+	 * @param bool   $denied    Whether the failure was a permission refusal
+	 *                          (401/403) — stands the automatic path down.
+	 * @param int    $attempted URLs this purge was asked to clear.
+	 * @param int    $cleared   URLs the edge confirmed it dropped.
 	 * @return void
 	 */
-	public function record_purge( $error = '', $denied = false ) {
-		$all                     = $this->all();
-		$all['last_purge_at']    = time();
-		$all['last_purge_error'] = sanitize_text_field( (string) $error );
-		$all['purge_denied']     = '' === (string) $error ? false : (bool) $denied;
+	public function record_purge( $error = '', $denied = false, $attempted = 0, $cleared = 0 ) {
+		$all                       = $this->all();
+		$all['last_purge_at']      = time();
+		$all['last_purge_error']   = sanitize_text_field( (string) $error );
+		$all['last_purge_urls']    = max( 0, (int) $attempted );
+		$all['last_purge_cleared'] = max( 0, min( (int) $cleared, (int) $attempted ) );
+		$all['purge_denied']       = '' === (string) $error ? false : (bool) $denied;
 		$this->persist( $all );
 	}
 
@@ -219,6 +346,10 @@ final class Settings {
 			'lastError'      => (string) $all['last_error'],
 			'lastPurgeAt'    => (int) $all['last_purge_at'],
 			'lastPurgeError' => (string) $all['last_purge_error'],
+			'lastPurgeUrls'    => (int) $all['last_purge_urls'],
+			'lastPurgeCleared' => (int) $all['last_purge_cleared'],
+			'edgeNames'        => array_keys( (array) $all['edge_names'] ),
+			'edgeError'        => (string) $all['edge_error'],
 		);
 	}
 }

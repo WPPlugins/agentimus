@@ -92,8 +92,7 @@ final class Endpoints {
 			return;
 		}
 
-		$uri  = Request::uri();
-		$path = '/' . ltrim( (string) wp_parse_url( $uri, PHP_URL_PATH ), '/' );
+		$path = Request::path();
 
 		// Guarantee a 200 robots.txt. WordPress's virtual robots.txt can come back 404
 		// on some hosts — the body is served but the status is wrong, which a strict
@@ -189,7 +188,7 @@ final class Endpoints {
 				// rather than send a cacheable 200 body of "# Not found" — a soft-404
 				// and a weak existence oracle for private / scheduled slugs.
 				if ( $post && 'publish' === $post->post_status && '' === (string) $post->post_password ) {
-					$this->send( MarkdownCache::post( $post_id ), 'text/markdown', 'markdown' );
+					$this->send( MarkdownCache::post( $post_id ), 'text/markdown', 'markdown', 3600, $post_id );
 				}
 			}
 			return; // Unknown / out-of-scope / non-public .md path: let WordPress 404 normally.
@@ -214,7 +213,7 @@ final class Endpoints {
 		if ( is_singular() ) {
 			$id = get_queried_object_id();
 			if ( $id && $this->post_in_scope( $id ) ) {
-				$this->send( MarkdownCache::post( $id ), 'text/markdown', 'markdown' );
+				$this->send( MarkdownCache::post( $id ), 'text/markdown', 'markdown', 3600, $id );
 			}
 		}
 		if ( is_front_page() || is_home() || is_archive() || is_search() ) {
@@ -422,7 +421,7 @@ final class Endpoints {
 		);
 	}
 
-	private function send( $body, $content_type, $label = '', $max_age = 3600 ) {
+	private function send( $body, $content_type, $label = '', $max_age = 3600, $post_id = 0 ) {
 		// Optional hard enforcement (opt-in): deny denylisted/spoofed agents before
 		// we serve — and before we record a hit, so a blocked request never appears
 		// in the log as though it were served.
@@ -430,7 +429,8 @@ final class Endpoints {
 		// refused (never as a read) — see Guard::maybe_block().
 		Guard::maybe_block( $label );
 		if ( '' !== $label ) {
-			\Agentimus\Activity\Recorder::record( $label );
+			// A post's .md twin is a read of that post, counted against it like its HTML.
+			\Agentimus\Activity\Recorder::record( $label, false, '', (int) $post_id );
 		}
 		if ( ! headers_sent() ) {
 			status_header( 200 );
@@ -508,7 +508,10 @@ final class Endpoints {
 	 * entirely when the `link_headers` surface is ceded.
 	 */
 	public function link_headers() {
-		if ( is_admin() || $this->yields( 'link_headers' ) ) {
+		// headers_sent(): as ai_signal_headers() below. Nothing can be added to a
+		// response that has already begun, and trying only logs a warning over
+		// whatever emitted early.
+		if ( is_admin() || headers_sent() || $this->yields( 'link_headers' ) ) {
 			return;
 		}
 		if ( ! $this->link_present( 'api-catalog' ) ) {
@@ -570,8 +573,34 @@ final class Endpoints {
 		if ( ! $id || ! $this->post_in_scope( $id ) ) {
 			return '';
 		}
-		$permalink = get_permalink( $id );
-		return $permalink ? untrailingslashit( $permalink ) . '.md' : '';
+		return self::markdown_url( (string) get_permalink( $id ) );
+	}
+
+	/**
+	 * The .md twin of a permalink, or '' when it has none. route() answers only a
+	 * PATH ending in .md, so a query-string permalink (plain permalinks' "?p=123",
+	 * or a post type without rewrites) has no twin — "?p=123.md" would be a dead
+	 * address. Every surface that advertises a twin builds it here.
+	 *
+	 * @param string $permalink The page's permalink.
+	 * @return string
+	 */
+	public static function markdown_url( $permalink ) {
+		$permalink = (string) $permalink;
+		if ( '' === $permalink || '' !== (string) wp_parse_url( $permalink, PHP_URL_QUERY ) ) {
+			return '';
+		}
+		return untrailingslashit( $permalink ) . '.md';
+	}
+
+	/**
+	 * Whether pages have .md twins at all: not on plain permalinks, where every
+	 * link is "?p=123". Gates the sentences that tell agents to append .md.
+	 *
+	 * @return bool
+	 */
+	public static function markdown_urls_work() {
+		return '' !== (string) get_option( 'permalink_structure', '' );
 	}
 
 	/**
@@ -640,6 +669,17 @@ final class Endpoints {
 		}
 		if ( ! empty( $new ) ) {
 			$output = rtrim( $output ) . "\n\n" . implode( "\n", $new ) . "\nDisallow: /\n";
+		}
+
+		// 2b. The owner's own rules (Settings → Crawler Policy), appended exactly
+		// as written. APPEND-ONLY by design: the box can add to the generated file
+		// but never rewrite it, so an edit cannot break the Content-Signal or the
+		// trainer blocks above — and clearing the box is the whole reset. Placed
+		// before the sitemap guard so an owner writing their own Sitemap: line
+		// suppresses ours instead of duplicating it.
+		$extra = trim( (string) $this->settings->get( 'robots_extra', '' ) );
+		if ( '' !== $extra ) {
+			$output = rtrim( $output ) . "\n\n" . $extra . "\n";
 		}
 
 		// 3. Advertise a sitemap only if nobody else has — and never on an SEO
@@ -721,8 +761,7 @@ final class Endpoints {
 			return;
 		}
 
-		$uri  = Request::uri();
-		$path = strtolower( (string) wp_parse_url( $uri, PHP_URL_PATH ) );
+		$path = strtolower( Request::path() );
 		if ( '/llms.txt' === $path || '/llms-full.txt' === $path || '/robots.txt' === $path
 			|| '.md' === substr( $path, -3 ) || 0 === strpos( $path, '/.well-known/' )
 			|| false !== strpos( $path, '/feed' ) ) {
