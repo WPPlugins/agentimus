@@ -96,7 +96,7 @@ final class Registrar {
 	 * so renaming one here still fails a test instead of silently changing the
 	 * public tool name.
 	 */
-	const WRITE_SLUGS = array( 'create-content', 'update-content', 'edit-content', 'describe-image', 'describe-content-image', 'write-description', 'write-topics', 'write-search-fields', 'apply-fix', 'set-aside-page', 'dismiss-search', 'retry-announcement', 'review-client', 'recheck-client', 'set-aside-search-page', 'update-settings', 'save-citation-product', 'refresh-data', 'purge-edge-cache', 'list-content', 'create-term', 'update-term', 'import-media', 'update-media', 'trash-content', 'restore-content', 'save-skill' );
+	const WRITE_SLUGS = array( 'create-content', 'update-content', 'edit-content', 'describe-image', 'describe-content-image', 'write-description', 'write-topics', 'write-search-fields', 'apply-fix', 'set-aside-page', 'dismiss-search', 'retry-announcement', 'review-client', 'recheck-client', 'set-aside-search-page', 'keep-pages-apart', 'update-settings', 'save-citation-product', 'refresh-data', 'purge-edge-cache', 'list-content', 'create-term', 'update-term', 'import-media', 'update-media', 'trash-content', 'restore-content', 'save-skill' );
 
 	/** Write tools behind a switch of their own: a connection that could write before gains nothing from an upgrade. */
 	const SWITCHED_TOOLS = array(
@@ -1306,6 +1306,18 @@ final class Registrar {
 						'Searches that several pages are splitting: the engine sends one search to one page at a time, so competing pages take turns and every turn a weaker page takes is a click the strong one loses. The heaviest few, ranked by showings.'
 					),
 					'collisionsTotal' => self::i( 'How many split searches exist in total; the list above carries the heaviest few.' ),
+					'keptApart'       => self::arr(
+						array(
+							'key'   => self::s( 'The group as stored: its page addresses joined by a newline.' ),
+							'pages' => self::arr(
+								array(
+									'title' => self::s(),
+									'url'   => self::s(),
+								)
+							),
+						),
+						'Groups of pages the owner marked DIFFERENT ON PURPOSE (keep-pages-apart). A search split between exactly one of these groups is left out of `collisions` above — the pages are meant to be separate, so never advise merging them or pointing one at the other.'
+					),
 					'outOfScope'      => self::i( 'How many measured PAGES this report deliberately says nothing about, because the owner switched their content type off for checking. Above zero means these lists cover part of the measured site, not all of it — the pages are not missing, they are excluded on purpose. Pages with no post behind them (the home page, archives) are never excluded, since no content type governs them.' ),
 				)
 			),
@@ -1675,7 +1687,7 @@ final class Registrar {
 				. 'user-agent string and `verifiedHits` of those requests proved to be really it. `suggestedRule` '
 				. 'is the exact user-agent fragment a block or allow would match on — pass it nothing, pass '
 				. 'review-client the `ua`. Then the standing decisions: `blocked` (turned away at the door), '
-				. '`allowed` (never blocked, never queued again) and `ignored` (a not-now, no policy either way, '
+				. '`allowed` (never blocked, never queued again — except that a request proven to be an impostor of a verifiable bot is still refused) and `ignored` (a not-now, no policy either way, '
 				. 'which returns if the client changes materially). `verifiers` is the separate list of crawlers '
 				. 'whose identity CAN be proved by reverse DNS or published IP ranges — recheck-client only works '
 				. 'on those. Empty queue plus enabled=true means nothing needs a verdict; enabled=false means the '
@@ -4564,6 +4576,70 @@ final class Registrar {
 		);
 
 		$this->add(
+			'keep-pages-apart',
+			__( 'Keep pages apart on purpose, or undo it', 'agentimus' ),
+			'Marks a GROUP of pages as different on purpose, so a search split between exactly those pages stops '
+				. 'being a finding. Or undoes it, with apart=false. Use it when a split search (read-search-opportunities '
+				. '`collisions`, or the split row in read-findings) is between pages the owner MEANS to keep separate: '
+				. 'two companion posts such as a budget list and a premium list that a bare search catches together. '
+				. 'There "keep one page, point the others at it" is advice against what the owner published. '
+				. 'Send `urls`: every page in the split, as their addresses on this site. Nothing about any page changes, '
+				. 'no page leaves any worklist and no search is hidden. Only the advice to merge THESE pages is withdrawn; '
+				. 'if another page joins the split later, it is a new split and comes back. '
+				. '⛔ Not a way to clear the list: when the pages really answer the same question, leave the finding '
+				. 'and advise merging, pointing one at the other, or making one answer something else. Ask the owner '
+				. 'when unsure. Returns the whole kept-apart list, so quote that rather than keeping your own.',
+			self::obj(
+				array(
+					'urls'  => array(
+						'type'        => 'array',
+						'items'       => array( 'type' => 'string' ),
+						'minItems'    => 2,
+						'description' => 'Every page in the split, as its address on this site (the `url` of each page in a collisions row).',
+					),
+					'apart' => array(
+						'type'        => 'boolean',
+						'description' => 'True (the default) keeps them apart; false undoes it.',
+						'default'     => true,
+					),
+				),
+				array( 'urls' )
+			),
+			self::obj(
+				array(
+					'pages'     => array(
+						'type'  => 'array',
+						'items' => array( 'type' => 'string' ),
+					),
+					'apart'     => self::b( 'Whether these pages are kept apart NOW.' ),
+					'changed'   => self::b( 'Whether THIS call changed it.' ),
+					'message'   => self::s( 'Plain sentence for the owner.' ),
+					'keptApart' => self::arr(
+						array(
+							'key'   => self::s( 'The group as stored: its page addresses joined by a newline.' ),
+							'pages' => self::arr(
+								array(
+									'title' => self::s(),
+									'url'   => self::s(),
+								)
+							),
+						),
+						'Groups of pages the owner marked DIFFERENT ON PURPOSE (keep-pages-apart). A search split between exactly one of these groups is left out of `collisions` above — the pages are meant to be separate, so never advise merging them or pointing one at the other.'
+					),
+				)
+			),
+			function ( $input ) {
+				$in = is_array( $input ) ? $input : array();
+				return ( new Triage( $this->settings ) )->keep_pages_apart(
+					array_map( 'strval', (array) ( $in['urls'] ?? array() ) ),
+					isset( $in['apart'] ) ? (bool) $in['apart'] : true
+				);
+			},
+			$manage,
+			false // Writes.
+		);
+
+		$this->add(
 			'dismiss-search',
 			__( 'Set a search aside, or put it back', 'agentimus' ),
 			'Sets aside ONE SEARCH — the string itself, not a page — so no page is judged on whether it '
@@ -4682,7 +4758,7 @@ final class Registrar {
 				. 'somebody judges it. '
 				. 'block adds a user-agent rule to the denylist and turns enforcement on: matching clients are '
 				. 'refused at the door from then on. allow does the opposite and permanently — an allowed client '
-				. 'is never blocked and never queued again. ignore is neither: no policy changes, the row simply '
+				. 'is never blocked and never queued again; only a request proven to be an impostor of a verifiable bot is still refused under an allowed name. ignore is neither: no policy changes, the row simply '
 				. 'leaves, and it comes back if the client grows well past the volume you saw. forget removes an '
 				. 'earlier block, allow or ignore (say which with `list`), putting the client back to undecided. '
 				. 'To forget an ignore, send the row’s `key` from read-clients as `ua`. '

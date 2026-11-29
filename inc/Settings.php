@@ -115,6 +115,7 @@ final class Settings {
 			'optimize_ignored'     => array(), // Post IDs the owner marked "not cited content" from the Optimize worklist — pages that aren't meant to be quoted (landing/utility/index). Left out of citability grading entirely; always shown as a visible "set aside" count so the score stays honest.
 			'search_ignored'       => array(), // Post IDs set aside from the Search Opportunities worklist — pages the owner doesn't want search suggestions for. Its OWN list, not shared with optimize_ignored: "don't grade this for citability" and "don't suggest search fixes for this" are different judgements. Shown inside the Search Opportunities section so it is never a hidden ledger.
 			'search_ignored_urls'  => array(), // Its URL-keyed twin, for pages that map to no post (the homepage on some sites, an archive, a gone permalink) — the only identity such a page has. Same judgement, different key ({@see \Agentimus\Search\Pages::key}).
+			'search_kept_apart'    => array(), // Groups of pages the owner marked DIFFERENT ON PURPOSE (two companion posts, a budget and a premium list): each entry is the group's page URLs, sorted, joined by a newline. A split search between exactly those pages stops being a finding; a new page joining the split brings it back.
 			'search_dismissed'     => array(), // SEARCHES the owner dismissed — the strings themselves, not pages. The three lists above all excuse a PAGE; this excuses a QUESTION. When the reported search is the problem (a URL somebody pasted, a phrase this site can never answer), setting aside the page it landed on would remove good writing from the worklist to silence a bad query — so this is its own ledger, and no page is touched. Site-wide by design: a junk search is junk wherever it lands, and it lands on several pages ({@see \Agentimus\Search\Noise}).
 			'rest_namespaces'  => array(), // Owner-curated REST namespaces to publish in discovery (opt-in; empty = none).
 			'oauth_auth_server' => '',     // Optional OAuth authorization-server URL; when set, serve RFC 9728 protected-resource metadata. Never fabricate RFC 8414.
@@ -167,7 +168,7 @@ final class Settings {
 				'store_flagged_ips' => false, // Opt-in, minimised IP capture: store the source IP ONLY for clients flagged as an impersonator (failed reverse-DNS) or a legacy-device spoof, so the review card can show real addresses to block. OFF by default — the ONLY setting that makes the plugin keep personal data. Short retention, cleared with the log, PURGED when switched back off. See Activity\FlaggedIps.
 				'identify_bots'    => false, // Opt-in: reverse-DNS EVERY recorded bot hit (not just claimed search engines) and store the owning NETWORK (e.g. amazonaws.com, googlebot.com) — the "who is accessing me" attribution — WITHOUT the IP (the resolved network is org-level, not personal). Verifiable engines additionally get their verified/impostor verdict from the same lookup. OFF by default because it makes outbound DNS (bounded by the same budget/breaker as verify_bots). See BotVerifier::attribute_ip.
 			'blocked_agents'   => array(), // Owner's custom user-agent substrings to deny (case-insensitive). Empty = none.
-			'allowed_agents'   => array(), // Owner's trust-list (via the activity panel's "Allow"): never blocked, never flagged for review. Empty = none.
+			'allowed_agents'   => array(), // Owner's trust-list (via the activity panel's "Allow"): never blocked (unless a verifiable claim is proven forged), never flagged for review. Empty = none.
 				'verifier_disabled' => array(), // Tokens of BUILT-IN verified-bot registry entries the owner switched off. A disabled entry's bot simply becomes unverifiable (verdicts stay 0) — nothing is ever flagged by an absence. See VerifierRegistry.
 				'verifier_custom'   => array(), // Owner-ADDED verified-bot entries: { token, label, ua, domains[], url }. For operators that publish verification data (rDNS suffixes and/or an IP-range file) after this release — the owner shouldn't wait for a plugin update to trust them. Sanitised hard in sanitize(); bounded count.
 			// Exposure controls — reduce what an ANONYMOUS visitor (crawler / bot /
@@ -1135,6 +1136,28 @@ final class Settings {
 			}
 		}
 		$clean['search_ignored_urls'] = array_values( array_slice( array_unique( $surl ), 0, 1000 ) );
+
+		// Pages kept apart ON PURPOSE — whole groups, never single pages. Each
+		// member goes through the same same-host + normalize rule as the URL list
+		// above, and the group is re-keyed by the one function that matches it
+		// ({@see \Agentimus\Search\Collisions::apart_key()}), so an entry that is
+		// stored can always be matched and always be undone.
+		$apart_in = isset( $input['search_kept_apart'] ) ? (array) $input['search_kept_apart'] : array();
+		$apart    = array();
+		foreach ( $apart_in as $group ) {
+			$members = array();
+			foreach ( explode( "\n", (string) $group ) as $u ) {
+				$u = Search\Pages::key( esc_url_raw( trim( $u ) ) );
+				if ( '' !== $u && strtolower( (string) wp_parse_url( $u, PHP_URL_HOST ) ) === $home_host ) {
+					$members[] = $u;
+				}
+			}
+			$key = Search\Collisions::apart_key( $members );
+			if ( '' !== $key ) {
+				$apart[] = $key;
+			}
+		}
+		$clean['search_kept_apart'] = array_values( array_slice( array_unique( $apart ), 0, 500 ) );
 
 		// Dismissed SEARCHES — the strings, not pages. Normalized through the same
 		// helper that matches them, so a difference in case or spacing can never
