@@ -76,6 +76,9 @@ final class Module {
 		add_action( self::CRON, array( Referrals::class, 'prune' ) );
 		add_action( self::CRON, array( UnknownSources::class, 'prune' ) );
 		add_action( self::CRON, array( FlaggedIps::class, 'prune' ) );
+		// Rows logged before they carried a post are matched to one, a batch a day as a floor;
+		// any screen that reads per-post traffic also moves it along {@see \Agentimus\PostTraffic::backfill()}.
+		add_action( self::CRON, array( \Agentimus\PostTraffic::class, 'backfill' ), 20, 0 );
 		// Opting back out of IP storage purges what was kept (Settings::update fires this).
 		add_action( 'agentimus_flagged_ips_purge', array( FlaggedIps::class, 'clear' ) );
 		// Suggest privacy-policy text for the site owner — but only while the opt-in
@@ -259,6 +262,8 @@ final class Module {
 					'signer'   => array( 'type' => 'string' ),
 					// Prefix match only — see Repository::log().
 					'ua'       => array( 'type' => 'string' ),
+					// One post's reads — the hand-off from Your Content's traffic detail.
+					'post'     => array( 'type' => 'integer' ),
 					'before'   => array( 'type' => 'integer' ),
 					'per_page' => array( 'type' => 'integer' ),
 					// Sorting. 'at' (newest first) is the default and the only one
@@ -504,12 +509,18 @@ final class Module {
 		if ( $max < 1 ) {
 			return true; // Cap disabled.
 		}
-		$key   = 'agentimus_beacon_rate';
+		// ⛔ One key PER CLOCK WINDOW, like every sibling limiter. A single
+		// fixed key got a fresh 60-second life on every hit, so under steady
+		// traffic it never expired: it climbed to the cap and then refused
+		// every hit for a minute, over and over — about 30% of real visits
+		// lost at half the cap (found in the 2026-10-23 audit). Kept for two
+		// windows so a hit at a window's edge still finds its count.
+		$key   = 'agentimus_beacon_rate_' . (int) floor( time() / self::BEACON_RATE_WINDOW );
 		$count = (int) get_transient( $key );
 		if ( $count >= $max ) {
 			return false;
 		}
-		set_transient( $key, $count + 1, self::BEACON_RATE_WINDOW );
+		set_transient( $key, $count + 1, self::BEACON_RATE_WINDOW * 2 );
 		return true;
 	}
 
@@ -565,7 +576,15 @@ final class Module {
 			);
 		}
 		$this->settings->block_agent( $token );
-		return rest_ensure_response( $this->block_payload() );
+		$payload = $this->block_payload();
+
+		// The owner's click only. An agent's block goes through Review and stays local.
+		$cloudflare = new \Agentimus\Cloudflare\Settings();
+		$core       = new Settings();
+		if ( $core->get( 'cf_edge_block', false ) && $cloudflare->connected() ) {
+			$payload['edge'] = ( new \Agentimus\Cloudflare\EdgeBlock( $cloudflare, $core ) )->add( $token );
+		}
+		return rest_ensure_response( $payload );
 	}
 
 	/**
@@ -936,6 +955,11 @@ final class Module {
 			$args['ua'] = substr( $ua, 0, 255 );
 		}
 
+		$post = absint( $request->get_param( 'post' ) );
+		if ( $post > 0 ) {
+			$args['post'] = $post;
+		}
+
 		// ⚠️ Validated per TOKEN, not on the joined string: one bad entry in a
 		// list is still a typo the owner should be told about, and a silent drop
 		// would quietly widen the result set instead of narrowing it.
@@ -994,12 +1018,19 @@ final class Module {
 		}
 
 		$group = strtolower( trim( (string) $request->get_param( 'group' ) ) );
-		if ( '' !== $group && ! in_array( $group, array( 'rows', 'visits' ), true ) ) {
+		if ( '' !== $group && ! in_array( $group, array( 'rows', 'visits', 'pages' ), true ) ) {
 			return new \WP_Error(
 				'agentimus_bad_group',
-				__( 'Group must be "rows" or "visits".', 'agentimus' ),
+				__( 'Group must be "rows", "visits" or "pages".', 'agentimus' ),
 				array( 'status' => 400 )
 			);
+		}
+
+		if ( 'pages' === $group ) {
+			// ⭐ Only the dates narrow the Pages view: a page's line is the same reads
+			// its Your Content row counts, and a client or status filter would make
+			// the two disagree. The screen hides the other controls in this view.
+			return rest_ensure_response( \Agentimus\PostTraffic::pages( array_intersect_key( $args, array_flip( array( 'from', 'to', 'offset', 'per_page' ) ) ) ) );
 		}
 
 		return rest_ensure_response( 'visits' === $group ? Repository::visits( $args ) : Repository::log( $args ) );

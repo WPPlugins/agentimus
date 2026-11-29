@@ -306,15 +306,19 @@ final class Admin {
 			return $text;
 		}
 
-		// Once the Dashboard's review ask has been answered for good, this line
-		// stops asking too — "never asks again" holds everywhere, and someone
-		// who already reviewed isn't asked on every screen forever. Core's
-		// default footer text stands in.
+		$name = '<strong>' . esc_html__( 'Agentimus', 'agentimus' ) . '</strong>';
+
+		// Once the review ask has been answered for good (the Dashboard's prompt,
+		// or a click on the stars below), this line stops asking too. "Never asks
+		// again" holds everywhere, and the plugin keeps its name in its own footer.
 		if ( Review::closed() ) {
-			return $text;
+			return sprintf(
+				/* translators: %s: plugin name (bold). */
+				__( 'Thank you for using %s.', 'agentimus' ),
+				$name
+			);
 		}
 
-		$name  = '<strong>' . esc_html__( 'Agentimus', 'agentimus' ) . '</strong>';
 		$stars = sprintf(
 			'<a href="%1$s" target="_blank" rel="noopener" aria-label="%2$s" class="agentimus-rating-link">&#9733;&#9733;&#9733;&#9733;&#9733;</a>',
 			esc_url( 'https://wordpress.org/support/plugin/agentimus/reviews/?rate=5#new-post' ),
@@ -994,10 +998,27 @@ final class Admin {
 				// whole release, and there is one thing an owner may want to do.
 				// ⭐ A one-fix release gets ONE row (1.51.9, and again 1.52.1): the
 				// discovery file now passes its own protocol's schema.
+				// ⭐ 1.53.0 is three new things and no fixes row: traffic for each
+				// page, the By page view, and the posts-list column. "Readers from
+				// AI" is the name for people an AI sent, everywhere — never "visits".
+				// ⭐ 1.53.1 is one fix, so ONE row: classic-editor posts were
+				// flagged for searches they answer, and leave the list on their own.
+				// ⭐ ONLY THIS RELEASE'S ROWS — his call, 2026-10-30, ending the run of
+				// releases that kept the older rows (1.53.2 to 1.53.6, 13 rows by the end,
+				// for a one-fix release). Older news is under "Older releases" in the
+				// dialog, read from the changelog.
+				// ⭐ 1.57.3 is one new thing and one fix, so TWO rows: pages kept apart
+				// on purpose, and an allowed name no longer lets in a fake that fails
+				// the identity check. Names no bot (his rule).
+				array(
+					'icon'  => 'search',
+					'title' => 'Pages That Are Different On Purpose',
+					'text'  => 'When two pages you meant to keep separate share a search, like a budget list and a premium list, mark them Different on purpose and the split stops being a finding.',
+				),
 				array(
 					'icon'  => 'shield',
-					'title' => 'Discovery File Passes Its Schema',
-					'text'  => 'Your discovery.json now follows version 1.1 of its protocol, which describes your projects too, and it passes that protocol\'s own checks. Two small format errors that some sites had are fixed.',
+					'title' => 'Allowed Names Can’t Be Borrowed',
+					'text'  => 'A crawler you allowed still gets in. A visit that only borrows its name and fails the identity check is now turned away, like any other fake.',
 				),
 			),
 		);

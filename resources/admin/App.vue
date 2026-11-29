@@ -1,4 +1,5 @@
 <script>
+import { edgeBlockNotice } from './js/edgeBlockWords.js';
 import { createApi } from './js/api.js';
 import { navIcon } from './js/groupIcons.js';
 import { tipGuard } from './js/tipGuard.js';
@@ -24,6 +25,8 @@ import GoogleIndexPanel from './components/GoogleIndexPanel.vue';
 import SearchPerformance from './components/SearchPerformance.vue';
 import SearchOpportunities from './components/SearchOpportunities.vue';
 import AgentAccess from './components/AgentAccess.vue';
+import AbilitiesPanel from './components/AbilitiesPanel.vue';
+import SkillsPanel from './components/SkillsPanel.vue';
 import IntegrationsPanel from './components/integrations/IntegrationsPanel.vue';
 import AnnouncementsPanel from './components/integrations/AnnouncementsPanel.vue';
 import ReviewMenu from './components/ReviewMenu.vue';
@@ -68,7 +71,7 @@ const LEGACY_HASHES = { today: 'findings', attention: 'findings', 'ai-traffic': 
 
 export default {
   name: 'AgentimusApp',
-  components: { ScoreRail, SettingsForm, ReadinessPanel, DiscoveryHub, ActivityPanel, AudiencePanel, SurfaceTiles, SiteSystems, WhatsNew, ReviewAsk, AssistantLauncher, AssistantDrawer, AiTrafficPanel, RequestLog, EdgePanel, BingPanel, GoogleIndexPanel, SearchPerformance, SearchOpportunities, AgentAccess, IntegrationsPanel, AnnouncementsPanel, ReviewMenu, OnboardingWizard, AboutPanel, ConfirmDialog, VisibilityPanel, ReportPanel, TodayLine, TodayPanel, ContentWorklist, CheckScopePanel, SupportDialog },
+  components: { ScoreRail, SettingsForm, ReadinessPanel, DiscoveryHub, ActivityPanel, AudiencePanel, SurfaceTiles, SiteSystems, WhatsNew, ReviewAsk, AssistantLauncher, AssistantDrawer, AiTrafficPanel, RequestLog, EdgePanel, BingPanel, GoogleIndexPanel, SearchPerformance, SearchOpportunities, AgentAccess, AbilitiesPanel, SkillsPanel, IntegrationsPanel, AnnouncementsPanel, ReviewMenu, OnboardingWizard, AboutPanel, ConfirmDialog, VisibilityPanel, ReportPanel, TodayLine, TodayPanel, ContentWorklist, CheckScopePanel, SupportDialog },
   // The styled hover bubble (shared with the activity tables) — the score rail's
   // rung and next-step hints use it instead of slow, unthemeable native titles.
   props: {
@@ -93,7 +96,7 @@ export default {
     // always mounted and always in the menu, but a cold load on #report was
     // dropping onto the dashboard because this list — not tabs() — is what a
     // refresh validates against. His catch, 2026-08-24.
-    let startTab = ['findings', 'dashboard', 'report', ...activityTabs, 'agent-access', 'integrations', 'announcements', 'visibility', 'settings', 'readiness', 'discovery', 'about'].includes(fromHash) ? fromHash : 'dashboard';
+    let startTab = ['findings', 'dashboard', 'report', ...activityTabs, 'agent-access', 'abilities', 'skills', 'integrations', 'announcements', 'visibility', 'settings', 'readiness', 'discovery', 'about'].includes(fromHash) ? fromHash : 'dashboard';
     if (activityTabs.includes(startTab) && !actOn) startTab = 'dashboard';
     return {
       api: createApi(this.boot),
@@ -115,7 +118,7 @@ export default {
       // Which tab and page the list is currently showing. Held here, not in the
       // panel, because the panel asks the App to fetch and the two must agree
       // about what was asked for.
-      worklistWhere: { filter: 'fixable', page: 1, issue: '' },
+      worklistWhere: { filter: 'fixable', page: 1, issue: '', sort: '' },
       worklistPreview: this.boot.worklistPreview || { published: 0, withSearch: 0, setAside: 0, searchState: '' },
       worklistLoaded: false,
       // When the list was read, and whether something has probably changed
@@ -249,6 +252,15 @@ export default {
     };
   },
   computed: {
+    // The SAVED write level, for the Abilities screen's "needs Write" note: an
+    // unsaved toggle on the settings form does not change what can run.
+    savedWrites() {
+      try {
+        return !!JSON.parse(this.savedSnapshot).enable_agent_writes;
+      } catch (e) {
+        return false;
+      }
+    },
     score() {
       if (!this.readiness.length) return { pass: 0, total: 0, pct: 0 };
       // 'off' rows (a switched-off feature's informational shadow) stay out of
@@ -436,6 +448,10 @@ export default {
           label: 'Agent Access',
           badge: this.agentAccessUnseen,
         },
+        // Which of other plugins' abilities agents may use: the act side's switches.
+        { id: 'abilities', label: 'Abilities' },
+        // The owner's rules every agent reads before a task.
+        { id: 'skills', label: 'Skills' },
         // What the site connects TO — services receiving its reports, plugins it
         // describes. It sits under the acting screens: connections are standing
         // arrangements, the noun form of what the screens above show happening.
@@ -540,6 +556,16 @@ export default {
             title: 'Request Log',
             audience: 'machines',
             description: 'Every visit a machine made to your site — which crawler or AI assistant it was, what it fetched, and whether it was served or turned away (“refused”).',
+          },
+          skills: {
+            title: 'Skills',
+            audience: 'machines',
+            description: 'Your rules and ways of doing things, which every AI assistant reads before working on your site.',
+          },
+          abilities: {
+            title: 'Abilities',
+            audience: 'machines',
+            description: 'Which abilities from WordPress and other plugins AI assistants may use on your site. Every one starts off.',
           },
           'agent-access': {
             title: 'Agent Access',
@@ -910,6 +936,10 @@ export default {
         log: ['M3 4.2h10', 'M3 8h10', 'M3 11.8h6'],
         // A key: this screen is about the credentials that reach the machine surface.
         'agent-access': ['M9.9 6.1a2.6 2.6 0 1 0 3.7 3.7 2.6 2.6 0 0 0-3.7-3.7Z', 'M9.9 9.8 4 15.7', 'M6.4 13.2l1.6 1.6'],
+        // A switch: this screen turns other plugins' abilities on and off.
+        abilities: ['M5.2 4.6h5.6a3.4 3.4 0 0 1 0 6.8H5.2a3.4 3.4 0 0 1 0-6.8Z', 'M10.8 9.6a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2Z'],
+        // A note: this screen holds the owner's written rules.
+        skills: ['M4 2.4h6l2.6 2.6v8.6H4Z', 'M6.2 7.4h4.2', 'M6.2 10h4.2'],
         // A plug: this screen is about what the site connects to.
         integrations: ['M6 1.8v3.4M10 1.8v3.4', 'M4.6 5.2h6.8v2.4a3.4 3.4 0 0 1-6.8 0Z', 'M8 11v3.2'],
         // A megaphone: this screen is about what the site said out loud.
@@ -1018,6 +1048,11 @@ export default {
       // ⛔ Named panels only — never an arbitrary component name off the wire.
       if ('checkScope' === open) {
         this.scopeOpen = true;
+      }
+      // The connect wizard lives in the MCP card, which is always mounted
+      // (Settings is v-show); it opens itself only while the server runs.
+      if ('connectAssistant' === open) {
+        this.$nextTick(() => window.dispatchEvent(new CustomEvent('agentimus:connect-assistant')));
       }
       // Renamed screens keep their old ids working HERE too, not only in the
       // hash: a stale emitter asking for 'today' used to set a tab no panel
@@ -1481,6 +1516,13 @@ export default {
           this.refreshActivity();
         }
       } catch (e) {
+        // ⛔ A save whose answer couldn't be read may well have landed: rolling
+        // the switch back would show the OLD value while the site holds the
+        // new one. Leave the screen as the owner set it and say to reload.
+        if (e && e.uncertain) {
+          this.flash('error', e.message, 12000); // Long enough to read twice.
+          return;
+        }
         // Roll the autosaved change back to the last saved state, but keep the
         // in-progress identity draft (profile text + services save on their own
         // button, not here) so the failure never discards unsaved typing.
@@ -1508,10 +1550,13 @@ export default {
       // how a list ends up showing one check's pages under the whole bucket's
       // chips, which is the contradiction this feature exists to avoid.
       const issue = where && 'issue' in where ? (where.issue || '') : this.worklistWhere.issue || '';
+      // The order outlives a tab change and a narrowing: it is how the owner
+      // chose to read the list, not part of which list it is.
+      const sort = where && 'sort' in where ? (where.sort || '') : this.worklistWhere.sort || '';
       this.refreshingWorklist = true;
       try {
-        this.worklist = await this.api.getWorklist(filter, page, issue);
-        this.worklistWhere = { filter, page, issue };
+        this.worklist = await this.api.getWorklist(filter, page, issue, sort);
+        this.worklistWhere = { filter, page, issue, sort };
         this.worklistLoaded = true;
         this.worklistAt = Date.now();
         this.worklistStale = false;
@@ -1601,7 +1646,7 @@ export default {
     },
     // Set aside / bring back one item, through the SAME route the Optimize
     // worklist uses — one decision, one store, honoured in both places.
-    async setAsideItem({ id, aside }) {
+    async setAsideItem({ id, aside, done }) {
       this.settingAside = id;
       try {
         const res = await this.api.ignoreOptimize(id, aside);
@@ -1616,6 +1661,7 @@ export default {
         // one number and the sentence above them another, until the owner
         // happened to leave the tab and come back. One cheap GET, and the whole
         // screen tells one story.
+        if (done) done();
         this.silentRefreshFindings();
         this.flash('success', aside ? 'Set aside.' : 'Back in the list.');
       } catch (e) {
@@ -1926,6 +1972,8 @@ export default {
         // The Findings card and its badge count this queue — a decision made
         // at the bell must show there without a reload, and quietly.
         this.silentRefreshFindings();
+        const edgeNotice = edgeBlockNotice(res.edge);
+        if (edgeNotice) this.flash(edgeNotice.type, edgeNotice.text, 8000);
       } catch (e) {
         this.flash('error', e.message);
       } finally {
@@ -2493,7 +2541,7 @@ export default {
               <span class="ar-next__n" aria-hidden="true">2</span>
               <div class="ar-next__body">
                 <strong>Cloudflare</strong>
-                <p>If Cloudflare fronts your site, connect it under Data Sources — you’ll see which AI visitors get served, cached, or turned away before your site ever sees them.</p>
+                <p>If Cloudflare fronts your site, connect it under Data Sources — you’ll see which AI crawlers get served, cached, or turned away before your site ever sees them.</p>
               </div>
               <button type="button" class="ar-btn ar-btn--ghost ar-btn--small" @click="goTo({ tab: 'settings', anchor: 'ar-sec-cloudflare' })">Open Data Sources</button>
             </li>
@@ -2528,7 +2576,7 @@ export default {
             <strong>{{ seo.plugin ? seo.plugin.label : 'Your SEO plugin' }}</strong> handles search
             SEO on this site — titles, social cards, canonicals, schema. Agentimus stands aside
             there and adds the AI-facing layer it doesn’t: the page guide and plain-text pages
-            assistants read, the log of AI visits and identity checks, and your AI-usage signals.
+            assistants read, the log of AI requests and identity checks, and your AI-usage signals.
           </p>
         </section>
         <!-- What the site exposes — the first thing on the page, because the
@@ -2681,6 +2729,21 @@ export default {
           :active="tab === 'agent-access'"
           :unread="agentAccessUnseen"
           @seen="agentAccessUnseen = 0"
+          @flash="flash"
+        />
+        <!-- Always mounted, like agent-access: listed unconditionally, fetches on
+             first reveal and re-reads on every return. -->
+        <AbilitiesPanel
+          v-show="tab === 'abilities'"
+          :api="api"
+          :active="tab === 'abilities'"
+          :writes="savedWrites"
+          @flash="flash"
+        />
+        <SkillsPanel
+          v-show="tab === 'skills'"
+          :api="api"
+          :active="tab === 'skills'"
           @flash="flash"
         />
         <!-- Always mounted, like agent-access: the nav lists it unconditionally,

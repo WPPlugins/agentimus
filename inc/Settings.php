@@ -91,13 +91,19 @@ final class Settings {
 			'bypass_shared_cache' => false, // Opt-in: send `Cache-Control: no-store` on the AI endpoints (llms.txt, the .well-known docs, robots.txt, the change feed) so a shared cache/CDN in front of WordPress doesn't serve stored copies — keeping agent fetches counted in the activity log and freshness-sensitive endpoints current. OFF by default (the docs are edge-cacheable for performance). Only affects caches that RESPECT Cache-Control. See CacheHeaders.
 			'indexnow_enabled'     => false, // OFF by default — it's an outbound request, and the standing promise is "no outbound by default". ON: publishing, editing or unpublishing agent-visible content sends the changed URL list (and nothing else) to api.indexnow.org, which relays to every participating engine — Bing (whose index ChatGPT search and Copilot read), Yandex, Seznam, Naver. The verification key is minted locally and served at /{key}.txt. See IndexNow.
 			'purge_cache_on_change' => true, // ON by default: when content changes, ask every detected page cache (WP Rocket, Nginx Helper, W3TC, LiteSpeed, WP Super Cache, Cache Enabler, or an `agentimus_purge_url` listener) to drop the agent files — llms.txt/llms-full.txt/robots.txt/the change feed/the .well-known docs, plus the edited post's own .md twin — so a cache can't serve a stale copy after an edit. Feature-detected (no-op with no cache present). Freshness only, NOT the activity-log under-count (that needs the fetch to reach WP; see bypass_shared_cache). See CachePurge.
+			'cf_edge_block' => false, // OFF by default: when the owner blocks a client from the queue, also add it to Agentimus's one Cloudflare rule, if it passes Cloudflare\\EdgeRule's checks. Turning this off removes the rule.
 			'cf_purge_on_change' => true, // The Cloudflare slice of the purge above: when the edge source is connected, the changed pages (the post itself, the front page, the agent files) are also cleared from Cloudflare's cache — the one cache no caching plugin can reach. ON by default because the token permission (Cache Purge) is the real opt-in; this switch exists for the owner who keeps an analytics-only token and wants the automatic attempt (and its failure line) gone. The manual Purge button ignores this switch — pressing it IS the consent. See Cloudflare\Purge.
 			'enable_security_txt' => false, // Opt-in: generate /.well-known/security.txt only when asked AND no file/other plugin already provides one.
 			'enable_signing'   => true,     // On by default: RFC 9421 signatures on the discovery docs + a published Web Bot Auth key directory. Feature-detected — silently stands down when libsodium is unavailable, so it's safe as a default.
 			'enable_webmcp'    => false,    // Experimental, opt-in: register the site's READ-ONLY tools with in-browser AI agents via the WebMCP browser API (navigator.modelContext). Off by default — it's an emerging, Chrome-experimental standard and it adds a small front-end script, so it ships only when the owner asks. The script is inert in browsers without the API.
 			'enable_mcp_server' => false,   // Opt-in: boot the BUNDLED WordPress MCP Adapter and publish the scoped, read-only Agentimus MCP server at /wp-json/agentimus/v1/mcp (application-password/OAuth authenticated; every tool keeps its own permission check). OFF by default — it opens an authenticated machine endpoint, so it ships only when the owner asks. No-ops below WP 6.9 (needs the Abilities API). See Abilities\AdapterBootstrap + Abilities\Registrar::register_mcp_server().
+			'mcp_call_limit'       => 0,    // Calls per minute allowed to EACH connection (an approved app, the shared token, an application password) on the MCP route; 0 = no limit. OFF by default (his call 2026-11-25, as Fluent MCP decided): an agent calls as much as its work needs, and the owner sets a limit if a busy one slows the site. Only the values in Abilities\ConnectionGuard::LIMITS are kept. An agent can never change it (HardBlocks). See ConnectionGuard.
+			'mcp_public_tool_list' => true, // Answer tools/list on the MCP route WITHOUT sign-in, so an agent or a directory can see what this server does before connecting. Lists Agentimus's own tools only, exactly the ones this site's server holds. Running a tool still needs sign-in. ON by default, his call 2026-11-22 (he lifted the 08-24 rule that kept our names off public surfaces). NOT cascaded with enable_mcp_server: it only matters while the server runs, McpPublicSurface and McpSurface check the server first, and storing false while the server is off would make the default lie the day the owner turns it on. An agent can never reach this switch itself. See McpPublicSurface.
 			'enable_agent_writes' => false, // Second, separate opt-in on top of the MCP server: register the WRITE abilities (create/edit drafts, set a page's AI topics/description, apply a readiness fix). OFF by default so "the MCP server is read-only" stays true until the owner deliberately says otherwise. Gates REGISTRATION, not just MCP exposure — off means the write abilities don't exist on any surface (MCP, abilities REST, the in-admin assistant). Requires enable_mcp_server: it renders as a sub-toggle of the MCP card, so sanitize() cascades it off when the server is off (no invisible armed switch). Every write still runs as the authenticated user with that user's capabilities. See Abilities\Registrar::register_write_abilities().
 			'agent_writes_publish' => false, // Sub-option of enable_agent_writes (and cascaded off with it, same rule): allow an agent to PUBLISH (status=publish) rather than only draft/pending. OFF by default — "write drafts I review" and "publish to my live site" are different levels of trust, so going live stays a human decision until this is flipped. The user's publish_posts capability is still required on top. See Abilities\ContentWriter::validate_status().
+			'agent_writes_settings' => false, // Sub-option of enable_agent_writes (and cascaded off with it): adds update-settings, which changes the allowlist in Abilities\AgentSettings and nothing else. An agent can never reach this switch itself.
+			'agent_writes_maintenance' => false, // Sub-option of enable_agent_writes (and cascaded off with it): adds refresh-data, which spends the owner's API limits. An agent can never reach this switch itself.
+			'agent_writes_content' => false, // Sub-option of enable_agent_writes (and cascaded off with it): adds list-content, create-term, update-term, import-media, update-media, trash-content, restore-content and the publish_at field on create-content and update-content. publish_at also needs agent_writes_publish. An agent can never reach this switch itself.
 			'webmcp_hidden_tools' => array(), // Owner opt-OUT: names of WebMCP tools to hide from browser agents (deny-list; empty = expose every registered tool). Lets the owner curate per-tool which to expose.
 			'llms_full_posts'  => 50,
 			'llms_full_max_kb' => 900, // Hard byte budget for /llms-full.txt (KB): generation stops cleanly here and links the index. Deliberately UNDER 1024, not at it: a ~1 MB body sits exactly at the common memcached item ceiling, so with the key + serialization overhead the object cache silently REJECTS it — then every request re-runs the full build. 900 KB leaves headroom so the document actually caches. Filterable higher for sites whose cache (or lack of one) can take it.
@@ -109,6 +115,7 @@ final class Settings {
 			'optimize_ignored'     => array(), // Post IDs the owner marked "not cited content" from the Optimize worklist — pages that aren't meant to be quoted (landing/utility/index). Left out of citability grading entirely; always shown as a visible "set aside" count so the score stays honest.
 			'search_ignored'       => array(), // Post IDs set aside from the Search Opportunities worklist — pages the owner doesn't want search suggestions for. Its OWN list, not shared with optimize_ignored: "don't grade this for citability" and "don't suggest search fixes for this" are different judgements. Shown inside the Search Opportunities section so it is never a hidden ledger.
 			'search_ignored_urls'  => array(), // Its URL-keyed twin, for pages that map to no post (the homepage on some sites, an archive, a gone permalink) — the only identity such a page has. Same judgement, different key ({@see \Agentimus\Search\Pages::key}).
+			'search_kept_apart'    => array(), // Groups of pages the owner marked DIFFERENT ON PURPOSE (two companion posts, a budget and a premium list): each entry is the group's page URLs, sorted, joined by a newline. A split search between exactly those pages stops being a finding; a new page joining the split brings it back.
 			'search_dismissed'     => array(), // SEARCHES the owner dismissed — the strings themselves, not pages. The three lists above all excuse a PAGE; this excuses a QUESTION. When the reported search is the problem (a URL somebody pasted, a phrase this site can never answer), setting aside the page it landed on would remove good writing from the worklist to silence a bad query — so this is its own ledger, and no page is touched. Site-wide by design: a junk search is junk wherever it lands, and it lands on several pages ({@see \Agentimus\Search\Noise}).
 			'rest_namespaces'  => array(), // Owner-curated REST namespaces to publish in discovery (opt-in; empty = none).
 			'oauth_auth_server' => '',     // Optional OAuth authorization-server URL; when set, serve RFC 9728 protected-resource metadata. Never fabricate RFC 8414.
@@ -161,7 +168,7 @@ final class Settings {
 				'store_flagged_ips' => false, // Opt-in, minimised IP capture: store the source IP ONLY for clients flagged as an impersonator (failed reverse-DNS) or a legacy-device spoof, so the review card can show real addresses to block. OFF by default — the ONLY setting that makes the plugin keep personal data. Short retention, cleared with the log, PURGED when switched back off. See Activity\FlaggedIps.
 				'identify_bots'    => false, // Opt-in: reverse-DNS EVERY recorded bot hit (not just claimed search engines) and store the owning NETWORK (e.g. amazonaws.com, googlebot.com) — the "who is accessing me" attribution — WITHOUT the IP (the resolved network is org-level, not personal). Verifiable engines additionally get their verified/impostor verdict from the same lookup. OFF by default because it makes outbound DNS (bounded by the same budget/breaker as verify_bots). See BotVerifier::attribute_ip.
 			'blocked_agents'   => array(), // Owner's custom user-agent substrings to deny (case-insensitive). Empty = none.
-			'allowed_agents'   => array(), // Owner's trust-list (via the activity panel's "Allow"): never blocked, never flagged for review. Empty = none.
+			'allowed_agents'   => array(), // Owner's trust-list (via the activity panel's "Allow"): never blocked (unless a verifiable claim is proven forged), never flagged for review. Empty = none.
 				'verifier_disabled' => array(), // Tokens of BUILT-IN verified-bot registry entries the owner switched off. A disabled entry's bot simply becomes unverifiable (verdicts stay 0) — nothing is ever flagged by an absence. See VerifierRegistry.
 				'verifier_custom'   => array(), // Owner-ADDED verified-bot entries: { token, label, ua, domains[], url }. For operators that publish verification data (rDNS suffixes and/or an IP-range file) after this release — the owner shouldn't wait for a plugin update to trust them. Sanitised hard in sanitize(); bounded count.
 			// Exposure controls — reduce what an ANONYMOUS visitor (crawler / bot /
@@ -461,6 +468,22 @@ final class Settings {
 	}
 
 	/**
+	 * The name this site goes by: the Identity name, else the site's own name.
+	 *
+	 * ⛔ Not identity( 'name', get_bloginfo( 'name' ) ). The settings form
+	 * always stores the key, so a Name left blank is '' — present, and never
+	 * replaced by that default. llms.txt then headed itself with the site URL
+	 * and discovery.json published an empty name (found in the 2026-10-23
+	 * audit). Every surface that names the site asks here.
+	 *
+	 * @return string
+	 */
+	public function display_name() {
+		$name = trim( (string) $this->identity( 'name', '' ) );
+		return '' !== $name ? $name : trim( (string) get_bloginfo( 'name' ) );
+	}
+
+	/**
 	 * Persist a (raw) settings array after sanitising it.
 	 *
 	 * @param array $input Raw input (e.g. from REST).
@@ -472,6 +495,13 @@ final class Settings {
 		update_option( self::OPTION, $clean );
 		$this->record_decisions( is_array( $prev ) ? $prev : array(), $clean );
 		Cache::flush();
+		/**
+		 * Fires after the settings are saved.
+		 *
+		 * @param array $prev  The stored settings before this save.
+		 * @param array $clean The settings just saved.
+		 */
+		do_action( 'agentimus_settings_saved', is_array( $prev ) ? $prev : array(), $clean );
 		// The review-queue badge counts against the block/trust lists and the activity
 		// toggle — any settings write may have changed its number, and its 60s cache
 		// must never outlive the owner's own action (Block, Allow, Unblock, …).
@@ -782,13 +812,20 @@ final class Settings {
 			$clean['enable_agent_writes'] = false;
 		}
 		if ( empty( $clean['enable_agent_writes'] ) ) {
-			$clean['agent_writes_publish'] = false;
+			$clean['agent_writes_publish']  = false;
+			$clean['agent_writes_settings'] = false;
+			$clean['agent_writes_maintenance'] = false;
+			$clean['agent_writes_content'] = false;
 		}
 
 		// Per-page AI topics: the two toggles are handled by the boolean loop above; only
 		// the numeric cap needs its own clamp.
 		$topics_max          = isset( $input['topics_max'] ) ? (int) $input['topics_max'] : $defaults['topics_max'];
 		$clean['topics_max'] = max( 1, min( 50, $topics_max ) );
+
+		// The per-connection call limit: one of the offered values, else off.
+		$limit                   = isset( $input['mcp_call_limit'] ) ? (int) $input['mcp_call_limit'] : $defaults['mcp_call_limit'];
+		$clean['mcp_call_limit'] = in_array( $limit, \Agentimus\Abilities\ConnectionGuard::LIMITS, true ) ? $limit : 0;
 
 		$posts                    = isset( $input['llms_full_posts'] ) ? (int) $input['llms_full_posts'] : $defaults['llms_full_posts'];
 		$clean['llms_full_posts'] = max( 1, min( 500, $posts ) );
@@ -1099,6 +1136,28 @@ final class Settings {
 			}
 		}
 		$clean['search_ignored_urls'] = array_values( array_slice( array_unique( $surl ), 0, 1000 ) );
+
+		// Pages kept apart ON PURPOSE — whole groups, never single pages. Each
+		// member goes through the same same-host + normalize rule as the URL list
+		// above, and the group is re-keyed by the one function that matches it
+		// ({@see \Agentimus\Search\Collisions::apart_key()}), so an entry that is
+		// stored can always be matched and always be undone.
+		$apart_in = isset( $input['search_kept_apart'] ) ? (array) $input['search_kept_apart'] : array();
+		$apart    = array();
+		foreach ( $apart_in as $group ) {
+			$members = array();
+			foreach ( explode( "\n", (string) $group ) as $u ) {
+				$u = Search\Pages::key( esc_url_raw( trim( $u ) ) );
+				if ( '' !== $u && strtolower( (string) wp_parse_url( $u, PHP_URL_HOST ) ) === $home_host ) {
+					$members[] = $u;
+				}
+			}
+			$key = Search\Collisions::apart_key( $members );
+			if ( '' !== $key ) {
+				$apart[] = $key;
+			}
+		}
+		$clean['search_kept_apart'] = array_values( array_slice( array_unique( $apart ), 0, 500 ) );
 
 		// Dismissed SEARCHES — the strings, not pages. Normalized through the same
 		// helper that matches them, so a difference in case or spacing can never

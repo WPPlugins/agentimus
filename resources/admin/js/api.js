@@ -1,6 +1,19 @@
 /**
  * Thin REST helper. Uses the WordPress REST nonce; no extra dependency.
  */
+/**
+ * The base address plus a route. ⛔ With plain permalinks the base is
+ * "…/index.php?rest_route=/agentimus/v1", so a route's own "?" must become
+ * "&": a second "?" made WordPress answer "No route was found" for every
+ * screen that filters (found 2026-11-25 on a fresh install's Request Log).
+ */
+export function joinUrl(base, path) {
+  const p = String(path || '');
+  const q = p.indexOf('?');
+  if (q === -1 || base.indexOf('?') === -1) return `${base}${p}`;
+  return `${base}${p.slice(0, q)}&${p.slice(q + 1)}`;
+}
+
 export function createApi(boot) {
   const base = (boot.restUrl || '').replace(/\/$/, '');
   const headers = {
@@ -8,30 +21,86 @@ export function createApi(boot) {
     'X-WP-Nonce': boot.nonce || '',
   };
 
-  async function requestUrl(url, options = {}) {
-    const res = await fetch(url, {
-      credentials: 'same-origin',
-      headers,
-      ...options,
-    });
-    if (!res.ok) {
-      let message = `Request failed (${res.status})`;
-      try {
-        const body = await res.json();
-        if (body && body.message) message = body.message;
-      } catch (e) {
-        /* ignore */
-      }
-      // The status rides along so callers can react to CLASSES of failure
-      // (a 404 = the route is gone) without matching localized message text.
-      const err = new Error(message);
-      err.status = res.status;
-      throw err;
-    }
-    return res.json();
+  // ⛔⛔ Every failure says what happened in plain words, never the browser's.
+  // 2026-10-22: another plugin's fatal error made every call answer 200 with
+  // an EMPTY body, and the screen showed "Failed to execute 'json' on
+  // 'Response': Unexpected end of JSON input". Each error carries:
+  //   status    — the HTTP status (0 when nothing answered), so callers can
+  //               react to CLASSES of failure (a 404 = the route is gone)
+  //               without matching message text;
+  //   kind      — 'network' | 'nonce' | 'http' | 'not_json';
+  //   uncertain — a WRITE whose answer could not be read: the server may well
+  //               have done it, so a caller must not roll the screen back as
+  //               if it had refused.
+  function fail(message, status, kind, uncertain = false) {
+    const err = new Error(message);
+    err.status = status;
+    err.kind = kind;
+    err.uncertain = uncertain;
+    return err;
   }
 
-  const request = (path, options = {}) => requestUrl(`${base}${path}`, options);
+  async function requestUrl(url, options = {}) {
+    const write = !!options.method && 'GET' !== String(options.method).toUpperCase();
+    let res;
+    try {
+      res = await fetch(url, {
+        credentials: 'same-origin',
+        headers,
+        ...options,
+      });
+    } catch (e) {
+      throw fail(
+        write
+          ? 'Couldn’t reach your site, so this change may not have been saved. Check your connection and try again.'
+          : 'Couldn’t reach your site. Check your connection and try again.',
+        0,
+        'network',
+        write,
+      );
+    }
+
+    // Read once, parse once: a body can only be consumed one way.
+    const text = await res.text();
+    let body;
+    let parsed = false;
+    try {
+      body = JSON.parse(text);
+      parsed = true;
+    } catch (e) {
+      /* named below */
+    }
+
+    if (!res.ok) {
+      if (parsed && body && 'rest_cookie_invalid_nonce' === body.code) {
+        throw fail('Your sign-in on this page has expired. Reload the page (you may need to log in again).', res.status, 'nonce');
+      }
+      if (parsed && body && body.message) {
+        throw fail(body.message, res.status, 'http');
+      }
+      // An HTML error page: a fatal error, a proxy, a firewall. Name the
+      // status and the usual cause; nothing here was done on purpose.
+      throw fail(
+        `Your site returned an error (HTTP ${res.status}) — often another plugin failing. Reload to check what happened.`,
+        res.status,
+        'http',
+        write,
+      );
+    }
+    if (!parsed) {
+      // A 2xx that isn't JSON: empty, or something printed into the reply.
+      throw fail(
+        'Your site answered, but not with anything Agentimus can read — usually another plugin or a PHP error printed into the reply.'
+          + (write ? ' The change may or may not have been saved; reload to see what’s stored.' : ''),
+        res.status,
+        'not_json',
+        write,
+      );
+    }
+    return body;
+  }
+
+  const request = (path, options = {}) => requestUrl(joinUrl(base, path), options);
   return {
     saveSettings: (settings) =>
       request('/settings', { method: 'POST', body: JSON.stringify({ settings }) }),
@@ -65,11 +134,14 @@ export function createApi(boot) {
     // page number have to travel with the ask.
     // `issue` narrows the same list to one check's pages — the by-issue card's
     // "Show me all 60". Empty means the whole bucket.
-    getWorklist: (filter = 'fixable', page = 1, issue = '') =>
+    getWorklist: (filter = 'fixable', page = 1, issue = '', sort = '') =>
       request(
         `/worklist?filter=${encodeURIComponent(filter)}&page=${Number(page) || 1}`
           + (issue ? `&issue=${encodeURIComponent(issue)}` : '')
+          + (sort ? `&sort=${encodeURIComponent(sort)}` : '')
       ),
+    // One post's traffic in full — the opened Your Content row.
+    getPostTraffic: (post) => request(`/post-traffic?post=${Number(post) || 0}`),
     getWorklistRows: (ids) => request(`/worklist/rows?ids=${ids.map(Number).join(',')}`),
     // { id: modified } as the screen last saw it → rebuilt rows for whatever
     // has changed since, and nothing when nothing has.
@@ -101,6 +173,22 @@ export function createApi(boot) {
     getOauthGrants: () => request('/oauth/grants'),
     revokeOauthGrant: (clientId) =>
       request('/oauth/grants', { method: 'DELETE', body: JSON.stringify({ clientId }) }),
+    // Other plugins' abilities: every one with its switch, and turning some on or off.
+    getAbilities: () => request('/abilities'),
+    setAbilities: (names, on) =>
+      request('/abilities', { method: 'PUT', body: JSON.stringify({ names, on }) }),
+    // Saved skills: the owner's rules that every agent reads before a task.
+    getSkills: () => request('/skills'),
+    createSkill: (body) => request('/skills', { method: 'POST', body: JSON.stringify(body) }),
+    updateSkill: (id, body) => request(`/skills/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+    setSkillOn: (id, on) => request(`/skills/${id}`, { method: 'PUT', body: JSON.stringify({ on }) }),
+    deleteSkill: (id) => request(`/skills/${id}`, { method: 'DELETE' }),
+    // Change ONE connection's access (an approved assistant, or the shared token).
+    changeConnectionAccess: (kind, clientId, access) =>
+      request('/connection-access', { method: 'PUT', body: JSON.stringify({ kind, clientId, access }) }),
+    // Pause or resume ONE connection (an approved assistant, or the shared token).
+    changeConnectionPause: (kind, clientId, paused) =>
+      request('/connection-pause', { method: 'PUT', body: JSON.stringify({ kind, clientId, paused }) }),
     getActivity: () => request('/activity'),
     getActivityDay: (date) => request(`/activity/day?date=${encodeURIComponent(date)}`),
     // The AI-traffic screen's own report: a day range (bounded by retention, not the
@@ -258,6 +346,11 @@ export function createApi(boot) {
     // Cloudflare edge data source. The token goes IN through connect and never
     // comes back in any response; status/summary report metadata and numbers only.
     getCloudflareStatus: () => request('/cloudflare'),
+    getEdgeBlocks: () => request('/cloudflare/edge-block'),
+    addEdgeBlock: (token, force = false) =>
+      request('/cloudflare/edge-block', { method: 'POST', body: JSON.stringify({ token, force }) }),
+    addEdgeBlocks: (tokens) =>
+      request('/cloudflare/edge-block/bulk', { method: 'POST', body: JSON.stringify({ tokens }) }),
     connectCloudflare: (token) =>
       request('/cloudflare', { method: 'POST', body: JSON.stringify({ token }) }),
     disconnectCloudflare: () => request('/cloudflare', { method: 'DELETE' }),
@@ -303,6 +396,11 @@ export function createApi(boot) {
     // silence good writing. Returns the refreshed report.
     dismissSearch: (query, dismissed) =>
       request('/search/dismiss', { method: 'POST', body: JSON.stringify({ query, dismissed }) }),
+    // Keep a GROUP of pages apart on purpose (apart=true) or undo it (false): a
+    // split search between exactly these pages stops being a finding. `urls`
+    // are the pages' addresses. Returns the refreshed report.
+    keepApart: (urls, apart) =>
+      request('/search/apart', { method: 'POST', body: JSON.stringify({ urls, apart }) }),
     getBingSummary: (days = 30) => request(`/bing/summary?days=${Math.max(1, days | 0)}`),
     // Ask Bing about ONE page, live — the Bing twin of Google's per-URL Re-check.
     checkBingUrl: (url) => request('/bing/url-check', { method: 'POST', body: JSON.stringify({ url }) }),

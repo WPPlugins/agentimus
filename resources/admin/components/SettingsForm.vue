@@ -1239,7 +1239,7 @@ export default {
           <input v-model="settings.enable_referral_beacon" type="checkbox" />
           <span class="ar-toggle__track" aria-hidden="true"></span>
           <span class="ar-toggle__text">
-            <strong>CDN mode — count AI visits in the browser</strong>
+            <strong>CDN mode — count readers from AI in the browser</strong>
             <small>Turn this on only if a full-page cache or CDN sits in front of your site — for example Cloudflare with “Cache Everything”. It counts “Traffic from AI” in the visitor’s browser, so the number survives the cache. It adds a small counting script to your pages. Some visitors block scripts like this, with an ad-blocker or a privacy browser, and are not counted. So read the total as a minimum, never as too high.</small>
           </span>
         </label>
@@ -2112,11 +2112,13 @@ export default {
           <TagInput v-model="settings.allowed_agents" placeholder="Add a user-agent to trust" />
           <small v-if="(settings.allowed_agents || []).length" class="ar-field__hint">
             Clients you marked <strong>Allow</strong> in the review list land here — never blocked and never
-            flagged again (the same treatment as Googlebot). Remove one to start flagging it again.
+            flagged again (the same treatment as Googlebot). A fake that only borrows a checkable name, such
+            as OAI-SearchBot, is still turned away. Remove one to start flagging it again.
           </small>
           <small v-else class="ar-field__hint">
             Add a user-agent here to always trust it — never blocked and never flagged, the same treatment
-            as Googlebot. Clients you mark <strong>Allow</strong> in the review list also land here.
+            as Googlebot, so a fake that only borrows a checkable name is still turned away. Clients you
+            mark <strong>Allow</strong> in the review list also land here.
           </small>
 
           <div v-if="allowSuggestions.length" class="ar-suggest">
@@ -2336,6 +2338,7 @@ export default {
         v-if="clientManagerOpen"
         :api="api"
         @close="clientManagerOpen = false"
+        @edge-changed="$refs.cloudflareCard && $refs.cloudflareCard.refreshStatus()"
         @changed="$emit('clients-changed', $event)"
       />
     </Teleport>
@@ -2446,7 +2449,7 @@ export default {
            produces render on the Request Log screen, next to the log they explain.
            Future sources (Search Console, Analytics) join this group as sections. -->
 
-      <CloudflareCard :settings="settings" :api="api" :active="group === 'sources'" />
+      <CloudflareCard ref="cloudflareCard" :settings="settings" :api="api" :active="group === 'sources'" @manage-clients="clientManagerOpen = true" />
 
       <GoogleCard :api="api" :active="group === 'sources'" @navigate="$emit('navigate', $event)" />
 
@@ -2648,6 +2651,11 @@ export default {
               <p class="ar-modal__lead">
                 Every setting returns to the recommended factory defaults below. Your identity
                 profile — name, about, expertise and links — is cleared. This can’t be undone.
+              </p>
+              <p class="ar-modal__lead">
+                Your connections stay: keys for Cloudflare, Bing and Google, AI provider keys, your
+                Telegram bot, your MCP token and approved assistants. Disconnect them on their own
+                screens if you want them gone.
               </p>
             </div>
 

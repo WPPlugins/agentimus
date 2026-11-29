@@ -390,22 +390,24 @@ final class Findings {
 			return array();
 		}
 
-		$split = $this->partition( $pages );
-		$capped = $this->cap_note( isset( $group['counts']['almost'] ) ? $group['counts']['almost'] : 0, count( $pages ) );
-		$out    = array();
+		$split   = $this->partition( $pages );
+		$todo    = $split['todo'];
+		$waiting = $split['waiting'];
+		$capped  = $this->cap_note( isset( $group['counts']['almost'] ) ? $group['counts']['almost'] : 0, count( $pages ) );
+		$out     = array();
 
-		if ( $split['todo'] ) {
-			$todo    = $split['todo'];
+		if ( $todo ) {
 			$n       = count( $todo );
 			$queries = 0;
 			$shown   = 0;
 			$clicks  = 0;
+			// The PAGE totals, not a sum over `queries`: a card lists only its top
+			// three searches, so summing those read "6 searches · 228 shown" over
+			// two heera.it pages with 34 searches and 576 impressions.
 			foreach ( $todo as $page ) {
-				foreach ( (array) ( isset( $page['queries'] ) ? $page['queries'] : array() ) as $q ) {
-					++$queries;
-					$shown  += (int) ( isset( $q['impressions'] ) ? $q['impressions'] : 0 );
-					$clicks += (int) ( isset( $q['clicks'] ) ? $q['clicks'] : 0 );
-				}
+				$queries += (int) ( isset( $page['searches'] ) ? $page['searches'] : 0 );
+				$shown   += (int) ( isset( $page['impressions'] ) ? $page['impressions'] : 0 );
+				$clicks  += (int) ( isset( $page['clicks'] ) ? $page['clicks'] : 0 );
 			}
 
 			$out[] = $this->row(
@@ -438,31 +440,25 @@ final class Findings {
 					'performance',
 					'ar-group-search'
 				),
-				array_merge(
-					array(
-						__( 'Use the words people typed in the title they see.', 'agentimus' ),
-						__( 'Answer the question directly in one paragraph.', 'agentimus' ),
-					),
-					$capped
-				)
+				array_merge( $this->near_points( $todo ), $capped )
 			);
 		}
 
-		if ( $split['waiting'] ) {
+		if ( $waiting ) {
 			$out[] = $this->waiting_row(
 				'near_page_one_waiting',
 				Search\Opportunities::KIND_NEAR,
 				(string) ( isset( $group['source'] ) ? $group['source'] : '' ),
-				$split['waiting'],
+				$waiting,
 				sprintf(
 					/* translators: %d: how many pages are finished and awaiting a report. */
 					_n(
 						'%d page is waiting on Google',
 						'%d pages are waiting on Google',
-						count( $split['waiting'] ),
+						count( $waiting ),
 						'agentimus'
 					),
-					count( $split['waiting'] )
+					count( $waiting )
 				),
 				__( 'Answered, titled and linked — there is no edit left to make.', 'agentimus' ),
 				array_merge(
@@ -481,8 +477,15 @@ final class Findings {
 	/**
 	 * Searches that several pages are splitting. The engine sends one search
 	 * to one page at a time, so competing pages take turns — and every turn a
-	 * weaker page takes is a click the strong one loses. One row per split,
-	 * heaviest first, capped so the list names the worst rather than all.
+	 * weaker page takes is a click the strong one loses. One row per SET OF
+	 * PAGES, heaviest first, capped so the list names the worst rather than all.
+	 *
+	 * ⭐ Grouped by the pages, not the search. On heera.it (2026-11-26) the same
+	 * two pages split "winter perfume" and "winter perfumes", and the front door
+	 * showed two identical rows with one fix. The detector still never merges
+	 * word forms ({@see Search\Collisions::build()}): each search listed here
+	 * was reported by the engine on its own, and the row only says the same
+	 * pages are behind them.
 	 *
 	 * @return array<int,array>
 	 */
@@ -494,36 +497,56 @@ final class Findings {
 		}
 
 		$out = array();
-		foreach ( array_slice( $collisions, 0, 3 ) as $i => $collision ) {
-			$n     = count( (array) $collision['pages'] );
+		foreach ( array_slice( self::group_splits( $collisions ), 0, 3 ) as $i => $split ) {
+			$n        = $split['pages'];
+			$searches = $split['searches'];
+			$evidence = array();
+			foreach ( $searches as $collision ) {
+				$evidence[] = sprintf(
+					/* translators: 1: the search query, 2: formatted impression count, 3: formatted click count. */
+					__( '"%1$s" · %2$s shown · %3$s clicks', 'agentimus' ),
+					(string) $collision['query'],
+					number_format_i18n( (int) $collision['shown'] ),
+					number_format_i18n( (int) $collision['clicks'] )
+				);
+			}
+			// The position chip always shows, so the searches get what is left
+			// of the cap — and "+N more" takes a slot of its own when needed.
+			if ( count( $evidence ) > self::MAX_EVIDENCE - 1 ) {
+				$evidence = array_slice( $evidence, 0, self::MAX_EVIDENCE - 2 );
+			}
+			if ( count( $searches ) > count( $evidence ) ) {
+				/* translators: %d: how many further searches the same pages split. */
+				$evidence[] = sprintf( __( '+%d more', 'agentimus' ), count( $searches ) - count( $evidence ) );
+			}
+			$evidence[] = sprintf(
+				/* translators: 1: best average position, 2: worst average position. */
+				__( 'best position #%1$s · worst #%2$s', 'agentimus' ),
+				number_format_i18n( $split['best'], 1 ),
+				number_format_i18n( $split['worst'], 1 )
+			);
+
 			$out[] = $this->row(
 				'split_search_' . $i,
 				self::WORTH,
-				sprintf(
-					/* translators: %d: how many pages appear for the same search. */
-					__( '%d pages are splitting one search', 'agentimus' ),
-					$n
-				),
+				1 === count( $searches )
+					? sprintf(
+						/* translators: %d: how many pages appear for the same search. */
+						__( '%d pages are splitting one search', 'agentimus' ),
+						$n
+					)
+					: sprintf(
+						/* translators: 1: how many pages, 2: how many searches they split. */
+						__( '%1$d pages are splitting %2$d searches', 'agentimus' ),
+						$n,
+						count( $searches )
+					),
 				// ⛔ NOT "none of them wins the click" — the card this row opens
 				// crowns a winner, by clicks then position, and states the rule.
 				// A front door contradicting the screen behind it teaches an
 				// owner to trust neither.
 				__( 'The engine shows one of them at a time, so they take turns — and the weaker turns cost clicks.', 'agentimus' ),
-				array(
-					sprintf(
-						/* translators: 1: the search query, 2: formatted impression count, 3: formatted click count. */
-						__( '"%1$s" · %2$s shown · %3$s clicks', 'agentimus' ),
-						(string) $collision['query'],
-						number_format_i18n( (int) $collision['shown'] ),
-						number_format_i18n( (int) $collision['clicks'] )
-					),
-					sprintf(
-						/* translators: 1: best average position, 2: worst average position. */
-						__( 'best position #%1$s · worst #%2$s', 'agentimus' ),
-						number_format_i18n( $collision['best'], 1 ),
-						number_format_i18n( $collision['worst'], 1 )
-					),
-				),
+				$evidence,
 				$this->go(
 					sprintf(
 						/* translators: %d: how many pages compete for the search. */
@@ -536,11 +559,44 @@ final class Findings {
 				),
 				array(
 					__( 'The clicks divide, so each ranks lower than one page would.', 'agentimus' ),
-					__( 'Keep one page as the answer; point the others at it, or set them apart.', 'agentimus' ),
+					__( 'Keep one page as the answer; point the others at it, or set them apart. If the pages are meant to be different, say so on the card.', 'agentimus' ),
 				)
 			);
 		}
 		return $out;
+	}
+
+	/**
+	 * Collisions grouped by the exact set of competing pages, in the order the
+	 * heaviest search of each set first appears (the detector ranks heaviest
+	 * first, so the ranking survives). A set is keyed by page URL; two sets that
+	 * share only some pages stay apart, because their fix is not the same.
+	 *
+	 * @param array $collisions {@see Search\Collisions::build()} rows.
+	 * @return array<int,array{pages:int,best:float,worst:float,searches:array}>
+	 */
+	private static function group_splits( array $collisions ) {
+		$sets = array();
+		foreach ( $collisions as $collision ) {
+			$urls = array();
+			foreach ( (array) $collision['pages'] as $page ) {
+				$urls[] = isset( $page['url'] ) ? (string) $page['url'] : '';
+			}
+			sort( $urls );
+			$key = implode( "\n", $urls );
+			if ( ! isset( $sets[ $key ] ) ) {
+				$sets[ $key ] = array(
+					'pages'    => count( $urls ),
+					'best'     => (float) $collision['best'],
+					'worst'    => (float) $collision['worst'],
+					'searches' => array(),
+				);
+			}
+			$sets[ $key ]['best']       = min( $sets[ $key ]['best'], (float) $collision['best'] );
+			$sets[ $key ]['worst']      = max( $sets[ $key ]['worst'], (float) $collision['worst'] );
+			$sets[ $key ]['searches'][] = $collision;
+		}
+		return array_values( $sets );
 	}
 
 	/**
@@ -558,7 +614,7 @@ final class Findings {
 
 		$split = $this->partition( $pages );
 		$capped = $this->cap_note( isset( $group['counts']['seen'] ) ? $group['counts']['seen'] : 0, count( $pages ) );
-		$out    = array();
+		$out     = array();
 
 		if ( $split['todo'] ) {
 			$n        = count( $split['todo'] );
@@ -631,6 +687,72 @@ final class Findings {
 		}
 
 		return $out;
+	}
+
+	/**
+	 * What the near-page-one pages still owe, by name and count.
+	 *
+	 * ⛔ The fixed pair this replaced — "use the words in the title, answer in
+	 * one paragraph" — was read on heera.it over two pages that had done both
+	 * and lacked only a link from another post: advice for finished work, and
+	 * the one edit left never named. Each card now says what is missing
+	 * ({@see Search\Standing::near_gaps()}); this counts it.
+	 *
+	 * A card the check could not read (`missing` null) keeps the general advice,
+	 * since nothing is known about which part it lacks.
+	 *
+	 * @param array $todo The cards still asking for work.
+	 * @return string[]
+	 */
+	private function near_points( array $todo ) {
+		$count   = array(
+			Search\Standing::GAP_ANSWER => 0,
+			Search\Standing::GAP_TITLE  => 0,
+			Search\Standing::GAP_LINK   => 0,
+		);
+		$unknown = false;
+		foreach ( $todo as $page ) {
+			if ( ! isset( $page['missing'] ) || ! is_array( $page['missing'] ) ) {
+				$unknown = true;
+				continue;
+			}
+			foreach ( $page['missing'] as $gap ) {
+				if ( isset( $count[ $gap ] ) ) {
+					++$count[ $gap ];
+				}
+			}
+		}
+
+		$points = array();
+		if ( $count[ Search\Standing::GAP_TITLE ] ) {
+			$n        = $count[ Search\Standing::GAP_TITLE ];
+			$points[] = sprintf(
+				/* translators: %d: how many pages lack searched words in their title. */
+				_n( '%d is missing searched words from the title people see.', '%d are missing searched words from the title people see.', $n, 'agentimus' ),
+				$n
+			);
+		}
+		if ( $count[ Search\Standing::GAP_ANSWER ] ) {
+			$n        = $count[ Search\Standing::GAP_ANSWER ];
+			$points[] = sprintf(
+				/* translators: %d: how many pages do not answer their search in one paragraph. */
+				_n( '%d does not answer its search in one paragraph yet.', '%d do not answer their search in one paragraph yet.', $n, 'agentimus' ),
+				$n
+			);
+		}
+		if ( $count[ Search\Standing::GAP_LINK ] ) {
+			$n        = $count[ Search\Standing::GAP_LINK ];
+			$points[] = sprintf(
+				/* translators: %d: how many pages no other post links to. */
+				_n( '%d has no link from your other posts — link to it from a related one.', '%d have no link from your other posts — link to each from a related one.', $n, 'agentimus' ),
+				$n
+			);
+		}
+		if ( $unknown || ! $points ) {
+			$points[] = __( 'Use the words people typed in the title they see.', 'agentimus' );
+			$points[] = __( 'Answer the question directly in one paragraph.', 'agentimus' );
+		}
+		return $points;
 	}
 
 	/**
@@ -730,8 +852,11 @@ final class Findings {
 			// that has been running for weeks.
 			$evidence[] = $since > 0
 				? sprintf(
+					// ⛔ Says what it dates. A bare "· since" under "waiting on
+					// Google" read as waiting since then, for pages whose last edit
+					// went in that same day (heera.it, 1.53.2).
 					/* translators: 1: page title, 2: the date it joined the worklist. */
-					__( '%1$s · since %2$s', 'agentimus' ),
+					__( '%1$s · on the list since %2$s', 'agentimus' ),
 					$name,
 					date_i18n( (string) get_option( 'date_format' ), $since )
 				)
@@ -1197,7 +1322,7 @@ final class Findings {
 				self::LATER,
 				__( 'You have never measured whether AI assistants cite you', 'agentimus' ),
 				__( 'The one reading that says whether any of this worked.', 'agentimus' ),
-				array( __( 'Cited · no reading yet', 'agentimus' ) ),
+				array( __( 'Mentioned · no reading yet', 'agentimus' ) ),
 				$this->go( __( 'Set up citation checks', 'agentimus' ), 'visibility', 'settings' ),
 				array(
 					__( 'Everything else here is about being READY to be cited.', 'agentimus' ),

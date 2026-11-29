@@ -78,6 +78,20 @@ final class Rest {
 			),
 		) );
 
+		register_rest_route( self::NS, '/search/apart', array(
+			'methods'             => \WP_REST_Server::CREATABLE,
+			'callback'            => array( $this, 'apart' ),
+			'permission_callback' => array( $this, 'can_manage' ),
+			'args'                => array(
+				'urls'  => array(
+					'type'     => 'array',
+					'items'    => array( 'type' => 'string' ),
+					'required' => true,
+				),
+				'apart' => array( 'type' => 'boolean', 'required' => true ),
+			),
+		) );
+
 		register_rest_route( self::NS, '/search/performance', array(
 			'methods'             => \WP_REST_Server::READABLE,
 			'callback'            => array( $this, 'performance' ),
@@ -98,40 +112,35 @@ final class Rest {
 	 * @return \WP_REST_Response|\WP_Error
 	 */
 	public function ignore( \WP_REST_Request $request ) {
-		$id     = absint( $request->get_param( 'post' ) );
-		$url    = trim( (string) $request->get_param( 'url' ) );
-		$ignore = (bool) $request->get_param( 'ignored' );
-
-		$all = $this->core->all();
-		if ( $id > 0 ) {
-			$list = ( isset( $all['search_ignored'] ) && is_array( $all['search_ignored'] ) ) ? array_map( 'intval', $all['search_ignored'] ) : array();
-			$list = array_values( array_diff( $list, array( $id ) ) );
-			if ( $ignore ) {
-				$list[] = $id;
-			}
-			$all['search_ignored'] = $list;
-		} elseif ( '' !== $url ) {
-			// URL-keyed: the only identity an unmapped page (the homepage on some
-			// sites, an archive, a gone permalink) has. Same host only — this
-			// ledger names OUR pages, and must not become a store of arbitrary
-			// strings.
-			$key  = Pages::key( esc_url_raw( $url ) );
-			$host = strtolower( (string) wp_parse_url( home_url( '/' ), PHP_URL_HOST ) );
-			if ( '' === $key || strtolower( (string) wp_parse_url( $key, PHP_URL_HOST ) ) !== $host ) {
-				return new \WP_Error( 'agentimus_bad_url', __( 'Invalid page address.', 'agentimus' ), array( 'status' => 400 ) );
-			}
-			$list = ( isset( $all['search_ignored_urls'] ) && is_array( $all['search_ignored_urls'] ) ) ? array_map( 'strval', $all['search_ignored_urls'] ) : array();
-			$list = array_values( array_diff( $list, array( $key ) ) );
-			if ( $ignore ) {
-				$list[] = $key;
-			}
-			$all['search_ignored_urls'] = $list;
-		} else {
-			return new \WP_Error( 'agentimus_bad_post', __( 'Invalid post.', 'agentimus' ), array( 'status' => 400 ) );
+		$done = ( new \Agentimus\Abilities\Triage( $this->core ) )->set_search_page_aside(
+			absint( $request->get_param( 'post' ) ),
+			trim( (string) $request->get_param( 'url' ) ),
+			(bool) $request->get_param( 'ignored' )
+		);
+		if ( is_wp_error( $done ) ) {
+			return $done;
 		}
-		$this->core->update( $all );
 
 		return $this->report( $request ); // The worklist the caller is looking at, already refreshed.
+	}
+
+	/**
+	 * POST /search/apart — keep a group of pages apart on purpose (or undo it).
+	 * {@see \Agentimus\Abilities\Triage::keep_pages_apart()} holds the rules, so
+	 * this screen and an agent can never disagree about them.
+	 *
+	 * @param \WP_REST_Request $request The request.
+	 * @return \WP_REST_Response|\WP_Error
+	 */
+	public function apart( \WP_REST_Request $request ) {
+		$done = ( new \Agentimus\Abilities\Triage( $this->core ) )->keep_pages_apart(
+			array_map( 'strval', (array) $request->get_param( 'urls' ) ),
+			(bool) $request->get_param( 'apart' )
+		);
+		if ( is_wp_error( $done ) ) {
+			return $done;
+		}
+		return $this->report( $request );
 	}
 
 	/**
@@ -274,6 +283,7 @@ final class Rest {
 			// Always sent, even with no report: a page held back must stay visible
 			// (and restorable) whatever the engines are reporting today.
 			'set_aside' => $this->set_aside_rows(),
+			'kept_apart' => \Agentimus\Abilities\Triage::kept_apart_rows( $this->core ),
 			// Measured pages this screen is deliberately silent about, because
 			// their content type is switched off for checking. Stated, never
 			// silent: rows vanishing from a worklist is how somebody concludes
@@ -292,7 +302,7 @@ final class Rest {
 			// Built FIRST and handed to the worklist below — the search a page is
 			// losing to its own sibling belongs to the split, not to the climb
 			// list. Same rule, same order, as the Findings report next door.
-			$collisions = Collisions::build( $rows, $this->set_aside(), $this->set_aside_urls() );
+			$collisions = Collisions::build( $rows, $this->set_aside(), $this->set_aside_urls(), $this->kept_apart() );
 			$report     = Opportunities::build( $rows, $this->set_aside(), $this->set_aside_urls(), $collisions );
 
 			$report['almost_there']    = $this->enrich_group( $report['almost_there'], Opportunities::KIND_NEAR, $source );
@@ -328,6 +338,17 @@ final class Rest {
 		// One resolver for both doors: the admin and an agent must never be told
 		// different things about the same numbers ({@see Report}).
 		return Report::source_state( (string) $request->get_param( 'source' ) );
+	}
+
+	/**
+	 * Groups of pages kept apart on purpose ({@see Collisions::apart_key()}).
+	 *
+	 * @return array<int,string>
+	 */
+	private function kept_apart() {
+		$all  = $this->core->all();
+		$list = ( isset( $all['search_kept_apart'] ) && is_array( $all['search_kept_apart'] ) ) ? $all['search_kept_apart'] : array();
+		return array_map( 'strval', $list );
 	}
 
 	/**
@@ -410,6 +431,7 @@ final class Rest {
 	 */
 	private function enrich_group( array $cards, $kind, $source ) {
 		$done = Standing::map( Standing::card_ids( $cards ), $kind );
+		$gaps = Opportunities::KIND_NEAR === $kind ? Standing::near_gaps_map( Standing::card_ids( $cards ) ) : array();
 
 		$out = array();
 		foreach ( $cards as $card ) {
@@ -422,6 +444,9 @@ final class Rest {
 			$card['since']   = $card['waiting']
 				? Progress::since( $source, $kind, $page_id, (string) $card['page_url'] )
 				: 0;
+			if ( Opportunities::KIND_NEAR === $kind ) {
+				$card['missing'] = isset( $gaps[ $page_id ] ) ? $gaps[ $page_id ] : null;
+			}
 			$out[] = $card;
 		}
 		return $out;

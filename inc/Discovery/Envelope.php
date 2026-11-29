@@ -382,7 +382,7 @@ final class Envelope {
 	 */
 	public function site() {
 		return array(
-			'name'        => $this->clean( $this->settings->identity( 'name', get_bloginfo( 'name' ) ) ),
+			'name'        => $this->clean( $this->settings->display_name() ),
 			'url'         => home_url( '/' ),
 			'description' => $this->clean( get_bloginfo( 'description' ) ),
 			'lang'        => get_bloginfo( 'language' ),
@@ -413,7 +413,7 @@ final class Envelope {
 		}
 		$identity = array(
 			'type'         => 'Person' === $type ? 'person' : 'organization',
-			'name'         => $this->settings->identity( 'name', get_bloginfo( 'name' ) ),
+			'name'         => $this->settings->display_name(),
 			'role'         => (string) $this->settings->identity( 'role', '' ),
 			'about'        => (string) $this->settings->identity( 'about', '' ),
 			'url'          => home_url( '/' ),
@@ -704,12 +704,10 @@ final class Envelope {
 	}
 
 	/**
-	 * The Agent Skills index at /.well-known/agent-skills/index.json — the executable
-	 * skills agents can invoke, projected from the per-namespace `agent.skills[]` the
-	 * Abilities adapter already builds (respecting owner suppression). Served ONLY
-	 * when real skills exist; otherwise '' → a clean 404.
+	 * The Agent Skills index at /.well-known/agent-skills/index.json, in the
+	 * agentskills.io discovery format — lists the site's own SKILL.md.
 	 *
-	 * @return string JSON, or '' when no skills are exposed.
+	 * @return string JSON.
 	 */
 	public function agent_skills_index_json() {
 		return $this->docs_builder()->agent_skills_index_json();

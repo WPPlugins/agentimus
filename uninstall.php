@@ -10,10 +10,42 @@
 defined( 'WP_UNINSTALL_PLUGIN' ) || exit;
 
 /**
+ * Delete Agentimus's own Cloudflare rule while the token still exists. After this
+ * nothing could reach it. A failure has nobody left to tell: the docs say where
+ * the rule lives.
+ */
+function agentimus_uninstall_edge_rule() {
+	$store = get_option( 'agentimus_cloudflare', array() );
+	if ( ! is_array( $store ) || empty( $store['edge_names'] ) || empty( $store['token'] ) || empty( $store['zone_id'] ) ) {
+		return;
+	}
+
+	// The plugin's autoloader is not running during an uninstall.
+	require_once __DIR__ . '/inc/Crypto.php';
+	require_once __DIR__ . '/inc/Cloudflare/Client.php';
+	require_once __DIR__ . '/inc/Cloudflare/EdgeRule.php';
+
+	$token  = \Agentimus\Crypto::decrypt( (string) $store['token'] );
+	$zone   = (string) $store['zone_id'];
+	$client = new \Agentimus\Cloudflare\Client();
+	$rules  = $client->custom_rules( $token, $zone );
+	if ( isset( $rules['error'] ) ) {
+		return;
+	}
+	foreach ( (array) $rules['rules'] as $rule ) {
+		if ( isset( $rule['ref'], $rule['id'] ) && \Agentimus\Cloudflare\EdgeRule::REF === $rule['ref'] ) {
+			$client->delete_custom_rule( $token, $zone, (string) $rules['ruleset_id'], (string) $rule['id'] );
+		}
+	}
+}
+
+/**
  * Tear down one site's data (must run in that site's context).
  */
 function agentimus_uninstall_site() {
 	global $wpdb;
+
+	agentimus_uninstall_edge_rule();
 
 	delete_option( 'agentimus_settings' );
 	delete_option( 'agentimus_onboarded' );
@@ -27,9 +59,27 @@ function agentimus_uninstall_site() {
 	delete_option( 'agentimus_review_ask' );
 	delete_option( 'agentimus_route_probe' );
 	delete_option( 'agentimus_robots_watch' );
+	delete_option( 'agentimus_post_traffic_backfill' ); // How far older traffic rows have been matched to their posts.
 	delete_option( 'agentimus_identity_probes' ); // Self-declared crawler home pages and what answered there.
 	delete_option( 'agentimus_mcp_token' );
 	delete_option( 'agentimus_oauth' );
+	delete_option( 'agentimus_ability_switches' ); // Which other plugins' abilities agents may run (1.57.0).
+	// Left behind by earlier releases, found 2026-11-25 on a real uninstall.
+	delete_option( 'agentimus_cache_built_by' );
+	delete_option( 'agentimus_types_fingerprint' );
+	delete_option( 'agentimus_cron_last_run' );
+	delete_option( 'agentimus_reachability' );
+	delete_option( 'agentimus_theme_image_probe' );
+	wp_clear_scheduled_hook( 'agentimus_reachability_check' );
+	wp_clear_scheduled_hook( 'agentimus_theme_image_probe_refresh' );
+	// Saved skills (1.57.0): private posts of their own type, with their
+	// revisions. Found 2026-11-25 left behind by an uninstall.
+	$agentimus_skills = $wpdb->get_col( "SELECT ID FROM {$wpdb->posts} WHERE post_type = 'agentimus_skill'" ); // phpcs:ignore WordPress.DB
+	foreach ( (array) $agentimus_skills as $agentimus_skill_id ) {
+		wp_delete_post( (int) $agentimus_skill_id, true );
+	}
+	// The per-connection call counts (1.57.0) expire within two minutes; gone now.
+	$wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '\\_transient\\_agentimus\\_calls\\_%' OR option_name LIKE '\\_transient\\_timeout\\_agentimus\\_calls\\_%'" ); // phpcs:ignore WordPress.DB
 	delete_option( 'agentimus_seo_mode' );      // SeoContext verdict cache — survived a real uninstall, caught 2026-08-01.
 	delete_option( 'agentimus_next_steps' );    // The post-setup "Worth a look next" card state.
 	delete_option( 'agentimus_digest_last' );   // Weekly digest snapshot + unsubscribe key.

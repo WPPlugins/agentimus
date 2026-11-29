@@ -45,6 +45,45 @@ Design choices that keep the public surface safe:
 - **Content access control.** Markdown and the discovery enumerations only ever
   surface `publish`-status, non-password-protected, public-post-type content; the
   `.md` handler returns `# Not found` for anything else.
+- **Agent writes can't add scripts.** Content tools refuse scripts, event handlers,
+  `javascript:` links, iframes, style elements and SVG, even under an administrator's
+  login, where WordPress itself would filter nothing. Markup the owner already stored
+  stays. This covers the MCP tools only: an application password can still use the
+  REST API, which follows the user's own permissions.
+- **Limits on every agent call, whatever its login.** During a request on the MCP
+  address (`/agentimus/v1/mcp`), even an administrator's agent can't edit plugin or
+  theme files, run WordPress updates, upload any file type, import or export, use
+  menus or the site editor, or use multisite network powers. It can't create, edit,
+  promote or delete any user, or create or read anyone's application passwords. It
+  can't change or delete the site address, the secret keys, the admin email, the
+  sign-up settings, the roles list, Agentimus's agent-access switches or its sign-in
+  data. It can install plugins and themes from WordPress.org only, turn plugins on and
+  off, switch themes, and update and delete plugins and themes, but never turn off,
+  uninstall or delete Agentimus. Tools other plugins add to the Agentimus server are
+  held to the same limits. Like the script rule, this covers the MCP address only:
+  an application password used elsewhere follows its user's own permissions.
+- **Each connection has its own access.** An approved assistant or the shared token
+  holds Everything (what the site's switches allow) or only the boxes the owner
+  ticked. It is shown and can run only the tools its access opens. Only an
+  administrator signed in to the browser can change it: the route refuses an
+  application password, an agent's credential can't reach it, and the stored
+  records keep their value during an agent call.
+- **A connection can be paused, and calls can be limited.** A paused assistant or
+  shared token keeps its keys, and every call it makes on the MCP address is
+  refused (403, never 401, so it is not sent back to approval). The owner can also
+  set one limit of calls per minute for each connection, application passwords
+  included (off by default); over it, calls are refused with 429 and Retry-After
+  until the next minute. The limit is a brake, not a boundary: without a
+  persistent object cache its count is not atomic. Pause, the limit and their records follow the same rules as access:
+  browser administrator only, kept during an agent call.
+- **Other plugins' abilities start off.** Agents reach them only through
+  run-ability, and only those the owner turned on under More → Abilities. At the
+  Read level only abilities their plugin declares read-only run. Each runs as the
+  signed-in user with its own permission check, inside the limits above.
+- **A skill an agent saves waits off.** Saved skills steer every later agent, so
+  one an agent writes is stored off until the owner turns it on, and changing it
+  turns it off again. During an agent call no path can turn a skill on, mark an
+  agent's skill as the owner's, or delete one.
 - **Parameterized storage.** All database writes/reads use `$wpdb->prepare()` or
   `$wpdb->insert()` format arrays — no string-interpolated SQL.
 - **Escaped output.** Headers use registered relations and `esc_url_raw()`; the Vue

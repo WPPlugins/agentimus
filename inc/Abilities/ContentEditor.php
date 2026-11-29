@@ -91,6 +91,7 @@ final class ContentEditor {
 			'title'    => (string) $post->post_title,
 			'type'     => (string) $post->post_type,
 			'status'   => (string) $post->post_status,
+			'scheduledFor' => ContentWriter::scheduled_for( $post ),
 			'url'      => (string) get_permalink( $post ),
 			'modified' => (string) $post->post_modified_gmt,
 			// "blocks" or "classic" — an agent editing block markup needs to know
@@ -285,6 +286,13 @@ final class ContentEditor {
 				__( 'That edit would leave a block comment half-open, which is markup the editor cannot read back. Nothing was changed. Anchor on text INSIDE a block, or include both the opening `<!-- wp:… -->` and its closing `<!-- /wp:… -->` in `old` and in `new`.', 'agentimus' ),
 				array( 'status' => 409 )
 			);
+		}
+
+		// ⛔ Checked on the whole body, not on `new`: a tag can be assembled from
+		// a fragment and the text around it.
+		$unsafe = AgentMarkup::refusal( $after, $content );
+		if ( null !== $unsafe ) {
+			return $unsafe;
 		}
 
 		// ⚠️ THE AUTOSAVE TRAP, closed at last. An editor left open sends an
@@ -700,7 +708,7 @@ final class ContentEditor {
 	 * @param int $post_id Post ID.
 	 * @return string
 	 */
-	private static function locked_by( $post_id ) {
+	public static function locked_by( $post_id ) {
 		if ( ! function_exists( 'wp_check_post_lock' ) ) {
 			require_once ABSPATH . 'wp-admin/includes/post.php';
 		}

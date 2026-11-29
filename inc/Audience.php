@@ -56,9 +56,17 @@ final class Audience {
 		$ai     = self::ai_half( $referral, $window );
 		$all    = self::analytics_half( $window );
 
+		$fetches = isset( $totals['month'] ) ? (int) $totals['month'] : 0;
+		$pages   = isset( $totals['pages'] ) ? min( (int) $totals['pages'], $fetches ) : 0;
+
 		$machines = array(
 			'enabled'  => $logging,
-			'fetches'  => isset( $totals['month'] ) ? (int) $totals['month'] : 0,
+			'fetches'  => $fetches,
+			// What `fetches` holds. Page reads switched off today still leave the last
+			// 30 days' reads in the count, so this follows the rows as well as the switch.
+			'pages'    => $pages,
+			'files'    => $fetches - $pages,
+			'pagesCounted' => ! empty( $stats['pageViews'] ) || $pages > 0,
 			'today'    => isset( $totals['today'] ) ? (int) $totals['today'] : 0,
 			'agents'   => isset( $totals['agents'] ) ? (int) $totals['agents'] : 0,
 			// Clients caught claiming an identity that verification did not
@@ -96,7 +104,7 @@ final class Audience {
 				'whole'   => $all['connected'],
 			),
 			'machines' => $machines,
-			'limits'   => self::limits( $search, $ai, $machines, $all ),
+			'limits'   => self::limits( $search, $ai, $machines, $all, $machines['pagesCounted'] ),
 		);
 	}
 
@@ -166,6 +174,41 @@ final class Audience {
 	}
 
 	/**
+	 * What a stale analytics snapshot covers, in words. "Over two days old"
+	 * under a "Last 30 days" tag let wpftest's July test numbers pass for
+	 * October's: the sentence names the days and when they were fetched.
+	 *
+	 * @param array $all The analytics half.
+	 * @return string
+	 */
+	private static function stale_text( array $all ) {
+		$format = (string) get_option( 'date_format' );
+		$format = '' !== $format ? $format : 'F j, Y';
+		$day    = static function ( $ymd ) use ( $format ) {
+			$ts = strtotime( (string) $ymd . ' 12:00:00 UTC' );
+			return $ts ? date_i18n( $format, $ts ) : '';
+		};
+		$fetched = (int) $all['fetched'] > 0 ? date_i18n( $format, (int) $all['fetched'] ) : '';
+		$start   = $day( $all['start'] );
+		$end     = $day( $all['end'] );
+		if ( '' !== $start && '' !== $end ) {
+			return sprintf(
+				/* translators: 1: first day covered, 2: last day covered, 3: date fetched, 4: the window in days. */
+				__( 'The analytics figures cover %1$s to %2$s and were last updated %3$s — not the last %4$d days.', 'agentimus' ),
+				$start,
+				$end,
+				$fetched,
+				(int) $all['window']
+			);
+		}
+		return sprintf(
+			/* translators: %s: date the figures were last fetched. */
+			__( 'The analytics figures were last updated %s, so they are not today’s.', 'agentimus' ),
+			$fetched
+		);
+	}
+
+	/**
 	 * Everyone — the GA4 half, when the owner has connected it.
 	 *
 	 * `activeUsers` is the headline rather than sessions or page views: sessions
@@ -208,6 +251,10 @@ final class Audience {
 			'stale'         => false,
 			'fetched'       => 0,
 			'window'        => (int) $window,
+			// The days the numbers cover, as Google was asked for them. A stale
+			// snapshot is NOT "the last N days", and the screen says which it is.
+			'start'         => '',
+			'end'           => '',
 		);
 		if ( ! $settings->analytics_connected() ) {
 			return $empty;
@@ -268,6 +315,8 @@ final class Audience {
 			'stale'     => $fetched > 0 && ( time() - $fetched ) > 2 * DAY_IN_SECONDS,
 			'fetched'   => $fetched,
 			'window'    => (int) ( isset( $snap['window'] ) ? $snap['window'] : $window ),
+			'start'     => (string) ( isset( $snap['start'] ) ? $snap['start'] : '' ),
+			'end'       => (string) ( isset( $snap['end'] ) ? $snap['end'] : '' ),
 		);
 	}
 
@@ -420,9 +469,10 @@ final class Audience {
 	 * @param array $ai       The AI-referral half.
 	 * @param array $machines The machine half.
 	 * @param array $all      The analytics half.
+	 * @param bool  $pages    Whether ordinary page reads are recorded (then counted too).
 	 * @return array<int,array{key:string,text:string}>
 	 */
-	private static function limits( array $search, array $ai, array $machines, array $all = array() ) {
+	private static function limits( array $search, array $ai, array $machines, array $all = array(), $pages = false ) {
 		$out = array();
 
 		// The most important line on the card when analytics is absent: without
@@ -452,7 +502,7 @@ final class Audience {
 			$out[] = array(
 				'key'   => 'people-stale',
 				'scope' => 'humans',
-				'text'  => __( 'The analytics figure is over two days old.', 'agentimus' ),
+				'text'  => self::stale_text( $all ),
 			);
 		}
 
@@ -511,11 +561,20 @@ final class Audience {
 		}
 
 		if ( $machines['enabled'] ) {
-			$out[] = array(
-				'key'   => 'machines-endpoints',
-				'scope' => 'machines',
-				'text'  => __( 'Agent files only — not ordinary pages.', 'agentimus' ),
-			);
+			// What the count holds depends on whether page reads are recorded: "agent
+			// files only" beside a count that is mostly page reads (heera.it 10-27,
+			// 11,456 with page views on) says the opposite of the truth.
+			$out[] = $pages
+				? array(
+					'key'   => 'machines-pages',
+					'scope' => 'machines',
+					'text'  => __( 'Agent files and ordinary pages, both counted.', 'agentimus' ),
+				)
+				: array(
+					'key'   => 'machines-endpoints',
+					'scope' => 'machines',
+					'text'  => __( 'Agent files only — not ordinary pages.', 'agentimus' ),
+				);
 			// The freshest instrument on the card, and the only first-party one:
 			// the log writes as requests arrive, so this half runs to NOW while
 			// the engines' half ends before today. The contrast belongs beside

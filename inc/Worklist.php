@@ -492,9 +492,11 @@ final class Worklist {
 	 * @param string $filter 'fixable' | 'clear' | 'setAside'.
 	 * @param int    $page   1-based page number.
 	 * @param int    $per    Rows per page.
+	 * @param string $issue  Only rows flagging this check id.
+	 * @param string $sort   '' for the ranked order, or a traffic order {@see PostTraffic::SORTS}.
 	 * @return array
 	 */
-	public function page( $filter, $page = 1, $per = self::PER_PAGE, $issue = '' ) {
+	public function page( $filter, $page = 1, $per = self::PER_PAGE, $issue = '', $sort = '' ) {
 		$filter = in_array( $filter, array( 'fixable', 'clear', 'setAside' ), true ) ? $filter : 'fixable';
 		// ⚠️ A missing or zero size means "use the normal page size", NOT "one
 		// row". Clamping with max(1, …) turned an absent parameter into a
@@ -514,7 +516,8 @@ final class Worklist {
 		// screen still said "sixty pages flagged X", which is the failure that
 		// looks like success. The doors that take it from outside answer 400
 		// for an id no check owns.
-		$slice = Grades::page( $filter, $types, $aside, $page, $per, (string) $issue );
+		$sort  = in_array( (string) $sort, PostTraffic::SORTS, true ) ? (string) $sort : '';
+		$slice = Grades::page( $filter, $types, $aside, $page, $per, (string) $issue, $sort );
 
 		$search = $this->search_by_post();
 		// Both engines, read once for the whole page rather than once per row.
@@ -542,9 +545,16 @@ final class Worklist {
 		}
 
 		$payload = array(
-			'items'        => $items,
+			'items'        => self::with_traffic( $items ),
 			'counts'       => $this->counts(),
 			'filter'       => $filter,
+			'sort'         => $sort,
+			// The span the AI-visit and bot-read numbers on each row cover. Search
+			// carries the engine's own range on the row, because it is not this one.
+			'trafficDays'  => PostTraffic::window(),
+			// When bot reads can be placed on a page only from a later day than the
+			// window starts — the rows' tooltip says so rather than overstate the span.
+			'trafficKnownSince' => PostTraffic::known_since( gmdate( 'Y-m-d', time() - ( PostTraffic::window() - 1 ) * DAY_IN_SECONDS ) ),
 			// ⚠️ WHAT THIS LIST IS, when it is not all of it. `counts` describes
 			// the whole bucket and `total` describes these rows — while an issue
 			// filter is on the two disagree ON PURPOSE, and this is the only
@@ -1083,7 +1093,25 @@ final class Worklist {
 				$out[] = $item;
 			}
 		}
-		return $out;
+		return self::with_traffic( $out );
+	}
+
+	/**
+	 * Each row's three traffic numbers, read for the whole page at once
+	 * {@see PostTraffic::totals_for()} — the same reader the editor and the posts
+	 * list use, so a post shows one number everywhere.
+	 *
+	 * @param array<int,array> $items Rows, each with an `id`.
+	 * @return array<int,array>
+	 */
+	private static function with_traffic( array $items ) {
+		$totals = PostTraffic::totals_for( wp_list_pluck( $items, 'id' ) );
+		foreach ( $items as &$item ) {
+			$id              = (int) $item['id'];
+			$item['traffic'] = isset( $totals[ $id ] ) ? $totals[ $id ] : array( 'ai' => 0, 'bots' => 0, 'clicks' => null );
+		}
+		unset( $item );
+		return $items;
 	}
 
 	/**
@@ -1322,7 +1350,7 @@ final class Worklist {
 		// the words themselves, because then no engine is the one claiming this.
 		$out['engine'] = (bool) $chosen['chosen'] ? '' : $this->engine_label();
 
-		$cov = Focus::coverage( $post, $out['query'], $this->rendered( $post ) );
+		$cov = Focus::coverage( $post, $out['query'] );
 		if ( ! $cov || ! Coverage::is_measured( isset( $cov['state'] ) ? $cov['state'] : '' ) ) {
 			// There IS a search; it just holds no word this check can look for —
 			// only common or two-letter words, or a script it cannot read at all
@@ -1424,7 +1452,6 @@ final class Worklist {
 			return null;
 		}
 
-		$html  = $this->rendered( $post );
 		$focus = null;
 		$cov   = null;
 
@@ -1436,7 +1463,7 @@ final class Worklist {
 		$others = array();
 		if ( $chosen['chosen'] ) {
 			foreach ( Focus::phrases( $chosen['all'] ) as $phrase ) {
-				$c = Focus::coverage( $post, $phrase, $html );
+				$c = Focus::coverage( $post, $phrase );
 				$others[] = array(
 					'query' => $phrase,
 					'state' => $c ? (string) $c['state'] : '',
@@ -1472,7 +1499,7 @@ final class Worklist {
 			// Through Focus::coverage — the SEO-title-aware measurement the editor
 			// and the 'others' loop above already use — so this row can never
 			// contradict the editor's in_title verdict when an SEO title stands.
-			$cov = Focus::coverage( $post, $focus['query'], $html );
+			$cov = Focus::coverage( $post, $focus['query'] );
 		}
 
 		// ⚠️ ONE analyze() for the whole row. It renders the page, and three
@@ -1566,18 +1593,6 @@ final class Worklist {
 		);
 		$weight = isset( $gap[ $cov['state'] ] ) ? $gap[ $cov['state'] ] : 0.0;
 		return (int) round( $focus['impressions'] * $weight );
-	}
-
-	/**
-	 * A post's own rendered content — the form the checks and the machine
-	 * surfaces read, without third-party `the_content` filters joining in.
-	 *
-	 * @param \WP_Post $post The post.
-	 * @return string
-	 */
-	private function rendered( $post ) {
-		$content = (string) $post->post_content;
-		return function_exists( 'do_blocks' ) ? do_blocks( $content ) : $content;
 	}
 
 	/**

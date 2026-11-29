@@ -79,6 +79,7 @@ final class McpToken {
 				'created_at'   => time(),
 				'last_used_at' => null,
 				'last_used_ua' => '',
+				'access'       => \Agentimus\Abilities\ConnectionAccess::normalize( null, $scope ),
 			),
 			false
 		);
@@ -107,10 +108,43 @@ final class McpToken {
 		}
 		return array(
 			'scope'        => (string) $state['scope'],
+			'access'       => \Agentimus\Abilities\ConnectionAccess::normalize( isset( $state['access'] ) ? $state['access'] : null, (string) $state['scope'] ),
 			'created_at'   => (int) $state['created_at'],
 			'last_used_at' => empty( $state['last_used_at'] ) ? null : (int) $state['last_used_at'],
 			'last_used_ua' => (string) $state['last_used_ua'],
+			'paused'       => ! empty( $state['paused'] ),
 		);
+	}
+
+	/**
+	 * Pause or resume the shared token: paused, every call it makes is refused
+	 * and the token itself stays, so resuming needs nothing new from any app.
+	 *
+	 * @param bool $paused Pause (true) or resume (false).
+	 * @return bool|null The new state, or null when there is no token.
+	 */
+	public static function set_paused( $paused ) {
+		$state = get_option( self::OPTION, null );
+		if ( ! is_array( $state ) || empty( $state['hash'] ) ) {
+			return null;
+		}
+		if ( $paused ) {
+			$state['paused'] = time();
+		} else {
+			unset( $state['paused'] );
+		}
+		update_option( self::OPTION, $state, false );
+		return (bool) $paused;
+	}
+
+	/**
+	 * Whether the shared token is paused.
+	 *
+	 * @return bool
+	 */
+	public static function is_paused() {
+		$state = get_option( self::OPTION, null );
+		return is_array( $state ) && ! empty( $state['paused'] );
 	}
 
 	/**
@@ -185,6 +219,42 @@ final class McpToken {
 	 */
 	public static function used_this_request() {
 		return null !== self::$request_scope;
+	}
+
+	/**
+	 * The shared token's access when it seated THIS request, or null when it
+	 * did not. A token from before access records answers from its scope.
+	 *
+	 * @return array{preset: string, boxes: string[]}|null
+	 */
+	public static function request_access() {
+		if ( null === self::$request_scope ) {
+			return null;
+		}
+		$state = get_option( self::OPTION, null );
+		if ( ! is_array( $state ) ) {
+			return \Agentimus\Abilities\ConnectionAccess::normalize( null, self::$request_scope );
+		}
+		return \Agentimus\Abilities\ConnectionAccess::normalize( isset( $state['access'] ) ? $state['access'] : null, self::$request_scope );
+	}
+
+	/**
+	 * Change the shared token's access. Its scope follows, so the change holds on
+	 * the next call. Only the owner's screen reaches this.
+	 *
+	 * @param mixed $access The new record.
+	 * @return array|null The stored record, or null when there is no token.
+	 */
+	public static function set_access( $access ) {
+		$state = get_option( self::OPTION, null );
+		if ( ! is_array( $state ) || empty( $state['hash'] ) ) {
+			return null;
+		}
+		$access          = \Agentimus\Abilities\ConnectionAccess::normalize( $access );
+		$state['access'] = $access;
+		$state['scope']  = \Agentimus\Abilities\ConnectionAccess::scope_for( $access );
+		update_option( self::OPTION, $state, false );
+		return $access;
 	}
 
 	/**
@@ -292,12 +362,27 @@ final class McpToken {
 	 *    never the raw URI, so a core route that merely mentions ours in its
 	 *    query string (/wp-json/wp/v2/users?x=/agentimus/v1/mcp) is not ours.
 	 *
+	 *  - The pretty form counts only under the REST prefix
+	 *    (`…/wp-json/agentimus/v1/mcp`): a page path that merely ENDS in the
+	 *    route renders as a page, not a REST call.
+	 *
 	 * Whatever this decides, confine() holds it against the route core really
 	 * matched, so a wrong answer here can seat nobody on any other route.
+	 *
+	 * ⛔⛔ BUT CONFINE() ONLY RUNS WHEN A REST DISPATCH DOES. On admin-ajax.php,
+	 * admin-post.php or wp-login.php nothing reads `rest_route`, nothing is
+	 * dispatched, and a URL naming the MCP route seated the token's owner —
+	 * admin and all, a READ key included — on whatever handler ran there
+	 * (found in the 2026-10-23 audit; the 1.51.1 bug through another door).
+	 * So the URL only counts on WordPress's front controller, the one entry
+	 * point that dispatches REST ({@see is_rest_entry_point()}).
 	 *
 	 * @return bool
 	 */
 	private static function is_mcp_request() {
+		if ( ! self::is_rest_entry_point() ) {
+			return false;
+		}
 		// phpcs:disable WordPress.Security.NonceVerification, WordPress.Security.ValidatedSanitizedInput -- routing detection only, no state change: compared to a constant, never stored or echoed.
 		if ( isset( $_POST['rest_route'] ) || isset( $_GET['rest_route'] ) ) {
 			$raw = isset( $_POST['rest_route'] ) ? $_POST['rest_route'] : $_GET['rest_route'];
@@ -306,7 +391,32 @@ final class McpToken {
 		// phpcs:enable
 		$uri  = isset( $_SERVER['REQUEST_URI'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ) ) : '';
 		$path = untrailingslashit( (string) wp_parse_url( $uri, PHP_URL_PATH ) );
-		return '' !== $path && self::ROUTE === substr( $path, -strlen( self::ROUTE ) );
+		$tail = '/' . trim( (string) rest_get_url_prefix(), '/' ) . self::ROUTE;
+		return '' !== $path && $tail === substr( $path, -strlen( $tail ) );
+	}
+
+	/**
+	 * Whether this request came in through the one door that can dispatch a
+	 * REST route: WordPress's front controller (`index.php`), outside the
+	 * admin, ajax, cron and XML-RPC.
+	 *
+	 * ⚠️ Not `REST_REQUEST` alone. Core defines it only at `parse_request`, and
+	 * any plugin that asks who the user is during `init` resolves the seat
+	 * before that — which is exactly why core's own application passwords
+	 * fail on such sites. When it IS defined it settles the question; before
+	 * then, `$pagenow` (set by core in wp-includes/vars.php, before any
+	 * plugin loads) names the script that is serving the request.
+	 *
+	 * @return bool
+	 */
+	private static function is_rest_entry_point() {
+		if ( defined( 'REST_REQUEST' ) && REST_REQUEST ) {
+			return true;
+		}
+		if ( is_admin() || wp_doing_ajax() || wp_doing_cron() || ( defined( 'XMLRPC_REQUEST' ) && XMLRPC_REQUEST ) ) {
+			return false;
+		}
+		return isset( $GLOBALS['pagenow'] ) && 'index.php' === $GLOBALS['pagenow'];
 	}
 
 	/**
