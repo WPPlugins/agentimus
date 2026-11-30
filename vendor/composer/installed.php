@@ -1,9 +1,9 @@
 <?php return array(
     'root' => array(
         'name' => 'heera/agentimus',
-        'pretty_version' => '1.57.3',
-        'version' => '1.57.3.0',
-        'reference' => 'e24686850c6997c0475034e1a90c8d9dcdc1f709',
+        'pretty_version' => '1.58.0',
+        'version' => '1.58.0.0',
+        'reference' => '403aae93455609188241aa0b855680ff1424202d',
         'type' => 'wordpress-plugin',
         'install_path' => __DIR__ . '/../../',
         'aliases' => array(),
@@ -20,9 +20,9 @@
             'dev_requirement' => false,
         ),
         'heera/agentimus' => array(
-            'pretty_version' => '1.57.3',
-            'version' => '1.57.3.0',
-            'reference' => 'e24686850c6997c0475034e1a90c8d9dcdc1f709',
+            'pretty_version' => '1.58.0',
+            'version' => '1.58.0.0',
+            'reference' => '403aae93455609188241aa0b855680ff1424202d',
             'type' => 'wordpress-plugin',
             'install_path' => __DIR__ . '/../../',
             'aliases' => array(),

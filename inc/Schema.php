@@ -1,7 +1,8 @@
 <?php
 /**
  * JSON-LD output: a sitewide WebSite + Person/Organization entity, and a
- * BlogPosting + BreadcrumbList on single posts.
+ * BlogPosting + WebPage + BreadcrumbList on single posts, joined by @id so the
+ * graph reads as one page (article → page → breadcrumb → site).
  *
  * Defers entirely when a schema-emitting SEO plugin is active, so the site
  * never ships duplicate or conflicting structured data — the single most
@@ -144,7 +145,11 @@ final class Schema {
 		if ( ! function_exists( 'wp_using_ext_object_cache' ) || ! wp_using_ext_object_cache() ) {
 			return '';
 		}
-		$post_sig = $post ? ( (int) $post->ID . ':' . (string) $post->post_modified_gmt ) : 'site';
+		// A saved list lives in post meta, and saving one does not touch the post's
+		// modified time, so the list is folded in on its own.
+		$post_sig = $post
+			? ( (int) $post->ID . ':' . (string) $post->post_modified_gmt . ':' . md5( (string) wp_json_encode( ItemList::get( $post->ID ) ) ) )
+			: 'site';
 		$fingerprint = md5(
 			(string) wp_json_encode( $this->settings->all() )
 			. '|' . get_bloginfo( 'name' ) . '|' . get_bloginfo( 'description' ) . '|' . get_locale()
@@ -212,7 +217,25 @@ final class Schema {
 			if ( is_array( $node ) && ! empty( $node ) ) {
 				$graph[] = $node;
 			}
-			$graph[] = $this->breadcrumb_node( $post );
+			// The page itself, tying the article and the breadcrumb to one URL by
+			// @id. When the per-post node already IS a page (a WordPress page →
+			// WebPage, or a type mapped to AboutPage/ContactPage/…), it plays that
+			// part and a second page node for the same URL would only contradict it.
+			$is_page    = is_array( $node ) && self::is_page_type( $node['@type'] ?? '' );
+			$breadcrumb = $this->prints_breadcrumb( $post );
+			if ( ! $is_page ) {
+				$graph[] = $this->webpage_node( $post, $breadcrumb );
+			}
+			if ( $breadcrumb ) {
+				$graph[] = $this->breadcrumb_node( $post );
+			}
+
+			// A list the owner confirmed ("10 winter perfumes"), checked against the
+			// page as it is now. Only ever from a saved list, never from a guess.
+			$list = $this->list_node( $post, $is_page && isset( $node['@id'] ) ? (string) $node['@id'] : get_permalink( $post ) );
+			if ( $list ) {
+				$graph[] = $list;
+			}
 
 			// A FAQPage when the content clearly is one — agents lift the Q&A.
 			$faq = $this->faq_node( $post );
@@ -510,6 +533,30 @@ final class Schema {
 	}
 
 	/**
+	 * The ItemList for a post whose list the owner confirmed ({@see ItemList}),
+	 * or null. Reads the meta first, so a post with no list costs no render.
+	 *
+	 * @param \WP_Post $post    Post.
+	 * @param string   $page_id @id of the node that is the page.
+	 * @return array|null
+	 */
+	private function list_node( $post, $page_id ) {
+		$saved = ItemList::get( $post->ID );
+		if ( null === $saved ) {
+			return null;
+		}
+		$content = (string) $post->post_content;
+		// Same ceiling as the FAQ read: this renders and parses the body on a
+		// front-end view. Filterable; 0 disables the ceiling.
+		$max = (int) apply_filters( 'agentimus_list_max_bytes', 256 * 1024 );
+		if ( $max > 0 && strlen( $content ) > $max ) {
+			return null;
+		}
+		$html = function_exists( 'do_blocks' ) ? do_blocks( $content ) : $content;
+		return ItemList::node( $saved, $html, get_permalink( $post ), $page_id, $this->title( $post ) );
+	}
+
+	/**
 	 * A `VideoObject` (or `AudioObject`) per playable item on the page.
 	 *
 	 * The point of these nodes is `description`: an assistant that can tell what a
@@ -680,7 +727,7 @@ final class Schema {
 			return mb_strlen( $name ) > 110 ? trim( mb_substr( $name, 0, 109 ) ) . '…' : $name;
 		}
 
-		return get_the_title( $post );
+		return $this->title( $post );
 	}
 
 	/**
@@ -692,6 +739,15 @@ final class Schema {
 	 * @return array
 	 */
 	private function article_node( $post ) {
+		// ⭐ A shop product is not an article. It came out as an "Article" written by
+		// the site owner (a FluentCart hoodie, 2026-11-30). The shop owns what a
+		// product is (price, stock, reviews): WooCommerce prints its own Product, and
+		// a shop that does not can have its adapter supply one through
+		// `agentimus_schema_for_post`. The page node still describes the URL.
+		if ( in_array( $post->post_type, Gradeability::commerce_post_types(), true ) ) {
+			return null;
+		}
+
 		/**
 		 * Filter the post-type → schema @type map.
 		 *
@@ -711,13 +767,26 @@ final class Schema {
 			'@type'            => $type,
 			'@id'              => $url . '#' . strtolower( $type ),
 			'url'              => $url,
-			'headline'         => $this->clean( get_the_title( $post ) ),
+			'headline'         => $this->title( $post ),
 			'datePublished'    => get_the_date( DATE_W3C, $post ),
 			'dateModified'     => get_the_modified_date( DATE_W3C, $post ),
 			'author'           => array( '@id' => home_url( '/#identity' ) ),
 			'publisher'        => array( '@id' => home_url( '/#identity' ) ),
-			'mainEntityOfPage' => $url,
 		);
+
+		// A page-type node is the page: it carries the breadcrumb itself and keeps
+		// naming its own URL. Any other node points at the WebPage node
+		// ({@see webpage_node()}) by @id, so the graph reads as one connected page.
+		if ( self::is_page_type( $type ) ) {
+			$node['mainEntityOfPage'] = $url;
+			$node['breadcrumb']       = array( '@id' => $url . '#breadcrumb' );
+		} else {
+			$node['mainEntityOfPage'] = array( '@id' => $url );
+		}
+
+		if ( '' === $node['headline'] ) {
+			unset( $node['headline'] ); // Absent beats an empty headline.
+		}
 
 		// The featured image, when the author set one. Google lists `image` as a
 		// recommended Article property, and the featured image is the one picture
@@ -780,6 +849,84 @@ final class Schema {
 		}
 
 		return $node;
+	}
+
+	/**
+	 * Whether a schema @type is a page (WebPage or one of its kinds: AboutPage,
+	 * ContactPage, FAQPage, CollectionPage, …). schema.org names every WebPage
+	 * subtype with a "Page" suffix, so the suffix is the test.
+	 *
+	 * @param string|string[] $type Node @type.
+	 * @return bool
+	 */
+	private static function is_page_type( $type ) {
+		foreach ( (array) $type as $t ) {
+			if ( is_string( $t ) && 'Page' === substr( $t, -4 ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * The WebPage node for a post's URL: the page the article, breadcrumb and site
+	 * hang off, joined by @id rather than by repeating bare URLs.
+	 *
+	 * @param \WP_Post $post Post.
+	 * @return array
+	 */
+	private function webpage_node( $post, $breadcrumb = true ) {
+		$url  = get_permalink( $post );
+		$node = array(
+			'@type'    => 'WebPage',
+			'@id'      => $url,
+			'url'      => $url,
+			'name'     => $this->title( $post ),
+			'isPartOf' => array( '@id' => home_url( '/#website' ) ),
+		);
+		if ( '' === $node['name'] ) {
+			unset( $node['name'] );
+		}
+		// Only point at a breadcrumb this graph carries.
+		if ( $breadcrumb ) {
+			$node['breadcrumb'] = array( '@id' => $url . '#breadcrumb' );
+		}
+		return $node;
+	}
+
+	/**
+	 * A post's title for the JSON-LD. get_the_title() first (it carries
+	 * translations), else the saved title: a plugin may blank the displayed title
+	 * on its own template (FluentCart does on product pages), and the JSON-LD
+	 * then said `"headline": ""`. '' only when the post has no title at all; the
+	 * callers then leave the field out.
+	 *
+	 * @param \WP_Post $post Post.
+	 * @return string
+	 */
+	private function title( $post ) {
+		$title = $this->clean( get_the_title( $post ) );
+		return '' !== $title ? $title : $this->clean( (string) $post->post_title );
+	}
+
+	/**
+	 * Whether this graph carries the post's breadcrumb. Not on a WooCommerce
+	 * product: WooCommerce prints its own trail there (Home → Shop → Category →
+	 * Product), and ours would be a second, different one.
+	 *
+	 * @param \WP_Post $post Post.
+	 * @return bool
+	 */
+	private function prints_breadcrumb( $post ) {
+		$own = 'product' === $post->post_type && class_exists( 'WC_Structured_Data' );
+		/**
+		 * Filter whether Agentimus prints a post's BreadcrumbList — false when another
+		 * plugin prints that page's breadcrumb.
+		 *
+		 * @param bool     $print Whether to print it.
+		 * @param \WP_Post $post  The post.
+		 */
+		return (bool) apply_filters( 'agentimus_schema_breadcrumb', ! $own, $post );
 	}
 
 	/**
@@ -871,12 +1018,13 @@ final class Schema {
 		$items[] = array(
 			'@type'    => 'ListItem',
 			'position' => $pos,
-			'name'     => $this->clean( get_the_title( $post ) ),
+			'name'     => $this->title( $post ),
 			'item'     => get_permalink( $post ),
 		);
 
 		return array(
 			'@type'           => 'BreadcrumbList',
+			'@id'             => get_permalink( $post ) . '#breadcrumb',
 			'itemListElement' => $items,
 		);
 	}
