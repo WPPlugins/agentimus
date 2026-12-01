@@ -7621,6 +7621,12 @@ th.is-sorted .ar-log__sort { color: var(--ar-ink); }
 /* About is reference material, not a working screen. Full-bleed through the panel padding:
    an inset rule reads as decoration, a rule that touches both walls reads as a division. */
 .ar__more-sep { height: 1px; margin: 5px -5px; background: var(--ar-line); }
+/* A group's name above its rows: small mono caps, like the card eyebrows, so
+   it reads as a label and never as one more row to click. */
+.ar__more-group {
+  padding: 6px 10px 3px; font-family: var(--ar-mono); font-size: 10px; letter-spacing: 0.12em;
+  text-transform: uppercase; color: var(--ar-ink-faint); user-select: none;
+}
 
 /* On a narrow admin the bar gets tight: shrink the gap before anything scrolls. */
 @media (max-width: 960px) {
@@ -10270,7 +10276,6 @@ summary.ar-linkbtn:focus-visible { text-decoration: none; background: none; }
 
 /* ---- Connect wizard (ConnectWizard.vue, step F) ------------------------------
    Four stations in the head; the body scrolls, the actions stay in view. */
-.ar-mcp-roster__add { margin-left: auto; font-family: inherit; }
 .ar-cwiz .ar-modal__head { padding-top: 20px; }
 .ar-cwiz__stepper { margin-bottom: 16px; }
 .ar-cwiz__step { display: flex; flex-direction: column; gap: 12px; padding: 6px 0 4px; }
@@ -10300,8 +10305,200 @@ summary.ar-linkbtn:focus-visible { text-decoration: none; background: none; }
 /* ---- Step G: pause and the call limit ---------------------------------------- */
 .ar-grant__dot.is-paused { background: var(--ar-warn); }
 .ar-grant__scope.is-paused { border-color: var(--ar-warn); color: var(--ar-warn); }
-.ar-grant .ar-btn--small.ar-grant__pause { min-width: 104px; }
 .ar-level__limit { display: flex; align-items: center; gap: 16px; margin: 14px 0 4px; flex-wrap: wrap; }
 .ar-level__limit-text { flex: 1 1 280px; min-width: 0; }
 .ar-level__limit-text strong { display: block; font-size: 13px; }
 .ar-level__limit-text small { display: block; font-size: 12px; color: var(--ar-ink-soft); line-height: 1.5; }
+
+/* ---- MCP Server card layout (12-02) -------------------------------------
+   One head (title + live status), then three sections that share ONE title
+   style, ONE gap and ONE button size: what agents can do, the address, the
+   connected assistants. The folds follow. Scoped to #ar-sec-mcp: the rail,
+   eyebrow and button classes are shared with other cards.
+   ⭐ Every row is laid out on the CARD's width (container query), not the
+   window's: the settings rail and the admin menu make a wide window hold a
+   narrow card. A viewport query repeats the narrow rules for browsers
+   without container queries. */
+#ar-sec-mcp { container: ar-mcp / inline-size; }
+#ar-sec-mcp .ar-btn.ar-btn--small { padding: 7px 12px; font-size: 10.5px; min-width: 0; }
+
+.ar-mcpc-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 20px; margin: 0 0 3px; }
+.ar-mcpc-head .ar-card__title { margin: 0; }
+/* A rule between the head (title + status) and the lead, his ask 12-02. */
+#ar-sec-mcp .ar-mcpc-head { padding-bottom: 12px; margin-bottom: 14px; border-bottom: 1px solid var(--ar-line); }
+#ar-sec-mcp .ar-mcpc-status {
+  margin-left: auto; padding: 0; background: none; border: 0; border-radius: 0;
+  gap: 8px; flex-wrap: wrap; min-width: 0;
+}
+#ar-sec-mcp .ar-mcpc-status a { margin-left: 6px; }
+.ar-mcpc-alert { margin: -8px 0 16px; color: var(--ar-bad); }
+
+/* The sections: same title, same lead, same gap, a rule between. */
+#ar-sec-mcp .ar-mcpc-sec { margin: 0; padding: 22px 0 0; }
+#ar-sec-mcp .ar-mcpc-sec + .ar-mcpc-sec,
+#ar-sec-mcp .ar-mcp-connect > .ar-mcpc-sec:first-child { margin-top: 26px; border-top: 1px solid var(--ar-line); }
+#ar-sec-mcp .ar-level.ar-mcpc-sec { padding-top: 0; }
+#ar-sec-mcp .ar-mcp-connect { margin: 0; padding: 0; border: 0; }
+.ar-mcpc-sec__title {
+  display: flex; align-items: center; gap: 9px; margin: 0 0 6px;
+  font-family: var(--ar-mono); font-size: 11px; font-weight: 500; letter-spacing: 0.1em;
+  text-transform: uppercase; color: var(--ar-ink-soft);
+}
+.ar-mcpc-sec__head { display: flex; align-items: flex-start; gap: 12px 32px; margin: 0 0 14px; }
+.ar-mcpc-sec__intro { flex: 1 1 auto; min-width: 0; }
+#ar-sec-mcp .ar-mcpc-sec__intro .ar-mcpc-sec__lead { margin: 0; }
+#ar-sec-mcp .ar-mcpc-sec__head .ar-mcp-roster__add { flex: none; margin-left: 0; }
+#ar-sec-mcp .ar-mcpc-sec__lead { margin: 0 0 14px; font-size: 12.5px; line-height: 1.5; color: var(--ar-ink-soft); }
+
+
+/* Section 1: extras, then the call limit, the same rhythm as the extras. */
+#ar-sec-mcp .ar-level__extras { margin-top: 18px; }
+
+/* The public-list switch: its own one-row box under the level choice (his call 12-02). */
+#ar-sec-mcp .ar-mcp-public-box { margin-top: 18px; }
+/* Section 2: the address. */
+#ar-sec-mcp .ar-mcp-addr { margin-top: 0; }
+#ar-sec-mcp .ar-mcp-addr__row .ar-btn { flex: none; }
+
+/* Section 3: the roster. Name, where it came from and its access on the
+   left; the three buttons on the right, each a fixed width, so every row's
+   buttons line up in the same columns. */
+.ar-mcp-roster__count {
+  font-family: var(--ar-mono); font-size: 10.5px; line-height: 18px; letter-spacing: 0;
+  padding: 0 7px; border-radius: 999px; background: var(--ar-accent); color: var(--ar-paper);
+}
+#ar-sec-mcp .ar-mcp-roster { margin-top: 0; }
+#ar-sec-mcp .ar-grants { margin-top: 0; }
+#ar-sec-mcp .ar-grant {
+  display: grid; grid-template-columns: 8px minmax(0, 1fr) auto;
+  grid-template-areas: "dot who acts"; align-items: center; gap: 8px 14px; padding: 13px 2px;
+}
+#ar-sec-mcp .ar-grant__dot { grid-area: dot; }
+#ar-sec-mcp .ar-grant__who { grid-area: who; }
+#ar-sec-mcp .ar-grant__name { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+#ar-sec-mcp .ar-grant__host { margin: 0; overflow-wrap: anywhere; }
+#ar-sec-mcp .ar-grant__who small { margin-top: 3px; }
+/* Access, as words at the start of the second line: it describes the row,
+   it is not a control, so no box. */
+#ar-sec-mcp .ar-grant__scope {
+  display: inline; margin: 0; padding: 0; min-width: 0; border: 0; border-radius: 0;
+  font-size: 10px; letter-spacing: 0.06em; color: var(--ar-ink-soft);
+}
+#ar-sec-mcp .ar-grant__sep { color: var(--ar-ink-faint); }
+/* The colour says what the connection may do, and only that: the first line
+   already says "token". Green writes, plain ink reads, amber is paused. */
+#ar-sec-mcp .ar-grant__scope { color: var(--ar-ink); }
+#ar-sec-mcp .ar-grant__scope.is-write { color: var(--ar-good); }
+#ar-sec-mcp .ar-grant__scope.is-paused { color: var(--ar-warn); }
+#ar-sec-mcp .ar-grant__acts { grid-area: acts; display: flex; gap: 6px; justify-content: flex-end; }
+/* One fixed width for all three, fitting the longest label (Disconnecting…),
+   so the buttons sit in the same columns on every row and never jump while
+   saving. The full selector outweighs the card's small-button rule. */
+#ar-sec-mcp .ar-grant__acts .ar-btn.ar-btn--small { width: 128px; min-width: 0; justify-content: center; text-align: center; }
+
+#ar-sec-mcp .ar-grant:has(.ar-grant__dot.is-paused) .ar-grant__who > small { opacity: 0.75; }
+
+/* Narrow card: the buttons drop under the name and share the row. */
+@container ar-mcp (max-width: 760px) {
+  #ar-sec-mcp .ar-grant { grid-template-columns: 8px minmax(0, 1fr); grid-template-areas: "dot who" ". acts"; }
+  #ar-sec-mcp .ar-grant__acts { justify-content: flex-start; flex-wrap: wrap; }
+  #ar-sec-mcp .ar-mcpc-status { margin-left: 0; flex-basis: 100%; }
+  #ar-sec-mcp .ar-mcpc-sec__head { gap: 12px 20px; }
+}
+/* Very narrow (a phone): each button takes its share of the row, the level
+   rows put their description under the name, the address stacks. */
+@container ar-mcp (max-width: 480px) {
+  #ar-sec-mcp .ar-grant__acts .ar-btn.ar-btn--small { flex: 1 1 auto; width: auto; }
+  #ar-sec-mcp .ar-mcp-addr__row { flex-wrap: wrap; }
+  #ar-sec-mcp .ar-mcp-addr__row .ar-mcp-addr__url { flex-basis: 100%; }
+  #ar-sec-mcp .ar-mcpc-sec__head { flex-wrap: wrap; }
+}
+@supports not (container-type: inline-size) {
+  @media screen and (max-width: 1100px) {
+    #ar-sec-mcp .ar-grant { grid-template-columns: 8px minmax(0, 1fr); grid-template-areas: "dot who" ". acts"; }
+    #ar-sec-mcp .ar-grant__acts { justify-content: flex-start; flex-wrap: wrap; }
+  }
+}
+
+/* Extras and Limits (12-02): one bordered box each, like the level list.
+   Name + ⓘ and one short line on the left, the control on the right. */
+/* No overflow:hidden: the call-limit menu opens downward past the box's edge. */
+#ar-sec-mcp .ar-xlist { border: 1px solid var(--ar-line); border-radius: var(--ar-radius); }
+#ar-sec-mcp .ar-xrow {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "head ctrl" "desc ctrl"; align-items: center; gap: 2px 20px;
+  margin: 0; padding: 11px 14px; border: 0; border-top: 1px solid var(--ar-line);
+}
+#ar-sec-mcp .ar-xrow:first-child { border-top: 0; }
+#ar-sec-mcp .ar-xrow input { position: absolute; opacity: 0; width: 0; height: 0; }
+#ar-sec-mcp .ar-xrow__switch { grid-area: ctrl; justify-self: end; margin: 0; }
+#ar-sec-mcp .ar-xrow__ctrl { grid-area: ctrl; justify-self: end; }
+#ar-sec-mcp .ar-xrow__head { grid-area: head; display: flex; align-items: center; gap: 6px; min-width: 0; }
+#ar-sec-mcp .ar-xrow__head label { pointer-events: auto; cursor: pointer; }
+#ar-sec-mcp .ar-xrow__head strong { font-size: 13.5px; font-weight: 600; color: var(--ar-ink); }
+#ar-sec-mcp .ar-xrow__why { margin: 0; pointer-events: auto; flex: none; }
+#ar-sec-mcp .ar-xrow__desc { grid-area: desc; font-size: 12.5px; line-height: 1.45; color: var(--ar-ink-soft); }
+#ar-sec-mcp .ar-level__limits { margin-top: 18px; }
+/* The busy-lock and the asleep look come from .ar-toggle; the select row is not a toggle. */
+#ar-sec-mcp .ar-xrow--select { pointer-events: auto; }
+@container ar-mcp (max-width: 480px) {
+  #ar-sec-mcp .ar-xrow--select { grid-template-columns: minmax(0, 1fr); grid-template-areas: "head" "desc" "ctrl"; }
+  #ar-sec-mcp .ar-xrow--select .ar-xrow__ctrl { justify-self: start; margin-top: 8px; }
+}
+
+/* The level choice (12-02): the same box and row rhythm as Extras below it,
+   radios kept (one choice, not switches). Name on top, its line under it;
+   the chosen level's limit is the box's footer. */
+#ar-sec-mcp .ar-level__box { border: 1px solid var(--ar-line); border-radius: var(--ar-radius); overflow: hidden; }
+#ar-sec-mcp .ar-level__list { border: 0; border-radius: 0; }
+#ar-sec-mcp .ar-level__row {
+  grid-template-columns: 16px minmax(0, 1fr); grid-template-areas: "dot name" ". gives";
+  align-items: center; gap: 2px 12px; padding: 11px 14px;
+}
+#ar-sec-mcp .ar-level__row input { grid-area: dot; transform: none; }
+#ar-sec-mcp .ar-level__row strong { grid-area: name; }
+#ar-sec-mcp .ar-level__row > span { grid-area: gives; }
+#ar-sec-mcp .ar-level__row > .ar-level__now { grid-area: now; } /* also a span: it must not share the description's cell */
+#ar-sec-mcp .ar-level__row { grid-template-areas: "dot name" ". gives" ". now"; }
+#ar-sec-mcp .ar-level__now {
+  grid-area: now; display: block; margin: 4px 0 0; padding: 0; border: 0; border-radius: 0; background: none;
+  color: var(--ar-ink); font-size: 12.5px; line-height: 1.45;
+}
+
+/* "See what this allows" (12-02): a dialog with the chosen level's full list,
+   drawn from ConnectionAccess on the server. Teleported to <body>, so these
+   rules are not under #ar-sec-mcp. */
+/* Each Read/Write row carries its own link, beside the label (not inside it). */
+#ar-sec-mcp .ar-level__item { position: relative; }
+#ar-sec-mcp .ar-level__list > .ar-level__item .ar-level__row { border-top: 0; }
+#ar-sec-mcp .ar-level__item + .ar-level__item,
+#ar-sec-mcp .ar-level__item + .ar-level__row--custom { border-top: 1px solid var(--ar-line); }
+#ar-sec-mcp .ar-level__row.has-see { padding-right: 170px; }
+#ar-sec-mcp .ar-level__see {
+  position: absolute; right: 14px; top: 50%; transform: translateY(-50%);
+  font-size: 12.5px; white-space: nowrap;
+}
+@container ar-mcp (max-width: 620px) {
+  #ar-sec-mcp .ar-level__row.has-see { padding-right: 14px; padding-bottom: 4px; }
+  #ar-sec-mcp .ar-level__see { position: static; transform: none; display: block; margin: 0 0 10px 42px; }
+}
+.ar-allows-modal { max-width: 640px; }
+.ar-allows-modal__body { padding: 4px 24px 8px; overflow-y: auto; min-height: 0; }
+.ar-allows__head {
+  margin: 0 0 8px; font-family: var(--ar-mono); font-size: 10px; letter-spacing: 0.1em;
+  text-transform: uppercase; color: var(--ar-ink-soft);
+}
+.ar-allows__items + .ar-allows__head { margin-top: 18px; }
+.ar-allows__items { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--ar-line); }
+.ar-allows__items li {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 9px 0;
+  border-bottom: 1px solid var(--ar-line); font-size: 12.5px; line-height: 1.45;
+}
+.ar-allows__items strong { font-weight: 600; color: var(--ar-ink); }
+.ar-allows__items span { grid-column: 1; color: var(--ar-ink-soft); }
+.ar-allows__items li.is-off strong,
+.ar-allows__items li.is-off span { opacity: 0.6; }
+.ar-allows__tag {
+  grid-column: 2; grid-row: 1; align-self: start; font-style: normal; font-family: var(--ar-mono); font-size: 10px;
+  letter-spacing: 0.06em; text-transform: uppercase; color: var(--ar-warn); white-space: nowrap;
+}
